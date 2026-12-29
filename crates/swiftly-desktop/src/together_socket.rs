@@ -111,8 +111,11 @@ mod real {
             let _ = roots.add(cert);
         }
         for bytes in &tls.extra_roots {
-            let pem: Vec<CertificateDer<'static>> =
-                CertificateDer::pem_slice_iter(bytes).flatten().collect();
+            // One broken certificate costs only itself, as in `ReqwestTransport`.
+            let pem: Vec<CertificateDer<'static>> = swiftly_net::pem_certificates(bytes)
+                .into_iter()
+                .filter_map(|one| CertificateDer::from_pem_slice(one).ok())
+                .collect();
             if pem.is_empty() {
                 let _ = roots.add(CertificateDer::from(bytes.clone()));
             }

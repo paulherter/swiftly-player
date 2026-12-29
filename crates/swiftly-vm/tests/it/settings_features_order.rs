@@ -50,14 +50,18 @@ fn from_tree(ctx: SettingsContext) -> Vec<String> {
 fn downloads_is_first_in_both_lists() {
     for platform in [Platform::Phone, Platform::Tablet, Platform::Desktop] {
         let sections = from_sections(context(platform, true));
-        assert_eq!(sections, ["downloadsAn", "liveAktiv"], "{platform:?}");
+        assert_eq!(
+            sections,
+            ["downloadsAn", "liveAktiv", "swiftlyConnect"],
+            "{platform:?}"
+        );
         assert_eq!(from_tree(context(platform, true)), sections, "{platform:?}");
     }
 }
 
 #[test]
-fn a_tv_has_live_tv_alone_in_both_lists() {
+fn a_tv_has_no_downloads_in_both_lists() {
     let sections = from_sections(context(Platform::Tv, false));
-    assert_eq!(sections, ["liveAktiv"]);
+    assert_eq!(sections, ["liveAktiv", "swiftlyConnect"]);
     assert_eq!(from_tree(context(Platform::Tv, false)), sections);
 }

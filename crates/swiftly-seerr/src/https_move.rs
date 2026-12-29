@@ -11,11 +11,12 @@ use std::time::Duration;
 use futures_util::future::{Either, select};
 use futures_util::stream::{FuturesOrdered, StreamExt};
 use swiftly_jellyfin::OwnHeader;
-use swiftly_net::{ErrorKind, HttpRequest, HttpTransport, Method, Url};
+use swiftly_net::{ErrorKind, HttpRequest, HttpResponse, HttpTransport, Method, Url};
 
 use crate::client::CookieJar;
 use crate::link::{
-    SeerrMode, candidates, has_scheme, is_leftover_of_search, is_seerr_within, same_address,
+    SeerrMode, candidates, has_scheme, is_found_next_to_engine, is_leftover_of_search,
+    is_seerr_within, same_address,
 };
 use crate::models::SeerrAccess;
 use crate::setup::{SeerrServerConfig, SignInCause, SignInKind, sign_in};
@@ -53,6 +54,54 @@ pub fn needs_https_move(
     session_address: &str,
 ) -> bool {
     mode == SeerrMode::Auto && is_leftover_of_search(media_address, config, session_address)
+}
+
+/// Whether the start has a session that gives way to the Swiftly Engine at `engine` ([`is_found_next_to_engine`]); in the
+/// automatic mode only.
+pub fn needs_engine_move(
+    mode: SeerrMode,
+    engine: &str,
+    config: Option<&SeerrServerConfig>,
+    session_address: &str,
+) -> bool {
+    mode == SeerrMode::Auto && is_found_next_to_engine(engine, config, session_address)
+}
+
+/// Requests go to the Swiftly Engine at `engine` from now on: the account signs in there, and the session of the Seerr the
+/// search had found is not used any more. Nothing of that session goes to the Engine, and nothing is sent to that Seerr. An
+/// Engine that gives no clear answer is no verdict: everything stays, and the next start tries again.
+pub async fn move_to_engine<T: HttpTransport, J: CookieJar>(
+    transport: &T,
+    jar: &J,
+    engine: &str,
+    refused: &(impl RefusedMoves + Sync),
+    credentials: impl FnOnce() -> Option<SignInKind> + Send,
+) -> MoveEnd {
+    if refused
+        .refused_at()
+        .is_some_and(|at| same_address(&at, engine))
+    {
+        return MoveEnd::SignInAgain;
+    }
+    let Some(kind) = credentials() else {
+        return MoveEnd::SignInAgain;
+    };
+    match sign_in(transport, jar, engine, &kind, &[]).await {
+        Ok(access) => match SeerrServerConfig::found(&access.address) {
+            Some(config) => MoveEnd::Moved(HttpsMove { access, config }),
+            None => MoveEnd::Stays,
+        },
+        Err(
+            SignInCause::Wrong(_)
+            | SignInCause::NoAccess(_)
+            | SignInCause::Disabled(_)
+            | SignInCause::NotViaMediaServer,
+        ) => {
+            refused.remember(engine);
+            MoveEnd::SignInAgain
+        }
+        Err(_) => MoveEnd::Stays,
+    }
 }
 
 /// What the move ended with.
@@ -94,6 +143,30 @@ impl SeerrAccess {
             || (has_scheme(address, "https") && same_host(address, &self.address));
         if here { &self.headers } else { &[] }
     }
+
+    /// This connection as the settings sync brought it, next to the one the same person `held` here. Only the address and the
+    /// headers travel: a device with a session at that Seerr keeps it. Another address does not get it; https in place of http
+    /// on the same host does, as in [`move_to_https`]. A session that came along stays (versions up to 1.1.1 send theirs).
+    #[must_use]
+    pub fn keeping_session_of(mut self, held: Option<&Self>) -> Self {
+        let Some(held) = held.filter(|_| self.cookie.is_empty()) else {
+            return self;
+        };
+        let moved = has_scheme(&held.address, "http")
+            && has_scheme(&self.address, "https")
+            && same_host(&self.address, &held.address);
+        if moved || same_address(&self.address, &held.address) {
+            self.cookie.clone_from(&held.cookie);
+        }
+        self
+    }
+
+    /// Whether this connection from the settings sync has a session of its own, another one than `held`: what is noted about
+    /// whose account the one here was does not hold for it.
+    #[must_use]
+    pub fn brings_another_session(&self, held: Option<&Self>) -> bool {
+        !self.cookie.is_empty() && held.is_none_or(|h| h.cookie != self.cookie)
+    }
 }
 
 /// Where Seerr answers on https: the old session's own host first, the others in the order of [`candidates`]. All are asked at
@@ -123,7 +196,7 @@ async fn takes<T: HttpTransport>(transport: &T, access: &SeerrAccess) -> Option<
     let mut request = HttpRequest::new(Method::Get, Url::parse(&url).ok()?);
     request.timeout = Some(PROBE);
     for header in &access.headers {
-        request.set_header(&header.name, &header.value);
+        request.set_own_header(&header.name, &header.value);
     }
     request.set_header("Cookie", &access.cookie);
     let answer = transport.send(request).await.ok()?;
@@ -245,10 +318,13 @@ pub struct MovedSessions(Mutex<Moves>);
 
 #[derive(Default)]
 struct Moves {
-    kept: Vec<(SeerrAccess, Option<SeerrAccess>)>,
+    /// The old session, what counts instead, and whether the move there still waits for a clear answer.
+    kept: Vec<(SeerrAccess, Option<SeerrAccess>, bool)>,
     deciding: Vec<(u64, SeerrAccess)>,
     last: u64,
     waiting: Vec<Waker>,
+    /// What the servers of this run are, by address: `true` for a Swiftly Engine.
+    servers: Vec<(String, bool)>,
 }
 
 /// A move under way: requests with its session wait until it ends, also when it is dropped half way (then the session goes on
@@ -278,6 +354,30 @@ impl Drop for Deciding<'_> {
     }
 }
 
+/// What an answer may say about the session its request carried, from [`MovedSessions::settle`].
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Verdict {
+    /// The old session was asked about where Seerr is on https, and the move there still waits for a clear answer.
+    open: bool,
+}
+
+impl Verdict {
+    /// The answer as the caller may take it. While the move waits, a Seerr on https that does not know the old session has not
+    /// ended it: the account may still sign in there. That is no answer yet, not a refusal.
+    ///
+    /// # Errors
+    /// The request's own error, or no answer.
+    pub fn of(self, answer: Result<HttpResponse, ErrorKind>) -> Result<HttpResponse, ErrorKind> {
+        match answer {
+            Ok(a) if self.open && matches!(a.status, 401 | 403) => {
+                Err(ErrorKind::Network { code: -1001 })
+            }
+            other => other,
+        }
+    }
+}
+
 /// The part after the address when `request` carries the session `old` to its address.
 fn rest_of<'a>(request: &'a HttpRequest, old: &SeerrAccess) -> Option<&'a str> {
     if request.header("Cookie") != Some(old.cookie.as_str()) {
@@ -296,6 +396,39 @@ impl MovedSessions {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The server at `address` said what it is. One known as an Engine stays one.
+    pub fn note_server(&self, address: &str, engine: bool) {
+        let servers = &mut self.lock().servers;
+        match servers.iter_mut().find(|(at, _)| same_address(at, address)) {
+            Some((_, known)) => *known |= engine,
+            None => servers.push((address.to_owned(), engine)),
+        }
+    }
+
+    /// Whether the server at `address` is a Swiftly Engine; `None` while nobody knows.
+    pub fn is_engine(&self, address: &str) -> Option<bool> {
+        self.lock().is_engine(address)
+    }
+
+    /// A move to the Engine at `engine` ended: call it before the end is kept.
+    pub fn note_engine_move(&self, engine: &str, end: &MoveEnd) {
+        self.note_server(engine, true);
+        if let MoveEnd::Moved(moved) = end {
+            self.note_server(&moved.access.address, true);
+        }
+    }
+
+    /// Whether the session `old` was given up, or an Engine took its place.
+    pub fn left_for_engine(&self, old: &SeerrAccess) -> bool {
+        let moves = self.lock();
+        moves.kept.iter().any(|(known, new, _)| {
+            known == old
+                && new
+                    .as_ref()
+                    .is_none_or(|new| moves.is_engine(&new.address) == Some(true))
+        })
+    }
+
     /// The move of `old` begins: from now on every request with it waits in [`settle`](Self::settle).
     pub fn begin(&self, old: &SeerrAccess) -> Deciding<'_> {
         let mut moves = self.lock();
@@ -310,7 +443,8 @@ impl MovedSessions {
     }
 
     /// Before a request goes out: waits while the move of its session is being decided, then [`follow`](Self::follow)s it.
-    /// `limit` is the host's clock for [`MOVE_WAIT`], started only when there is something to wait for.
+    /// `limit` is the host's clock for [`MOVE_WAIT`], started only when there is something to wait for. The answer goes
+    /// through the [`Verdict`].
     ///
     /// # Errors
     /// The session was given up, or the move was not decided in time: the request must not go out.
@@ -318,7 +452,7 @@ impl MovedSessions {
         &self,
         request: &mut HttpRequest,
         limit: impl FnOnce() -> F + Send,
-    ) -> Result<(), ErrorKind> {
+    ) -> Result<Verdict, ErrorKind> {
         if self.decides(request) {
             let decided = poll_fn(|cx| {
                 let mut moves = self.lock();
@@ -333,7 +467,7 @@ impl MovedSessions {
                 return Err(ErrorKind::Network { code: -1001 });
             }
         }
-        self.follow(request)
+        self.lead(request)
     }
 
     fn decides(&self, request: &HttpRequest) -> bool {
@@ -349,9 +483,10 @@ impl MovedSessions {
             MoveEnd::Stays => None,
         };
         let mut moves = self.lock();
-        moves.kept.retain(|(known, _)| known != old);
+        moves.kept.retain(|(known, ..)| known != old);
         if let Some(instead) = instead {
-            moves.kept.push((old.clone(), instead));
+            let waits = matches!(end, MoveEnd::Waits(_));
+            moves.kept.push((old.clone(), instead, waits));
         }
     }
 
@@ -361,13 +496,23 @@ impl MovedSessions {
     /// # Errors
     /// The session was given up: the request must not go out.
     pub fn follow(&self, request: &mut HttpRequest) -> Result<(), ErrorKind> {
+        self.lead(request).map(|_| ())
+    }
+
+    fn lead(&self, request: &mut HttpRequest) -> Result<Verdict, ErrorKind> {
         let moves = self.lock();
-        for (old, new) in &moves.kept {
+        for (old, new, waits) in &moves.kept {
             let Some(rest) = rest_of(request, old) else {
                 continue;
             };
+            // Only the question whose session this is; what a page may not do there stays a refusal.
+            let open = *waits && rest == "/api/v1/auth/me";
             let gone = ErrorKind::Network { code: -1004 };
             let Some(new) = new else { return Err(gone) };
+            // The number in the path is one of the Seerr before: at the Engine it names another title or request.
+            if request.method == Method::Delete && moves.is_engine(&new.address) == Some(true) {
+                return Err(gone);
+            }
             let url = format!("{}{rest}", new.address.trim_end_matches('/'));
             request.url = Url::parse(&url).map_err(|_| gone)?;
             // The headers for the old address stay with it.
@@ -377,16 +522,24 @@ impl MovedSessions {
                     .any(|h| h.name.eq_ignore_ascii_case(name))
             });
             for header in &new.headers {
-                request.set_header(&header.name, &header.value);
+                request.set_own_header(&header.name, &header.value);
             }
             request.set_header("Cookie", &new.cookie);
-            return Ok(());
+            return Ok(Verdict { open });
         }
-        Ok(())
+        Ok(Verdict { open: false })
     }
 }
 
 impl Moves {
+    fn is_engine(&self, address: &str) -> Option<bool> {
+        let known = self
+            .servers
+            .iter()
+            .find(|(at, _)| same_address(at, address));
+        known.map(|(_, engine)| *engine)
+    }
+
     fn decides(&self, request: &HttpRequest) -> bool {
         self.deciding
             .iter()

@@ -24,6 +24,16 @@ final class MotionRoleTableTests: XCTestCase {
         XCTAssertEqual(SwiftlyMotion.token(for: .pop), SwiftlyTokens.Motion.spring)
     }
 
+    /// Red before F-612: `glow` came out as a spring of 0.001 s, and Apple TV's page colour jumped.
+    func testNoRoleIsAJump() {
+        for role in SwiftlyMotion.Role.allCases where role != .instant {  // `instant` is one by name
+            let look = SwiftlyMotion.look(for: role)
+            XCTAssertGreaterThan(max(look.response, look.duration), 0, "\(role)")
+            XCTAssertNotEqual(SwiftlyMotion.animation(role), .spring(response: 0.001, dampingFraction: look.damping), "\(role)")
+        }
+        XCTAssertEqual(SwiftlyMotion.animation(.glow), SwiftlyMotion.crossfade)
+    }
+
     func testReduceMotionIsTheFade() {
         let fade = Animation.timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.14)
         XCTAssertEqual(SwiftlyMotion.reducedFade, fade)

@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -114,7 +113,7 @@ fun TvManagementPage(app: SwiftlyApplication, back: () -> Unit) {
 
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
         // The page under an open card keeps its place in the list, but takes no focus.
-        CompositionLocalProvider(LocalFocusLocked provides (card != null)) {
+        TvFocusLock(card != null) {
             Column(Modifier.fillMaxSize().padding(top = TvTheme.edgeTop)) {
                 Text(entry?.title ?: translated("Verwaltung"), style = TvTheme.titleLarge, color = Theme.fontText,
                      modifier = Modifier.padding(horizontal = TvTheme.edgePage))
@@ -217,7 +216,7 @@ internal fun TvFocusOn(key: Any?, target: FocusRequester, on: Boolean = true) {
     LaunchedEffect(key, on) {
         if (!on) return@LaunchedEffect
         repeat(2) { withFrameNanos { } }
-        if (runCatching { target.requestFocus(); true }.getOrDefault(false)) return@LaunchedEffect
+        if (target.findsTarget()) return@LaunchedEffect
         delay(2 * TvTheme.focusDeadline)
         runCatching { target.requestFocus() }
     }
@@ -256,9 +255,9 @@ internal fun TvHubPills(content: @Composable RowScope.() -> Unit) =
 internal fun TvHubPill(text: String, modifier: Modifier = Modifier, selected: Boolean = false, small: Boolean = false,
                        focusChanged: (Boolean) -> Unit = {}, perform: () -> Unit) {
     val spacing = SwiftlyTokens.TV.Spacing
-    FocusArea(modifier.semantics { this.selected = selected }, focusChanged = focusChanged, perform = perform) { focus ->
+    FocusArea(modifier.semantics { this.selected = selected }, magnifier = TvTheme.focusPillMagnifier, focusChanged = focusChanged, perform = perform) { focus ->
         val ground = when {
-            focus -> SwiftlyTokens.Colors.stateFocusFill.color
+            focus -> TvTheme.focusWhite
             selected -> SwiftlyTokens.Colors.glassPlayerOpen.color
             else -> Theme.area
         }

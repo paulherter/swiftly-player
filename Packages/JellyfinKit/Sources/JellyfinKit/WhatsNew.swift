@@ -5,19 +5,22 @@ import Foundation
 /// The file is `Resources/whatsnew/<version>.json` in this package, so every platform reads
 /// the same one.
 public struct WhatsNewEntry: Sendable, Equatable, Decodable {
-    /// A text in both languages of the app.
+    /// A text in the languages of the app. The files of older versions carry no Russian.
     public struct Text: Sendable, Equatable, Decodable {
         public let en: String
         public let de: String
+        public let ru: String?
 
-        public init(en: String, de: String) {
+        public init(en: String, de: String, ru: String? = nil) {
             self.en = en
             self.de = de
+            self.ru = ru
         }
 
-        /// German for a German device, English for everyone else (the app's fallback).
+        /// German for a German device, Russian for a Russian one where the file has it, English for everyone else (the app's fallback).
         public func localized(_ language: String) -> String {
-            language.hasPrefix("de") ? de : en
+            if language.hasPrefix("de") { return de }
+            return language.hasPrefix("ru") ? ru ?? en : en
         }
     }
 

@@ -18,7 +18,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
-import java.net.HttpURLConnection
 import java.nio.file.Files
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -28,7 +27,7 @@ private class Hooks : DownloadHooks {
     override suspend fun subtitles(id: String, source: String?) {}
     override suspend fun sections(id: String): List<PlayerSection>? = null
     override suspend fun successor(id: String, seriesId: String): Pair<ByteArray, String?>? = null
-    override fun prepare(connection: HttpURLConnection) { connection.setRequestProperty("X-Own", "1") }
+    override fun headers(address: String) = mapOf("X-Own" to "1")
     override fun failureText(status: Int?, error: Throwable?) = if (status != null) "status $status" else "error ${error?.javaClass?.simpleName}"
 }
 

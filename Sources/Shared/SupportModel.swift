@@ -3,9 +3,15 @@ import JellyfinKit
 import Observation
 import StoreKit
 import func SwiftUI.withAnimation
+#if SWIFTLY_MUSIC
+import class SwiftlyMusicCore.SupportController
+import enum SwiftlyMusicCore.SupportPlatformKind
+import struct SwiftlyMusicCore.SupportStatusInfo
+#else
 import class SwiftlyCore.SupportController
 import enum SwiftlyCore.SupportPlatformKind
 import struct SwiftlyCore.SupportStatusInfo
+#endif
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
@@ -19,7 +25,7 @@ import AppKit
 // the same way. This file only connects them to the app: the stored records, the
 // player's progress, the App Store. Each platform draws its own views on top.
 //
-// Included in all three Apple targets.
+// Included in all three Apple targets, and in Swiftly Music (`SWIFTLY_MUSIC`): it sells the same plans under its own IDs.
 
 /// `SupportStore` over `UserDefaults.standard`. The keys come from the package
 /// (`SupportStorageKey`) and must never change: a renamed key loses what devices
@@ -36,6 +42,38 @@ struct UserDefaultsSupportStorage: SupportStorage {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
+}
+
+/// What can be chosen on the sheet.
+enum SupportChoice: Hashable {
+    case monthly
+    case yearly
+    case lifetime
+    case tip(SupportTip)
+
+    var plan: SupportPlan {
+        switch self {
+        case .monthly: .monthly
+        case .yearly: .yearly
+        case .lifetime: .lifetime
+        case .tip: .tip
+        }
+    }
+
+    var productID: String {
+        switch self {
+        case .monthly: SupportProductID.monthly
+        case .yearly: SupportProductID.yearly
+        case .lifetime: SupportProductID.lifetime
+        case let .tip(tip): tip.productID
+        }
+    }
+}
+
+/// Links the sheet shows.
+enum SupportLinks {
+    static let termsURL = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
+    static let privacyURL = URL(string: "https://swiftlyplayer.com/privacy.html")!
 }
 
 /// What the support sheet tells the person after a purchase attempt. Never an
@@ -139,7 +177,10 @@ final class SupportModel {
         case idle, loading, ready, unavailable
     }
 
+    /// What this app's own store (or its connected licence) says. Only this is passed on to our other app.
     private(set) var status: SupportStatus
+    /// What our other app on this device says (`PassedOn`): bought there, it counts here too.
+    private(set) var other: PassedOn?
     private(set) var products: [String: Product] = [:]
     private(set) var productsState: ProductsState = .idle
     /// The purchase that is running; the sheet shows progress on it.
@@ -154,9 +195,14 @@ final class SupportModel {
     var notice: SupportNotice?
     /// After a purchase (or a late approval) the sheet shows the thank-you page.
     var showsThanks = false
+    /// The page has nothing (more) to sell: a purchase just went through, or this person supports already.
+    var showsDone: Bool { showsThanks || (isSupporter && purchasing == nil) }
     /// The support sheet (iPhone, iPad, Mac) or page (Apple TV) is open. Every
     /// entry point sets this one flag; the root view presents it.
     var presented = false
+    /// The profile (or the watchlist) lies over the app as a sheet or cover of its own: the support page then hangs on that one
+    /// (`PlaceSheetHost` sets it). From the root the system cannot present a second page past it.
+    var overPlace = false
     /// The card at the end of the home page.
     private(set) var cardVisible = false
     #if DEBUG
@@ -186,19 +232,10 @@ final class SupportModel {
     /// The app ran on this device before this launch (a first launch was recorded). Tells
     /// "What's New" an update apart from a fresh install.
     @ObservationIgnored private(set) var usedBeforeThisLaunch = false
-    /// Starts of the app on this device, counted by the core (`record_launch`).
-    var launchCount: Int { core.launchCount }
-    /// The profile's welcome sheet comes only once the app has been opened this often.
-    static let introAfterLaunches = 10
-    /// The app has been in use here for a while (the notice's two weeks, `SupportPrompt.noticeDelay`), not only started
-    /// often: proof runs and a fresh simulator reach ten starts within minutes.
-    var usedForAWhile: Bool {
-        guard let first = plans.usage.firstLaunch else { return false }
-        return Date.now.timeIntervalSince(first) >= SupportPrompt.noticeDelay
-    }
 
     private init() {
         status = Self.status(core.status)
+        other = PassedOnShelf.load()
         usedBeforeThisLaunch = plans.usage.firstLaunch != nil
         plan = plans.plan
         LookStore.shared.setSupporter(isSupporter)
@@ -237,7 +274,43 @@ final class SupportModel {
         #endif
     }
 
-    var isSupporter: Bool { status.isSupporter }
+    /// Bought here, or in our other app on this device.
+    var isSupporter: Bool { status.isSupporter || boughtInOtherApp }
+
+    /// Supports through our other app alone.
+    var boughtInOtherApp: Bool { !status.isSupporter && other?.counts(at: .now) == true }
+
+    /// The plan to show: this app's own, else the one of our other app.
+    var shownPlan: SupportPlan? {
+        guard boughtInOtherApp else { return plan }
+        return switch other?.plan {
+        case .monthly: .monthly
+        case .yearly: .yearly
+        case .lifetime, nil: .lifetime
+        }
+    }
+
+    /// The App Store sells the support to this app. Not to the Mac app that is loaded outside of it (`DirectMac`): there no
+    /// entry, card or page that ends in a purchase may appear, and no StoreKit call is made.
+    #if SWIFTLY_MUSIC
+    #if SWIFTLY_DIRECT
+    static let sells = false
+    #else
+    static let sells = true
+    #endif
+    /// What waits for a purchase in Swiftly Music (a look to keep); set by its support page.
+    @ObservationIgnored var onPurchase: () -> Void = {}
+    #else
+    static let sells = !DirectMac.on
+    #endif
+
+    private func purchaseCompleted() {
+        #if SWIFTLY_MUSIC
+        onPurchase()
+        #else
+        SupportFlow.shared.purchaseCompleted()
+        #endif
+    }
 
     /// When the support began, for the line on the profile.
     var supporterSince: Date? {
@@ -269,6 +342,9 @@ final class SupportModel {
         return productsState == .ready && !pricesUnavailable
     }
 
+    /// Whether the store has this choice. Until the prices are in, every plan keeps its place.
+    func offers(_ choice: SupportChoice) -> Bool { !pricesReady || price(choice) != nil }
+
     var watchedHours: Int { Int(core.watchedHours) }
 
     // MARK: Start
@@ -279,6 +355,14 @@ final class SupportModel {
         guard !started else { return }
         started = true
         try? core.recordLaunch(now: Date.now.timeIntervalSince1970)
+        Task { await lookAround() }
+        // No App Store, no purchase history: the stored standing stays as it is.
+        guard Self.sells else {
+            #if SWIFTLY_SHARE && SWIFTLY_DIRECT && targetEnvironment(macCatalyst)
+            Task { await ReceiveRun.shared.check() }
+            #endif
+            return observeLifecycle()
+        }
         updates = Task { [weak self] in
             for await update in Transaction.updates {
                 await self?.handle(update)
@@ -300,6 +384,23 @@ final class SupportModel {
         observeLifecycle()
     }
 
+    /// Has something been bought in our other app, or has it ended there? Asked at the start, when the app comes back to the
+    /// front and before anything is sold.
+    func lookAround() async {
+        #if DEBUG
+        if simulatePurchases { return }
+        #endif
+        let found = await PassedOnWriter.shared.read()
+        if let found, found != other {
+            other = found
+            PassedOnShelf.save(found)
+        }
+        // Also without a new note: one that ran out while the app was open stops counting here.
+        guard LookStore.shared.isSupporter != isSupporter else { return }
+        LookStore.shared.setSupporter(isSupporter)
+        if isSupporter { cardVisible = false } else { Task { await LookIcon.restore() } }
+    }
+
     /// Reads the purchase history. A device that has nothing in it keeps its
     /// stored status: the record is the cache, the history the proof.
     func refreshStatus() async {
@@ -312,7 +413,7 @@ final class SupportModel {
             self.plan = plan
             plans.plan = plan
             renewsOn = renews
-            autoRenews = plan == .monthly ? await SupportStoreKit.willAutoRenew(products[SupportProductID.monthly]) : nil
+            autoRenews = plan.renews ? await SupportStoreKit.willAutoRenew(products[plan == .yearly ? SupportProductID.yearly : SupportProductID.monthly]) : nil
             if status != .supporter(source: .store, since: since) {
                 setStatus(.supporter(source: .store, since: since))
             }
@@ -327,24 +428,79 @@ final class SupportModel {
         case .unknown:
             break
         }
+        passOn()
         #if SWIFTLY_SHARE
         // Bought here or through the family: only an own purchase connects devices.
         await ShareRun.shared.purchases()
         #endif
     }
 
+    /// Without a store the support comes from a phone: the page shows a code instead of the plans.
+    static var pairs: Bool {
+        #if SWIFTLY_SHARE && SWIFTLY_DIRECT && targetEnvironment(macCatalyst)
+        true
+        #else
+        false
+        #endif
+    }
+
+    #if SWIFTLY_SHARE && SWIFTLY_DIRECT && targetEnvironment(macCatalyst)
+    /// The support a phone gave this Mac. `thank`: it came just now, on the open page.
+    func received(_ plan: SupportPlan, since: Date, thank: Bool) {
+        self.plan = plan
+        plans.plan = plan
+        if status != .supporter(source: .key, since: since) { setStatus(.supporter(source: .key, since: since)) }
+        guard thank else { return }
+        showsThanks = true
+        purchaseCompleted()
+    }
+
+    /// It ended, or was taken away on the phone.
+    func receivedEnded() {
+        guard case .supporter(.key, _) = status else { return }
+        plan = nil
+        plans.plan = nil
+        setStatus(.none)
+    }
+    #endif
+
     #if SWIFTLY_SHARE
     /// Whether the profile offers "Verbundene Geräte".
     var connectsDevices: Bool { isSupporter && plan != .tip && ShareRun.shared.gives }
     #endif
 
+    /// Notes for our other app on this device what counts here now (`PassedOn`). Nothing waits for it, and a simulated
+    /// purchase is never written.
+    func passOn() {
+        #if DEBUG
+        if simulatePurchases { return }
+        #endif
+        // Only what this app's own store said.
+        guard Self.sells else { return }
+        // A tip is a thank-you, not support. Support without a known plan says nothing yet.
+        let supports = status.isSupporter && plan != .tip
+        let kind: PassedOn.Plan? = switch plan {
+        case .monthly: .monthly
+        case .yearly: .yearly
+        case .lifetime: .lifetime
+        case .tip, nil: nil
+        }
+        guard !supports || kind != nil else { return }
+        let looks = LookStore.shared
+        let saved = looks.saved
+        Task.detached(priority: .utility) { [renewsOn, owned = Array(looks.owned)] in
+            await PassedOnWriter.shared.write(supporter: supports, plan: kind, renews: renewsOn, owned: owned,
+                                              selection: saved == .original ? nil : saved)
+        }
+    }
+
     private func setStatus(_ new: SupportStatus) {
         status = new
         try? core.setStatus(Self.info(new))
-        if new.isSupporter { cardVisible = false }
+        if isSupporter { cardVisible = false }
         LookStore.shared.setSupporter(isSupporter)
         // Refunded or expired: a look's own app icon goes back with the look.
-        if !new.isSupporter { Task { await LookIcon.restore() } }
+        if !isSupporter { Task { await LookIcon.restore() } }
         AppLog.writeOut("[Support] Status: \(new.isSupporter ? "Unterstuetzer" : "keiner")")
     }
 
@@ -366,7 +522,7 @@ final class SupportModel {
             notice = nil
             showsThanks = true
             thanksPending = true
-            SupportFlow.shared.purchaseCompleted()
+            purchaseCompleted()
         }
         await transaction.finish()
     }
@@ -375,6 +531,7 @@ final class SupportModel {
 
     /// Loads the prices. Called when the sheet opens; `retry` asks again after a failure.
     func loadProducts(retry: Bool = false) async {
+        guard Self.sells else { productsState = .unavailable; return }
         #if DEBUG
         if simulatePurchases { return }
         #endif
@@ -383,7 +540,8 @@ final class SupportModel {
         do {
             let found = try await SupportStoreKit.products()
             products = found
-            // Both plans must be there; a sheet with half the offer would be a trap.
+            // Monthly and forever must be there; a sheet with half the offer would be a trap. The year is shown once the App
+            // Store has it (`offers`).
             let complete = found[SupportProductID.monthly] != nil && found[SupportProductID.lifetime] != nil
             productsState = complete ? .ready : .unavailable
             if !complete { AppLog.writeOut("[Support] Produkte unvollstaendig: \(found.keys.sorted())") }
@@ -398,7 +556,12 @@ final class SupportModel {
     /// window or scene the App Store dialog belongs to.
     func buy(_ choice: SupportChoice,
              with purchase: (Product) async throws -> Product.PurchaseResult) async {
-        guard purchasing == nil else { return }
+        guard Self.sells, purchasing == nil else { return }
+        // Nobody pays twice: bought a moment ago in our other app, the page says so instead. A tip is no plan.
+        if choice.plan != .tip {
+            await lookAround()
+            guard !isSupporter, purchasing == nil else { return }
+        }
         notice = nil
         #if DEBUG
         if simulatePurchases {
@@ -406,7 +569,7 @@ final class SupportModel {
             try? await Task.sleep(for: .seconds(1.6))
             purchasing = nil
             debugCompletePurchase(choice.plan)
-            SupportFlow.shared.purchaseCompleted()
+            purchaseCompleted()
             return
         }
         #endif
@@ -431,7 +594,7 @@ final class SupportModel {
                 // Closed while the App Store dialog ran: the thank-you waits for the next visit.
                 if !presented { thanksPending = true }
                 // A tip unlocks no look either; a look waiting for it stays waiting.
-                if choice.plan != .tip { SupportFlow.shared.purchaseCompleted() }
+                if choice.plan != .tip { purchaseCompleted() }
             case let .success(.unverified(transaction, error)):
                 AppLog.writeOut("[Support] Unbestaetigter Kauf: \(error)")
                 await transaction.finish()
@@ -455,7 +618,7 @@ final class SupportModel {
 
     /// "Restore Purchases". Shows an Apple sign-in, hence only on a tap.
     func restore() async {
-        guard !restoring else { return }
+        guard Self.sells, !restoring else { return }
         restoring = true
         notice = nil
         defer { restoring = false }
@@ -479,7 +642,7 @@ final class SupportModel {
         if isSupporter {
             if !wasSupporter {
                 showsThanks = true
-                SupportFlow.shared.purchaseCompleted()
+                purchaseCompleted()
             }
         } else {
             notice = .nothingToRestore
@@ -504,6 +667,7 @@ final class SupportModel {
     /// A fresh visit: no old notice; a thank-you that arrived meanwhile comes first.
     /// For pages that present themselves (the Apple TV settings entry).
     func prepare() {
+        Task { await lookAround() }
         notice = nil
         showsThanks = thanksPending
         thanksPending = false
@@ -539,6 +703,11 @@ final class SupportModel {
         NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { SupportModel.shared.playbackStopped() }
         }
+        #if !os(macOS)
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { _ = Task { await SupportModel.shared.lookAround() } }
+        }
+        #endif
     }
 
     // MARK: The asks
@@ -549,7 +718,7 @@ final class SupportModel {
     /// (`isPlaying` is the open player, paused or not). There is no popup: the sheet opens only when the person taps
     /// "Unterstützen" on the notice or the heart.
     func evaluate(isPlaying: Bool) {
-        guard !cardVisible else { return }
+        guard Self.sells, !cardVisible else { return }
         let now = Date.now.timeIntervalSince1970
         let decision = core.decide(
             now: now, isPlaying: isPlaying,
@@ -597,8 +766,8 @@ extension SupportModel {
     func debugCompletePurchase(_ plan: SupportPlan) {
         plans.plan = plan
         self.plan = plan
-        renewsOn = plan == .monthly ? Calendar.current.date(byAdding: .month, value: 1, to: .now) : nil
-        autoRenews = plan == .monthly ? true : nil
+        renewsOn = plan.renews ? Calendar.current.date(byAdding: plan == .yearly ? .year : .month, value: 1, to: .now) : nil
+        autoRenews = plan.renews ? true : nil
         notice = nil
         setStatus(.supporter(source: .key, since: .now))
         showsThanks = true
@@ -606,14 +775,16 @@ extension SupportModel {
 
     static func placeholderPrice(_ choice: SupportChoice) -> String {
         switch choice {
-        case .monthly: "1,99 €"
-        case .lifetime: "19,99 €"
+        case .monthly: "2,99 €"
+        case .yearly: "19,99 €"
+        case .lifetime: "49,99 €"
         case let .tip(tip): tip == .coffee ? "1,99 €" : tip == .cake ? "4,99 €" : "9,99 €"
         }
     }
 
     /// Back to the state of a fresh install: no status, no ask history, regular icon.
     func debugReset() {
+        other = nil
         plans.plan = nil
         plan = nil
         renewsOn = nil

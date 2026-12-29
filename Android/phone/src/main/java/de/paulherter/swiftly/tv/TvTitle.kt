@@ -206,7 +206,8 @@ fun TvMark(symbolText: Glyph?, word: String, color: Color, strength: Strength = 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvMoreButton(more: TvMore, select: (String) -> Unit) {
-    var opened by remember { mutableStateOf(false) }
+    val menu = rememberTvMenuFade(TV_MENU_MS)
+    val opened = menu.opened
     /** The panel shows the devices of "Abspielen auf …" instead of the entries. */
     var onDevices by remember { mutableStateOf(false) }
     // Restore focus to the "..." button first, then close the menu. The other way round, removing
@@ -216,35 +217,35 @@ internal fun TvMoreButton(more: TvMore, select: (String) -> Unit) {
     val button = remember { FocusRequester() }
     val sharing = remember { booleanArrayOf(false) }
     fun close() {
+        if (!menu.opened) return
         sharing[0] = true
         runCatching { button.requestFocus() }
-        opened = false
+        menu.close()
     }
     Box {
         TvButton(null, Glyph.More, modifier = Modifier.focusRequester(button), height = TvTheme.playHeight, description = translated("Mehr")) {
-            if (opened) close() else { sharing[0] = false; onDevices = false; opened = true }
+            if (menu.opened) close() else { sharing[0] = false; onDevices = false; menu.open() }
         }
-        if (opened) {
+        if (menu.present) {
+            // While it fades out, Back is swallowed: it must not leave the page.
             BackHandler(onBack = { close() })
             val first = remember { FocusRequester() }
-            LaunchedEffect(onDevices) { delay(TvTheme.focusDeadline); runCatching { first.requestFocus() } }
-            val shown = remember { androidx.compose.animation.core.Animatable(0f) }
-            val fade = tvTween<Float>(TV_MENU_MS)
-            LaunchedEffect(Unit) { shown.animateTo(1f, fade) }
-            // 8 dp below the button. `focusable = true` as in `TvCapsuleWithPanel`, otherwise keys bypass the menu.
+            LaunchedEffect(onDevices, opened) { if (opened) { delay(TvTheme.focusDeadline); runCatching { first.requestFocus() } } }
+            // 8 dp below the button. Focusable while open, as in `TvCapsuleWithPanel`, otherwise keys bypass the menu.
             Popup(offset = IntOffset(0, with(LocalDensity.current) { (TvTheme.playHeight + 8.dp).roundToPx() }),
-                  onDismissRequest = { close() }, properties = PopupProperties(focusable = true)) {
+                  onDismissRequest = { close() }, properties = PopupProperties(focusable = opened)) {
                 // Inside the panel: a clicked row must not register itself as the trigger in `FocusRemember`,
                 // or the next close would restore focus to that row instead of the "..." button.
-                CompositionLocalProvider(LocalWithinPanel provides true) {
+                CompositionLocalProvider(LocalWithinPanel provides true, de.paulherter.swiftly.design.LocalFocusHold provides !opened) {
                     // tvOS `ActionPanel`: 620 wide, `raised`, a hairline, 10 around rows of 72 (pt / 2 here).
-                    Column(Modifier.graphicsLayer { alpha = shown.value }.width(310.dp).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.raised)
+                    Column(Modifier.graphicsLayer { alpha = menu.alpha.value }.width(310.dp).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.raised)
                             .border(0.5.dp, Theme.margin, smoothRoundedShape(TvTheme.cornerArea)).padding(5.dp)
                             .focusProperties { exit = { if (sharing[0]) FocusRequester.Default else FocusRequester.Cancel } }.focusGroup()) {
                         val rows = if (onDevices) more.devices else more.choices
                         rows.forEachIndexed { i, e ->
                             key(e.value) {
                                 TvMenuRow(e.text, if (i == 0) Modifier.focusRequester(first) else Modifier, symbol = if (onDevices) Glyph.Tv else more.icons[e.value]) {
+                                    if (!menu.opened) return@TvMenuRow
                                     if (e.value == PLAY_ON_GROUP) onDevices = true
                                     else { close(); select(e.value) }
                                 }
@@ -429,8 +430,11 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
     val run = rememberCoroutineScope()
     val playsNow = app.play.value != null
 
+    val presses = remember(target.id) { PressedMarks() }
+
     suspend fun newLoad() {
-        try { t = titleRead(withContext(Dispatchers.IO) { app.rk.title(target.id).await() }).also { app.titleCache[target.id] = it }; cause = null }
+        val begun = presses.loadBegins()
+        try { t = presses.over(titleRead(withContext(Dispatchers.IO) { app.rk.title(target.id).await() }), begun).also { app.titleCache[target.id] = it }; cause = null }
         catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
     /**
@@ -440,6 +444,7 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
      * waits for all requests and fades the rows in together. If one fails, only its row is missing.
      */
     suspend fun load() {
+        val begun = presses.loadBegins()
         coroutineScope {
             val a = async { try { titleRead(withContext(Dispatchers.IO) { app.rk.title(target.id).await() }) }
                             catch (e: CancellationException) { throw e } catch (e: Exception) { cause = de.paulherter.swiftly.failureWord(e); null } }
@@ -447,8 +452,9 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
                             catch (e: CancellationException) { throw e } catch (e: Exception) { de.paulherter.swiftly.TitleField.failed(e) } }
             val d = async { collectionRailsLoad(app.rk, target.id) }
             val e = async { watchersLoad(app, target.id) }
-            val new = a.await(); val surroundings = b.await(); val rails = d.await(); val seen = e.await()
+            val read = a.await(); val surroundings = b.await(); val rails = d.await(); val seen = e.await()
             // No suspension point from here on: everything lands in the same frame.
+            val new = read?.let { presses.over(it, begun) }
             new?.let { t = it; app.titleCache[target.id] = it; cause = null }
             bottomCause = surroundings.cause
             disrupted = new == null && t == null
@@ -510,6 +516,19 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
     // Android has no shared error source like `AppModel.errorMessage`, hence its own state.
     var message by remember { mutableStateOf<String?>(null) }
 
+    /** Switch first, then ask; if the server says no, only this mark goes back (the page may have loaded meanwhile), and the page says why. */
+    fun press(mark: PageMark, an: Boolean, question: suspend () -> String) {
+        t = t?.marked(mark, an)
+        val press = presses.pressed(mark, an)
+        run.launch {
+            val reason = withContext(Dispatchers.IO) { question() }
+            val now = if (reason.isNotEmpty()) presses.refused(press) else presses.saved(press)
+            t = t?.marked(mark, now)
+            if (reason.isNotEmpty()) message = errorString(reason)
+            app.titleCache[target.id]?.let { app.titleCache[target.id] = it.marked(mark, now) }
+        }
+    }
+
     if (gone) {
         Box(Modifier.fillMaxSize().background(Theme.reason), contentAlignment = Alignment.Center) {
             TvDisruption(app, cause = cause, buttonModifier = Modifier.focusRequester(again), top = 0.dp, retrying = retrying,
@@ -542,12 +561,7 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
                         TvButton(null, if (marked == true) Glyph.BookmarkFilled else Glyph.Bookmark, height = TvTheme.playHeight,
                                 description = translated("Merkliste"), active = marked == true) {
                             val an = de.paulherter.swiftly.watchlistPress(marked) ?: return@TvButton
-                            title?.let { t = it.copy(remembered = an) }
-                            // Like "Watched": revert and report. Before, the mark silently jumped back.
-                            run.launch {
-                                val reason = withContext(Dispatchers.IO) { app.rk.remember(target.id, an).await() }
-                                if (reason.isNotEmpty()) { title?.let { t = it }; message = errorString(reason) }
-                            }
+                            press(PageMark.Watchlist, an) { app.rk.remember(target.id, an).await() }
                         }
                     }
                     // `TvMoreButton` instead of `app.sheet`: on tvOS the menu opens directly below the button, not as
@@ -557,13 +571,7 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
                         val watchedNow = tt.watched
                         val row = TvRowActions.forMovie(tt.planPresent, app.gemeinsam.value.mayCreate)
                         // Watched sits in the row (tvOS: Play, Merkliste, Gesehen, Mehr); "Von vorn" and Gemeinsam schauen are in Mehr.
-                        val watchedSwap: () -> Unit = {
-                            run.launch {
-                                t = tt.copy(watched = !watchedNow)
-                                val reason = withContext(Dispatchers.IO) { app.rk.watched(target.id, !watchedNow).await() }
-                                if (reason.isNotEmpty()) { t = tt.copy(watched = watchedNow); message = errorString(reason) }
-                            }
-                        }
+                        val watchedSwap: () -> Unit = { press(PageMark.Watched, !watchedNow) { app.rk.watched(target.id, !watchedNow).await() } }
                         TvButton(null, if (watchedNow) Glyph.CheckmarkCircleFilled else Glyph.CheckmarkCircle, height = TvTheme.playHeight,
                                 description = translated("Gesehen"), active = watchedNow, perform = watchedSwap)
                         val more = tvMore(app, series = false, planKnown = tt.planPresent, begun = tt.resumeFrom != null, together = row.together,
@@ -760,9 +768,10 @@ fun TvGenre(app: SwiftlyApplication, target: Destination, open: (Destination) ->
     de.paulherter.swiftly.WatchStateChange(app) { attempt++ }
     LaunchedEffect(state, attempt) { state.load() }
     val focus = firstFocus(!state.loads)
+    val pages = remember(state) { TvMorePages(state) }
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
         // Mirrors `GenreView.swift`: `withUnderRow: false`, as in the library grid.
-        TvGrid(state.items, { run.launch { state.loadMore() } }, focus, open, paged = state, loads = state.loads, withUnderRow = false, header = {
+        TvGrid(state.items, { run.launch { pages.ask { state.loadMore() } } }, focus, open, paged = state, loads = state.loads, withUnderRow = false, moreFailed = pages.failed, header = {
             Column {
                 Text(target.name, style = TvTheme.rail, color = Theme.fontText, maxLines = 1,
                      modifier = Modifier.padding(top = 48.dp, bottom = TvTheme.titleSpacing))

@@ -91,6 +91,30 @@ struct RedirectHeadersTests {
         #expect(try await names(from, to).isEmpty)
     }
 
+    /// An own header under a name the app uses, too, stays with its server; what the app says there goes along.
+    @Test func anOwnHeaderUnderANameOfTheApp() async throws {
+        let start = try #require(URL(string: "https://a.test/a"))
+        let answer = try #require(HTTPURLResponse(url: start, statusCode: 302, httpVersion: nil, headerFields: nil))
+        func agent(_ request: URLRequest, _ goal: String) async throws -> String? {
+            var next = request
+            next.url = try #require(URL(string: goal))
+            let task = URLSession.shared.dataTask(with: request)
+            defer { task.cancel() }
+            return await RedirectGuard().urlSession(
+                URLSession.shared, task: task, willPerformHTTPRedirection: answer, newRequest: next)?.value(forHTTPHeaderField: "User-Agent")
+        }
+        var plain = URLRequest(url: start)
+        plain.setValue("app", forHTTPHeaderField: "User-Agent")
+        var own = plain
+        OwnHeaders.apply([OwnHeader(name: "User-Agent", value: "made-up-agent")], on: &own)
+        #expect(try await agent(own, "https://a.test/b") == "made-up-agent")
+        #expect(try await agent(own, "https://other.test/b") == nil)
+        #expect(try await agent(plain, "https://other.test/b") == "app")
+        // A download with nothing else is asked for its way, too.
+        #expect(DownloadWay.headersCarryAccess(own))
+        #expect(!DownloadWay.headersCarryAccess(plain))
+    }
+
     /// The server redirects with the query unchanged: the token in it stays with the own server, too.
     @Test(arguments: [("https://other.test/a?ApiKey=made-up-1&b=a+b%2f", "https://other.test/a?b=a+b%2f"),
                       ("http://a.test/a?ApiKey=made-up-1&b=a+b%2f", "http://a.test/a?b=a+b%2f"),

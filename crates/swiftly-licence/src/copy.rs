@@ -45,6 +45,7 @@ pub fn kind(class: crate::device::DeviceClass) -> &'static str {
         C::Ipad => word("Tablet"),
         C::AppleTv | C::AndroidTv => word("Fernseher"),
         C::Mac | C::Linux | C::Windows => word("Computer"),
+        C::Engine => word("Server"),
     }
 }
 
@@ -56,6 +57,18 @@ pub fn called(
     tr: impl Fn(&str) -> String,
 ) -> String {
     name.map_or_else(|| tr(kind(class)), str::to_owned)
+}
+
+/// What a device is called in a list: with the app it is, since Player and Music on one computer stand there twice.
+#[cfg(feature = "give")]
+pub fn listed(device: &crate::wire::Connected, tr: impl Fn(&str) -> String) -> String {
+    use crate::wire::AskingApp;
+    let name = called(device.platform, device.name.as_deref(), tr);
+    match device.app {
+        Some(AskingApp::Player) => format!("{name} \u{b7} Swiftly Player"),
+        Some(AskingApp::Music) => format!("{name} \u{b7} Swiftly Music"),
+        Some(AskingApp::Engine) | None => name,
+    }
 }
 
 /// What a device is called in the question before it is connected. The name comes from the other device and can claim
@@ -87,9 +100,8 @@ pub fn giving(problem: Problem) -> Sentence {
         }
         Problem::PlaceTaken {
             move_after: Some(date),
-            ..
         } => say_on(
-            "So ein Gerät ist schon verbunden. Entferne es unter „Verbundene Geräte“ oder tausch es ab dem %@.",
+            "Zwei solche Geräte sind schon verbunden. Entferne eins unter „Verbundene Geräte“ oder tausch es ab dem %@.",
             date,
         ),
         Problem::PlaceTaken { .. } => {
@@ -130,7 +142,7 @@ pub fn lapse(why: crate::standing::Lapse) -> Sentence {
     use crate::standing::Lapse;
     match why {
         Lapse::Expired => {
-            say("Dein Monatsabo ist abgelaufen. Verlängerst du es, geht es hier von selbst weiter.")
+            say("Dein Abo ist abgelaufen. Verlängerst du es, geht es hier von selbst weiter.")
         }
         Lapse::Refunded => common(Problem::Refunded),
         Lapse::Removed => common(Problem::Removed),
@@ -152,7 +164,7 @@ fn common(problem: Problem) -> Sentence {
         ),
         Problem::TestPurchase => say("Mit einem Testkauf geht das Verbinden nicht."),
         Problem::Refunded => say("Der Kauf wurde erstattet."),
-        Problem::Ended => say("Dein Monatsabo ist abgelaufen."),
+        Problem::Ended => say("Dein Abo ist abgelaufen."),
         Problem::Removed => say("Dieses Gerät wurde entfernt. Verbinde es neu."),
         Problem::UnknownDevice => say("Dieses Gerät ist schon entfernt."),
         Problem::TooManyTries { .. } => say("Zu viele Versuche. Warte ein paar Minuten."),

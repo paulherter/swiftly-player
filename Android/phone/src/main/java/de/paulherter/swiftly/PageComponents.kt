@@ -304,7 +304,9 @@ fun HeaderTargets(app: SwiftlyApplication, open: (Destination) -> Unit, front: @
     // `vorn`: what only one page has (Edit on Downloads); left of the rest because it comes and goes.
     Row(verticalAlignment = Alignment.CenterVertically) {
         // At a cold start the glyphs wait for their moment and the picture for the flying circle (`LaunchEntrance`).
-        Row(Modifier.launchHeader(), verticalAlignment = Alignment.CenterVertically) { front() }
+        // The visible 16 to the glyph on the right too: 22 beside the bookmark, 11 where the picture comes next.
+        val besidePicture = !app.settings.watchlist && app.gemeinsam.value.openGroups.size == 0
+        Row(Modifier.offset(x = if (besidePicture) 11.dp else 22.dp).launchHeader(), verticalAlignment = Alignment.CenterVertically) { front() }
         // The heart belongs to the group, on every main page (`HeaderTargets`): left of the watchlist, and while
         // something plays elsewhere (or a group exists) the offer takes its place instead of a further icon.
         // Visible gaps 16 everywhere (iPhone `HStack(spacing: -6)` on 44 targets): the boxes are placed with offsets
@@ -443,7 +445,7 @@ fun TilePlaceholder() {
  */
 @Composable
 fun PageDisruption(app: SwiftlyApplication, cause: String?, retry: () -> Unit) {
-    val (heading, sentence) = homeTrouble(app.serverAddress(), cause)
+    val (heading, sentence) = homeTrouble(app.serverAddress(), cause, app.activeServer())
     val why = PageFailure.of(cause)
     if (why == PageFailure.Refused) androidx.compose.runtime.LaunchedEffect(cause) { app.revokedFromPage() }
     PageFailureContent(why, heading, sentence, retry = retry, signInAgain = { app.signInAgainFromPage() }, switchServer = { app.askSwitchServer() })
@@ -514,7 +516,8 @@ fun EmptyState(symbol: Glyph, headerLine: String, text: String, loads: Boolean =
 @Composable
 fun DisturbHint(address: String?, cause: String?, modifier: Modifier = Modifier, spacingTop: Dp = 40.dp,
                  retry: (() -> Unit)? = null, loads: Boolean = false) {
-    val (heading, sentence) = homeTrouble(address ?: translated("Der Server"), cause)
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as? SwiftlyApplication
+    val (heading, sentence) = homeTrouble(address ?: translated("Der Server"), cause, app?.addressOf(address))
     // The package's inline status page (iOS `DisturbHint`): the small drive mark, the title, the sentence and one button.
     de.paulherter.swiftly.design.parts.SwiftlyStatusPage(
         de.paulherter.swiftly.design.parts.SwiftlyStatusMode.Offline, modifier, de.paulherter.swiftly.design.parts.SwiftlyStatusPlacement.Inline,

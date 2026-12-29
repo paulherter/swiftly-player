@@ -1,5 +1,8 @@
 import Foundation
 import Security
+#if DEBUG && SWIFTLY_FIXTURE_TRUST
+import enum JellyfinKit.FixtureTrust
+#endif
 
 /// **The one door to the Keychain for the app's accounts and secrets.**
 ///
@@ -12,13 +15,23 @@ import Security
 /// Nothing outside this file may call `SecItem…` for accounts; `SecretGateTests` fails on a new call site.
 public final class SecretGate: @unchecked Sendable {
     /// The gate every store of this process uses.
-    public static let shared = SecretGate(memoryOnly: ProofIsolation.usesMemoryOnly())
+    public static let shared: SecretGate = {
+        let gate = SecretGate(memoryOnly: ProofIsolation.usesMemoryOnly())
+        #if DEBUG && SWIFTLY_FIXTURE_TRUST
+        if gate.memoryOnly, let file = FixtureTrust.accountsFile { gate.keep(in: file) }
+        #endif
+        return gate
+    }()
 
     /// `true`: entries live in this process only and the system Keychain is never called.
     public let memoryOnly: Bool
 
     private let lock = NSLock()
     private var memory: [String: Data] = [:]
+    #if DEBUG && SWIFTLY_FIXTURE_TRUST
+    /// The Mac test app only: the entries of the memory, kept over a new start.
+    private var file: URL?
+    #endif
 
     /// Tests only: what the system would answer to a read instead of the entry; `nil` reads it.
     private let refusal: (@Sendable (_ oldKeychain: Bool) -> OSStatus?)?
@@ -45,6 +58,33 @@ public final class SecretGate: @unchecked Sendable {
         let end = Date().addingTimeInterval(seconds)
         return { _ in Date() < end }
     }()
+    #endif
+
+    #if DEBUG && SWIFTLY_FIXTURE_TRUST
+    /// Takes over the entries of `file` and writes every change back to it. For the fixture account of the Mac test app: a
+    /// memory-only gate has never read the keychain, so nothing of it can get into the file.
+    func keep(in file: URL) {
+        guard memoryOnly else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        self.file = file
+        guard let data = try? Data(contentsOf: file) else { return }
+        do { memory = try PropertyListDecoder().decode([String: Data].self, from: data) } catch {
+            NSLog("SwiftlyTestFixtureTrust: the accounts file cannot be read: \(type(of: error))")
+        }
+    }
+
+    /// Called with the lock held.
+    private func save() {
+        guard let file else { return }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try PropertyListEncoder().encode(memory).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        } catch { NSLog("SwiftlyTestFixtureTrust: the accounts were not saved: \(type(of: error))") }
+    }
+    #else
+    private func save() {}
     #endif
 
     // MARK: The four calls the stores use (same shape as the `SecItem…` calls they replace)
@@ -74,6 +114,7 @@ public final class SecretGate: @unchecked Sendable {
         defer { lock.unlock() }
         guard memory[slot] == nil else { return errSecDuplicateItem }
         memory[slot] = data
+        save()
         return errSecSuccess
     }
 
@@ -83,7 +124,10 @@ public final class SecretGate: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard memory[slot] != nil else { return errSecItemNotFound }
-        if let data = (new as? [String: Any])?[kSecValueData as String] as? Data { memory[slot] = data }
+        if let data = (new as? [String: Any])?[kSecValueData as String] as? Data {
+            memory[slot] = data
+            save()
+        }
         return errSecSuccess
     }
 
@@ -93,7 +137,9 @@ public final class SecretGate: @unchecked Sendable {
         guard let slot = Self.slot(query) else { return errSecParam }
         lock.lock()
         defer { lock.unlock() }
-        return memory.removeValue(forKey: slot) == nil ? errSecItemNotFound : errSecSuccess
+        guard memory.removeValue(forKey: slot) != nil else { return errSecItemNotFound }
+        save()
+        return errSecSuccess
     }
 
     /// The account names of every entry `query` (class, service and keychain, no account) matches: names only, no value is

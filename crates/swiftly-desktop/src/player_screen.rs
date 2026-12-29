@@ -15,6 +15,7 @@ use crate::player_host::{
 use crate::player_scrub::{Bar, Scrub, Step};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use swiftly_design::tokens_generated::{color, desktop as dtok};
 use swiftly_jellyfin::{PlayMethod, ReportPlan};
@@ -276,20 +277,56 @@ struct Sim {
     calls: Vec<String>,
 }
 
+/// What the engine was told last, whoever asked for it: a key, another device, the group, the sleep timer.
+#[derive(Debug, Default)]
+pub(crate) struct Told {
+    /// It is to play, not to rest.
+    plays: AtomicBool,
+    pauses: AtomicU64,
+    loads: AtomicU64,
+}
+
+impl Told {
+    fn plays(&self) -> bool {
+        self.plays.load(Ordering::SeqCst)
+    }
+    fn keep_playing(&self) {
+        self.plays.store(true, Ordering::SeqCst);
+    }
+    fn pauses(&self) -> u64 {
+        self.pauses.load(Ordering::SeqCst)
+    }
+    fn loads(&self) -> u64 {
+        self.loads.load(Ordering::SeqCst)
+    }
+}
+
 /// Any engine behind the player view model (the made-up one or libmpv).
-pub struct DynEngine(pub Arc<dyn PlaybackEngine>);
+pub struct DynEngine(pub Arc<dyn PlaybackEngine>, Arc<Told>);
+
+impl DynEngine {
+    /// `engine` behind the view model.
+    pub fn new(engine: Arc<dyn PlaybackEngine>) -> Self {
+        Self(engine, Arc::default())
+    }
+}
 
 impl PlaybackEngine for DynEngine {
     fn live_edge(&self) {
         self.0.live_edge();
     }
     fn load(&self, request: EngineLoad) {
+        self.1.loads.fetch_add(1, Ordering::SeqCst);
+        self.1.keep_playing();
         self.0.load(request);
     }
     fn play(&self) {
+        self.1.keep_playing();
         self.0.play();
     }
     fn pause(&self) {
+        self.1.pauses.fetch_add(1, Ordering::SeqCst);
+        self.1.plays.store(false, Ordering::SeqCst);
         self.0.pause();
     }
     fn seek(&self, seconds: f64) {
@@ -1047,18 +1084,33 @@ fn icon_button(c: &Ctx<'_>, glyph: &'static str, key: &str, action: &str, on: bo
     act(c, n, on, key, action)
 }
 
-/// The volume drop-down hangs under the speaker half of the menu capsule: a glass pill as wide as the half.
+/// The volume drop-down hangs under the speaker circle: a glass pill as wide as the circle.
 const VOL_TRACK: f32 = 88.0;
-const VOL_INSET: f32 = 6.0;
-const VOL_PAD_TOP: f32 = 10.0;
-const VOL_LABEL_GAP: f32 = 6.0;
-const VOL_LABEL_H: f32 = 14.0;
-const VOL_PAD_BOTTOM: f32 = 8.0;
-const VOL_PANEL_H: f32 = VOL_PAD_TOP + VOL_TRACK + VOL_LABEL_GAP + VOL_LABEL_H + VOL_PAD_BOTTOM;
-/// Gap between the capsule and the drop-down.
-const VOL_GAP: f32 = 4.0;
+const VOL_THUMB: f32 = dtok::SPACE_MD;
+const VOL_INSET: f32 = VOL_THUMB / 2.0;
+const VOL_PAD: f32 = dtok::SPACE_MD;
+const VOL_LABEL_GAP: f32 = dtok::SPACE_XS;
+const VOL_LABEL_H: f32 = dtok::SPACE_LG;
+const VOL_PANEL_H: f32 = VOL_PAD + VOL_TRACK + VOL_LABEL_GAP + VOL_LABEL_H + VOL_PAD;
+/// From this percentage on the speaker is drawn loud (two waves), below it quiet (one wave). The Mac has the same number
+/// (`PlayerMacVolume.loudFrom`); a test holds the two together.
+const VOL_LOUD: i32 = 50;
+/// Gap between the circle and the drop-down.
+const VOL_GAP: f32 = dtok::SPACE_XS;
+/// How long a key or the wheel shows the drop-down, and how long a finger's tap does (a finger does not rest on it).
+const VOL_SHOWN: f64 = 1.2;
+const VOL_SHOWN_FINGER: f64 = swiftly_vm::CONTROLS_HIDE;
 
-/// Which optional halves the menu capsule shows (they move the halves left of the speaker).
+/// The speaker for a volume: muted, quiet or loud.
+fn speaker_for(volume: i32) -> &'static str {
+    match volume {
+        ..=0 => "speaker-slash",
+        1..VOL_LOUD => "speaker-low",
+        _ => "speaker",
+    }
+}
+
+/// Which optional halves the menu capsule shows.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct RailExtras {
     /// "Kapitel": the title has chapters.
@@ -1075,35 +1127,115 @@ fn capsule_halves(extras: RailExtras) -> usize {
     2 + usize::from(extras.chapters || extras.episodes) + usize::from(extras.handover)
 }
 
-/// The speaker half: the last half of the desktop menu capsule.
-fn vol_half(env: &Env, extras: RailExtras) -> swiftly_layout::Rect {
-    let s = capsule_slots(env, extras, false);
-    s.halves[s.halves.len() - 1]
+/// The `n`th glass circle of the desktop header, counted from the right edge (0 the X, 1 full screen, 2 the speaker,
+/// 3 the hand-over, which is not always there and so stands outermost).
+fn circle_rect(env: &Env, n: u8) -> swiftly_layout::Rect {
+    let m = metrics(env);
+    let n = f32::from(n);
+    let x = env.size.w - m.edge - (n + 1.0) * m.button - n * CAP_GAP;
+    swiftly_layout::Rect::new(x, m.rail_top, m.button, m.button)
 }
 
-/// The drop-down under the speaker half (window points).
-fn vol_panel(env: &Env, extras: RailExtras) -> swiftly_layout::Rect {
-    if metrics(env).form == Form::Desktop {
-        // Catalyst has no volume compartment (the system sets the volume): a panel nobody can hit.
-        return swiftly_layout::Rect::new(-10.0, -10.0, 0.0, 0.0);
-    }
-    let h = vol_half(env, extras);
-    swiftly_layout::Rect::new(h.x, h.y + h.h + VOL_GAP, h.w, VOL_PANEL_H)
+const SPEAKER_CIRCLE: u8 = 2;
+const HANDOVER_CIRCLE: u8 = 3;
+
+/// The drop-down under the speaker circle (window points).
+fn vol_panel(env: &Env) -> swiftly_layout::Rect {
+    let c = circle_rect(env, SPEAKER_CIRCLE);
+    swiftly_layout::Rect::new(c.x, c.y + c.h + VOL_GAP, c.w, VOL_PANEL_H)
 }
 
-/// The rectangle (x0, y0, x1, y1) in which the pointer keeps the drop-down out: the speaker half, and while it is out
+/// The rectangle (x0, y0, x1, y1) in which the pointer keeps the drop-down out: the speaker circle, and while it is out
 /// the gap and the drop-down below it (so the pointer can travel down to the slider).
-fn vol_zone(env: &Env, extras: RailExtras, open: bool) -> (f32, f32, f32, f32) {
-    if metrics(env).form == Form::Desktop {
-        return (-10.0, -10.0, -10.0, -10.0);
-    }
-    let h = vol_half(env, extras);
+fn vol_zone(env: &Env, open: bool) -> (f32, f32, f32, f32) {
+    let c = circle_rect(env, SPEAKER_CIRCLE);
     let bottom = if open {
-        vol_panel(env, extras).y + VOL_PANEL_H
+        vol_panel(env).y + VOL_PANEL_H
     } else {
-        h.y + h.h
+        c.y + c.h
     };
-    (h.x, h.y, h.x + h.w, bottom)
+    (c.x, c.y, c.x + c.w, bottom)
+}
+
+/// The drop-down under the speaker: a glass pill with a vertical slider (top = 100 %) and the value. It grows down from the
+/// circle and goes back the same way; the pointer, the wheel and the arrow keys set the value (`volume_at`, `volume_wheel`,
+/// `volume_step`).
+fn vol_dropdown(c: &Ctx<'_>, on: bool) -> Node {
+    // One value: muted is volume 0, and the speaker is slashed at 0.
+    let level = c.p.volume.clamp(0, 100);
+    let open = c.p.vol_open && on;
+    let w = c.m.button;
+    let line = dtok::SIZE_PROGRESS_HEIGHT;
+    // The fill runs from the bottom to the thumb's centre.
+    let fill_h = VOL_INSET + (VOL_TRACK - 2.0 * VOL_INSET) * level as f32 / 100.0;
+    let fill_top = VOL_PAD + VOL_TRACK - fill_h;
+    let line_x = (w - line) / 2.0;
+    // White on `playerTrack`, as the time bar: in the player only a held time handle has the accent.
+    let track = Node::rect(Color::new(1.0, 1.0, 1.0, PLAYER_TRACK), line / 2.0)
+        .frame(Some(line), Some(VOL_TRACK), Alignment::TOP_LEADING)
+        .padding(ins(VOL_PAD, line_x, 0.0, 0.0));
+    let fill = Node::rect(white(), line / 2.0)
+        .frame(Some(line), Some(fill_h), Alignment::TOP_LEADING)
+        .padding(ins(fill_top, line_x, 0.0, 0.0));
+    let thumb = Node::rect(ON_GLASS, VOL_THUMB / 2.0)
+        .frame(Some(VOL_THUMB), Some(VOL_THUMB), Alignment::CENTER)
+        .padding(ins(
+            fill_top - VOL_THUMB / 2.0,
+            (w - VOL_THUMB) / 2.0,
+            0.0,
+            0.0,
+        ));
+    // The bare number: with a percent sign it filled the pill from edge to edge. A screen reader still hears the percent.
+    let value = level.to_string();
+    // A touch under the caption size: at 12 three figures left 7.89 of air beside them, and 8 is the least.
+    let style = swiftly_text::TextStyle::from(swiftly_design::TextStyle {
+        size: 11.8,
+        weight: 600,
+        ..dtok::TEXT_CAPTION_SMALL
+    })
+    .with_tabular();
+    let figure = Node::text(
+        c.cx,
+        &value,
+        &style,
+        ON_GLASS,
+        Some(1),
+        swiftly_text::Align::Center,
+    )
+    .key("vol-figure")
+    .frame(Some(w), Some(VOL_LABEL_H), Alignment::CENTER)
+    .padding(ins(VOL_PAD + VOL_TRACK + VOL_LABEL_GAP, 0.0, 0.0, 0.0));
+    let pill = Node::zstack(Alignment::TOP_LEADING, vec![track, fill, thumb, figure])
+        .frame(Some(w), Some(VOL_PANEL_H), Alignment::TOP_LEADING)
+        .background(
+            swiftly_ui::components::video_glass_surface(
+                &swiftly_design::look_generated::glass::KNOPF,
+                VOL_PANEL_H,
+                w / 2.0,
+            ),
+            Alignment::CENTER,
+        )
+        .key("vol-slider")
+        .a11y(
+            swiftly_ui::a11y::A11yNode::new(
+                "volume",
+                swiftly_ui::a11y::Role::Slider,
+                swiftly_l10n::tr("Lautstärke"),
+            )
+            .with_range(f64::from(level), 0.0, 100.0)
+            .with_value(format!("{level} %")),
+        );
+    let motion = swiftly_ui::feel::leap();
+    let n = pill
+        .animated_frame(
+            Some(w),
+            Some(if open { VOL_PANEL_H } else { 0.0 }),
+            Alignment::TOP_LEADING,
+            motion,
+        )
+        .clipped()
+        .opacity(if open { 1.0 } else { 0.0 }, motion);
+    if open { n } else { n.a11y_hidden() }
 }
 
 /// The Mac player's tooltip text with a key (`TipIconEntry(key:)`): label, then the key in grey (`draw_key_tooltip`).
@@ -1127,7 +1259,7 @@ fn cap_dims(tv: bool) -> (f32, f32, f32) {
 }
 
 /// The corner of a glass menu (`Radius.menu`).
-const LIST_RADIUS: f32 = 20.0;
+const LIST_RADIUS: f32 = swiftly_ui::corner::MENU;
 
 /// The glass of the lists over the picture (`swiftlyGlass(.menue, in: RoundedRectangle(cornerRadius: menu))` over a film).
 fn list_glass(height: f32, radius: f32) -> Node {
@@ -1161,10 +1293,7 @@ fn capsule_half(
     }
     if on {
         n = n.hover_surface(color(color::SURFACE_HOVER), hh / 2.0 - 2.0);
-        // An empty tip: none (the speaker's tooltip would cover the volume drop-down under it).
-        if !tip.is_empty() {
-            n = n.tooltip(tip);
-        }
+        n = n.tooltip(tip);
     }
     act(c, n, on, key, key)
 }
@@ -1222,23 +1351,6 @@ fn bar_capsule(c: &Ctx<'_>, ok: bool) -> Node {
             ok,
         ));
     }
-    if c.m.form == Form::Desktop {
-        // The speaker is the last half of the desktop capsule (the drop-down hangs under it).
-        let level = c.p.volume.clamp(0, 100);
-        let (glyph, tip) = if level == 0 {
-            ("speaker-slash", swiftly_l10n::tr("Ton an"))
-        } else {
-            ("speaker", swiftly_l10n::tr("Ton aus"))
-        };
-        halves.push(capsule_half(
-            c,
-            glyph,
-            "mute",
-            if c.p.vol_open { "" } else { tip },
-            false,
-            ok,
-        ));
-    }
     Node::hstack(Align::Center, Some(0.0), halves).background(knob_glass(hh), Alignment::CENTER)
 }
 
@@ -1292,7 +1404,8 @@ fn glass_circle(
         c.g.node(glyph, m.glyph * optical, ON_GLASS)
             .frame(Some(m.button), Some(m.button), Alignment::CENTER)
             .background(button_glass(m.button), Alignment::CENTER);
-    if ok {
+    // An empty tip: none (the speaker's tooltip would cover the volume drop-down under it).
+    if ok && !tip.is_empty() {
         n = n.tooltip(tip);
     }
     act(c, n, ok, key, action)
@@ -1336,13 +1449,21 @@ fn glass_pill(
     ok: bool,
 ) -> Node {
     let m = &c.m;
-    let tone = ON_GLASS;
-    let (word, _) = pill_word(c, text, tone);
-    let g = c.g.node(glyph, m.glyph, tone);
-    let mut n = Node::hstack(Align::Center, Some(8.0), vec![g, word])
-        .padding(ins(0.0, 14.0, 0.0, 16.0))
-        .frame(None, Some(m.pill_h), Alignment::CENTER);
-    n = n.background(button_glass(m.pill_h), Alignment::CENTER);
+    let (word, _) = pill_word(c, text, ON_GLASS);
+    let n = Node::hstack(
+        Align::Center,
+        Some(8.0),
+        vec![c.g.node(glyph, m.glyph, ON_GLASS), word],
+    )
+    .padding(ins(0.0, 14.0, 0.0, 16.0))
+    .frame(None, Some(m.pill_h), Alignment::CENTER);
+    pill_ground(c, n, key, tip, open, ok)
+}
+
+/// The glass, the open look and the tap of a pill.
+fn pill_ground(c: &Ctx<'_>, n: Node, key: &str, tip: &str, open: bool, ok: bool) -> Node {
+    let m = &c.m;
+    let mut n = n.background(button_glass(m.pill_h), Alignment::CENTER);
     if open {
         n = n.background(
             Node::rect(color(color::RING_PROGRESS), m.pill_h / 2.0),
@@ -1355,69 +1476,120 @@ fn glass_pill(
     act(c, n, ok, key, key)
 }
 
-/// The row of glass pills above the bottom edge (`BarRow`): Folgen (or Sender, an episode or a title with chapters), Untertitel
-/// & Ton, Einstellungen, 8 apart, from the page margin; the offers sit at the right end of the same row.
-fn bar_pills(c: &Ctx<'_>, ok: bool) -> Node {
+/// One pill of the row: what it opens, its symbol, its name, its key, and whether it still shows its word.
+struct BarPill {
+    half: crate::player_menu_box::Half,
+    glyph: &'static str,
+    name: &'static str,
+    key: &'static str,
+    worded: bool,
+    /// Its width in the row as it is shown.
+    w: f32,
+}
+
+/// How many pills keep their word: whole words give way from the right until the row fits (`BarRow`, `ViewThatFits`).
+fn words_that_fit(worded: &[f32], round: f32, room: f32) -> usize {
+    let gaps = CAP_GAP * worded.len().saturating_sub(1) as f32;
+    (0..=worded.len())
+        .rev()
+        .find(|&n| {
+            let words: f32 = worded[..n].iter().sum();
+            words + round * (worded.len() - n) as f32 + gaps <= room + 0.5
+        })
+        .unwrap_or(0)
+}
+
+/// The pills of the row above the bottom edge (`BarRow`): Folgen (or Sender, an episode or a title with chapters), Untertitel
+/// & Ton, Einstellungen. The row draws them and the menus hang on them.
+fn bar_row(c: &Ctx<'_>) -> Vec<BarPill> {
     use crate::player_menu_box::Half;
-    let open = c.p.pm.as_ref().map(|(pm, _)| pm.from);
-    let mut pills: Vec<Node> = Vec::new();
+    let m = &c.m;
+    let pill = |half, glyph, name: &'static str, key| BarPill {
+        half,
+        glyph,
+        name,
+        key,
+        worded: true,
+        w: 14.0 + m.glyph + 8.0 + pill_word(c, name, ON_GLASS).1 + 16.0,
+    };
+    let mut row: Vec<BarPill> = Vec::with_capacity(3);
     if c.p.t.live.is_some() {
-        pills.push(glass_pill(
-            c,
+        row.push(pill(
+            Half::Folgen,
             "list",
             swiftly_l10n::tr("Sender"),
             "channels",
-            swiftly_l10n::tr("Sender"),
-            false,
-            ok,
         ));
-    } else if c.p.episodes || !c.p.chapter_list.rows.is_empty() {
-        let name = if c.p.episodes {
-            swiftly_l10n::tr("Folgen")
-        } else {
-            swiftly_l10n::tr("Kapitel")
-        };
-        pills.push(glass_pill(
-            c,
+    } else if c.p.episodes {
+        row.push(pill(
+            Half::Folgen,
             "stack-fill",
-            name,
+            swiftly_l10n::tr("Folgen"),
             "folgen",
-            name,
-            open == Some(Half::Folgen),
-            ok,
+        ));
+    } else if !c.p.chapter_list.rows.is_empty() {
+        row.push(pill(
+            Half::Folgen,
+            "stack-fill",
+            swiftly_l10n::tr("Kapitel"),
+            "folgen",
         ));
     }
-    pills.push(glass_pill(
-        c,
+    row.push(pill(
+        Half::Tracks,
         "captions-fill",
         swiftly_l10n::tr("Untertitel & Ton"),
         "tracks",
-        &keyed(swiftly_l10n::tr("Untertitel & Ton"), "T"),
-        open == Some(Half::Tracks),
-        ok,
     ));
-    pills.push(glass_pill(
-        c,
+    row.push(pill(
+        Half::Settings,
         "sliders",
         swiftly_l10n::tr("Einstellungen"),
         "settings",
-        swiftly_l10n::tr("Einstellungen"),
-        open == Some(Half::Settings),
-        ok,
     ));
-    let row = Node::hstack(Align::Center, Some(CAP_GAP), pills);
-    // Under a full-screen menu the row is no scroll view: the menu's strip is then the only one that scrolls sideways.
-    let row = if c.env.size.w < 500.0 && !menu_up(c) {
-        Node::scroll(Axis::Horizontal, None, row).frame(
-            Some((c.env.size.w - 2.0 * c.m.edge).max(0.0)),
-            Some(c.m.pill_h),
-            Alignment::LEADING,
-        )
-    } else {
-        row
-    };
+    let widths: Vec<f32> = row.iter().map(|p| p.w).collect();
+    let room = c.env.size.w - 2.0 * m.edge - player_offer::row_share(c);
+    let keep = words_that_fit(&widths, m.pill_h, room);
+    for p in &mut row[keep..] {
+        p.worded = false;
+        p.w = m.pill_h;
+    }
+    row
+}
+
+/// The row of glass pills above the bottom edge, 8 apart, from the page margin; the offers sit at the right end of the same
+/// row.
+fn bar_pills(c: &Ctx<'_>, ok: bool) -> Node {
+    use crate::player_menu_box::Half;
+    let open = c.p.pm.as_ref().map(|(pm, _)| pm.from);
+    let pills = bar_row(c)
+        .into_iter()
+        .map(|p| {
+            let tip = if p.half == Half::Tracks {
+                keyed(p.name, "T")
+            } else {
+                p.name.to_owned()
+            };
+            let open = open == Some(p.half) && p.key != "channels";
+            if p.worded {
+                return glass_pill(c, p.glyph, p.name, p.key, &tip, open, ok);
+            }
+            let n = c.g.node(p.glyph, c.m.glyph, ON_GLASS).frame(
+                Some(p.w),
+                Some(c.m.pill_h),
+                Alignment::CENTER,
+            );
+            pill_ground(c, n, p.key, &tip, open, ok)
+                .a11y_label(swiftly_ui::a11y::Role::Button, p.name.to_owned())
+        })
+        .collect();
     fill_frame(
-        row.padding(ins(0.0, c.m.edge, BAR_ROW_BOTTOM, 0.0)),
+        Node::hstack(Align::Center, Some(CAP_GAP), pills).padding(ins(
+            0.0,
+            c.m.edge,
+            BAR_ROW_BOTTOM,
+            0.0,
+        )),
         Alignment::BOTTOM_LEADING,
     )
 }
@@ -1443,7 +1615,7 @@ fn title_layer(c: &Ctx<'_>, fade: Motion) -> Node {
         Head::Leaving if !controls => swiftly_ui::feel::of(swiftly_motion::catalogue::Id::SlotOut),
         _ => fade,
     };
-    let circles = if hands_over(c) { 3.0 } else { 2.0 };
+    let circles = if hands_over(c) { 4.0 } else { 3.0 };
     let rail = Node::rect(Color::CLEAR, 0.0)
         .frame(
             Some(circles * m.button + (circles - 1.0) * CAP_GAP + m.edge),
@@ -1529,7 +1701,7 @@ fn title_block(c: &Ctx<'_>) -> Node {
 }
 
 /// The desktop header under the title (`PlayerScreen.swift` `header`, `BarTop`): the glass circles at the right (hand over,
-/// full screen, X) on one line 32 under the top edge, 8 apart, 20 from the sides, and the hint line in the middle.
+/// speaker, full screen, X) on one line 32 under the top edge, 8 apart, 20 from the sides, and the hint line in the middle.
 fn header_desktop(c: &Ctx<'_>) -> Node {
     let (m, on) = (
         &c.m,
@@ -1548,6 +1720,15 @@ fn header_desktop(c: &Ctx<'_>) -> Node {
             ok,
         ));
     }
+    // The volume of the app itself; the drop-down hangs under the circle.
+    let vol_glyph = speaker_for(c.p.volume);
+    let vol_tip = if c.p.volume <= 0 {
+        keyed(swiftly_l10n::tr("Ton an"), "M")
+    } else {
+        keyed(swiftly_l10n::tr("Ton aus"), "M")
+    };
+    let vol_tip = if c.p.vol_open { "" } else { vol_tip.as_str() };
+    circles.push(glass_circle(c, vol_glyph, "mute", "mute", vol_tip, ok));
     let (fs_glyph, fs_tip) = if c.p.fullscreen {
         (
             "collapse",
@@ -1576,10 +1757,15 @@ fn header_desktop(c: &Ctx<'_>) -> Node {
         .opacity(if scrubbing { 0.0 } else { 1.0 }, Motion::Instant)
         .padding(ins(m.rail_top, 0.0, 0.0, m.edge))
         .layout_priority(1.0);
-    let mut kids = vec![fill_frame(
-        Node::hstack(Align::Start, Some(0.0), vec![Node::rest(), rail]),
-        Alignment::TOP_LEADING,
-    )];
+    let panel = vol_panel(c.env);
+    let dropdown = vol_dropdown(c, ok).padding(ins(panel.y, panel.x, 0.0, 0.0));
+    let mut kids = vec![
+        fill_frame(
+            Node::hstack(Align::Start, Some(0.0), vec![Node::rest(), rail]),
+            Alignment::TOP_LEADING,
+        ),
+        fill_frame(dropdown, Alignment::TOP_LEADING),
+    ];
     if let Some(h) = &c.p.t.hint {
         // `header`'s overlay: centred under the header row, 22 down, 28 of side padding (`mass.page`).
         let row_bottom = m.top
@@ -1592,7 +1778,7 @@ fn header_desktop(c: &Ctx<'_>) -> Node {
             c.cx,
             h,
             &swiftly_text::TextStyle::from(swiftly_design::TextStyle {
-                size: 13.0,
+                size: swiftly_design::tokens_generated::touch::TEXT_CAPTION_DEFAULT.size,
                 weight: 400,
                 ..base()
             }),
@@ -1982,10 +2168,10 @@ fn preview_box(c: &Ctx<'_>, bar_w: f32, share: f32, name: &str, at: f64) -> Node
     let mut col = Vec::new();
     if let Some(img) = p.preview_img {
         col.push(
-            Node::image(img, w, w * 9.0 / 16.0, dtok::RADIUS_CONTROL).paint(Paint::Stroke {
+            Node::image(img, w, w * 9.0 / 16.0, swiftly_ui::corner::CONTROL).paint(Paint::Stroke {
                 color: GLASS_EDGE,
                 width: 1.0,
-                radius: dtok::RADIUS_CONTROL,
+                radius: swiftly_ui::corner::CONTROL,
             }),
         );
     }
@@ -2901,7 +3087,7 @@ fn row_desktop(c: &Ctx<'_>, key: &str, action: &str, text: &str, selected: bool)
         color::TEXT_SECONDARY
     };
     row_layout(check, label(c, text, 15.0, 400, tone))
-        .hover_surface(color(color::SURFACE_HOVER), dtok::RADIUS_CONTROL)
+        .hover_surface(color(color::SURFACE_HOVER), swiftly_ui::corner::CONTROL)
         .key(key)
         .on_tap(Action::from(action))
 }
@@ -3020,7 +3206,7 @@ fn search_rows(c: &Ctx<'_>, part: &swiftly_vm::SubtitleSearchPart) -> Vec<Node> 
                     Alignment::CENTER,
                 )
             } else {
-                chip.hover_surface(color(color::SURFACE_HOVER), dtok::RADIUS_CARD)
+                chip.hover_surface(color(color::SURFACE_HOVER), swiftly_ui::corner::CARD)
             };
             search_control(c, chip, &format!("search:lang:{}", l.value), &l.label)
         })
@@ -3052,7 +3238,7 @@ fn search_rows(c: &Ctx<'_>, part: &swiftly_vm::SubtitleSearchPart) -> Vec<Node> 
                         .padding(ins(7.0, 10.0, 7.0, 10.0)),
                     Alignment::LEADING,
                 )
-                .hover_surface(color(color::SURFACE_HOVER), dtok::RADIUS_CONTROL);
+                .hover_surface(color(color::SURFACE_HOVER), swiftly_ui::corner::CONTROL);
                 let name = format!("{}, {}", r.title, r.source_line);
                 rows.push(search_control(
                     c,
@@ -3141,7 +3327,7 @@ fn chapter_column(c: &Ctx<'_>) -> Node {
                 ],
             );
             row_layout(check, line)
-                .hover_surface(color(color::SURFACE_HOVER), dtok::RADIUS_CONTROL)
+                .hover_surface(color(color::SURFACE_HOVER), swiftly_ui::corner::CONTROL)
                 .key(format!("chapter:{}", r.index).as_str())
                 .on_tap(Action::from(format!("chapter:{}", r.index).as_str()))
         })
@@ -3329,7 +3515,7 @@ fn layer_desktop(c: &Ctx<'_>, which: PlayerLayer) -> Node {
 
 /// Width of the box (pt).
 const PM_W: f32 = 300.0;
-const PM_PAD: f32 = 6.0;
+const PM_PAD: f32 = swiftly_ui::corner::MENU_PAD;
 
 fn extras_of(p: &Params) -> RailExtras {
     RailExtras {
@@ -3392,47 +3578,21 @@ fn half_rect(
     s.halves[i.min(s.halves.len() - 1)]
 }
 
-/// The rectangle a menu box hangs on, on the desktop: its pill of the bottom row (the widths come from the names, as the
-/// pills lay out: 14 + symbol 20 + 8 + name + 16, 8 apart), or the hand-over circle at the top right.
+/// The rectangle a menu box hangs on, on the desktop: its pill of the bottom row (with or without its word), or the hand-over
+/// circle at the top right.
 fn desk_anchor(c: &Ctx<'_>, from: crate::player_menu_box::Half) -> swiftly_layout::Rect {
     use crate::player_menu_box::Half;
     let m = &c.m;
-    let (w, h) = (c.env.size.w, c.env.size.h);
+    let h = c.env.size.h;
     if from == Half::Handoff {
-        let x = w - m.edge - 3.0 * m.button - 2.0 * CAP_GAP;
-        return swiftly_layout::Rect::new(x, m.rail_top, m.button, m.button);
+        return circle_rect(c.env, HANDOVER_CIRCLE);
     }
-    let st = swiftly_text::TextStyle::from(swiftly_design::TextStyle {
-        size: m.pill_text,
-        weight: 400,
-        tracking: 0.0,
-        uppercase: false,
-    })
-    .onest();
-    let width = |t: &str| {
-        14.0 + 20.0
-            + 8.0
-            + c.cx
-                .measure_text(t, &st, Some(1), swiftly_layout::Proposal::NIL)
-                .w
-            + 16.0
-    };
-    let mut names: Vec<(Half, f32)> = Vec::new();
-    if c.p.t.live.is_some() {
-        names.push((Half::Folgen, width(swiftly_l10n::tr("Sender"))));
-    } else if c.p.episodes {
-        names.push((Half::Folgen, width(swiftly_l10n::tr("Folgen"))));
-    } else if !c.p.chapter_list.rows.is_empty() {
-        names.push((Half::Folgen, width(swiftly_l10n::tr("Kapitel"))));
-    }
-    names.push((Half::Tracks, width(swiftly_l10n::tr("Untertitel & Ton"))));
-    names.push((Half::Settings, width(swiftly_l10n::tr("Einstellungen"))));
     let mut x = m.edge;
-    for (half, pw) in names {
-        if half == from {
-            return swiftly_layout::Rect::new(x, h - BAR_ROW_BOTTOM - m.pill_h, pw, m.pill_h);
+    for p in bar_row(c) {
+        if p.half == from {
+            return swiftly_layout::Rect::new(x, h - BAR_ROW_BOTTOM - m.pill_h, p.w, m.pill_h);
         }
-        x += pw + CAP_GAP;
+        x += p.w + CAP_GAP;
     }
     swiftly_layout::Rect::new(m.edge, h - BAR_ROW_BOTTOM - m.pill_h, 0.0, m.pill_h)
 }
@@ -4674,7 +4834,7 @@ fn tech_badge(c: &Ctx<'_>) -> Option<Node> {
             .frame(Some(TECH_BADGE_W), None, Alignment::TOP_LEADING)
             .padding(ins(10.0, dtok::SPACE_MD, 10.0, dtok::SPACE_MD))
             .background(
-                Node::rect(rgba(color::SURFACE_BASE, 0.78), dtok::RADIUS_CONTROL),
+                Node::rect(rgba(color::SURFACE_BASE, 0.78), swiftly_ui::corner::CONTROL),
                 Alignment::CENTER,
             );
         // It stands under the title row and slides to the top edge when the controls go (`Theme.tileSpacing` is the gap);
@@ -4752,7 +4912,7 @@ fn group_rows(c: &Ctx<'_>, size: f32) -> Vec<Node> {
             ],
         )
         .padding(ins(7.0, 10.0, 7.0, 10.0))
-        .hover_surface(color(color::SURFACE_HOVER), dtok::RADIUS_CONTROL)
+        .hover_surface(color(color::SURFACE_HOVER), swiftly_ui::corner::CONTROL)
         .key("group-leave")
         .on_tap(Action::from("group-leave")),
     );
@@ -5003,7 +5163,7 @@ fn failure_button(c: &Ctx<'_>, text: &str, action: &str, quiet: bool) -> Node {
         (600, 0.14, color::TEXT_PRIMARY, 24.0)
     };
     let style = swiftly_design::TextStyle {
-        size: 15.0,
+        size: dtok::TEXT_BODY_DEFAULT.size,
         weight,
         tracking,
         uppercase: false,
@@ -5011,7 +5171,11 @@ fn failure_button(c: &Ctx<'_>, text: &str, action: &str, quiet: bool) -> Node {
     let mut b = crate::detail_screen::txt_onest(c.cx, text, style, tint, Some(1))
         .padding(ins(0.0, side, 0.0, side))
         .frame(None, Some(44.0), Alignment::CENTER);
-    let radius = if quiet { 16.0 } else { dtok::RADIUS_CONTROL };
+    let radius = if quiet {
+        16.0
+    } else {
+        swiftly_ui::corner::CONTROL
+    };
     if !quiet {
         b = b.background(
             Node::rect(color(color::SURFACE_CONTROL), radius),
@@ -5225,7 +5389,10 @@ fn hold_layer(c: &Ctx<'_>) -> Vec<Node> {
         ))
         .background(
             // `scrimNotice`: the overlay surface at 70 %.
-            Node::rect(rgba(color::SURFACE_OVERLAY, 0.7), dtok::RADIUS_CONTROL),
+            Node::rect(
+                rgba(color::SURFACE_OVERLAY, 0.7),
+                swiftly_ui::corner::CONTROL,
+            ),
             Alignment::CENTER,
         );
         let top = (c.env.size.h - c.env.strip - LOADER_SIZE) / 2.0 + STALL_HINT_GAP;
@@ -5554,7 +5721,7 @@ fn menu_check_size(cx: &Cx, text: &str, detail: Option<&str>, w: f32) -> (f32, u
         return (MENU_CHECK_H, 1);
     }
     let style = swiftly_text::TextStyle::from(swiftly_design::TextStyle {
-        size: 15.0,
+        size: dtok::TEXT_LABEL_ROW_TITLE.size,
         weight: 600,
         ..base()
     });
@@ -5581,7 +5748,7 @@ fn menu_check(
         Node::fixed(14.0, 14.0)
     };
     let name = swiftly_design::TextStyle {
-        size: 15.0,
+        size: dtok::TEXT_LABEL_ROW_TITLE.size,
         weight: 600,
         ..base()
     };
@@ -5645,7 +5812,7 @@ fn season_box(c: &Ctx<'_>, menu: &swiftly_ui::popover::BoxedMenu<'_>) -> Node {
             ))
         })
         .collect();
-    let top = menu.at.y + PM_PAD;
+    let top = menu.at.y + swiftly_ui::feel::MENU_GAP + 2.0;
     // `SwiftlyMenuSizing.maxBoxHeight`: what is left below, at most 72 % of the height unless the window is short, at least
     // three rows.
     let below = h - top - MARGIN;
@@ -5827,7 +5994,7 @@ fn channel_box(c: &Ctx<'_>) -> Option<Node> {
             )
             .padding(ins(6.0, 10.0, 6.0, 10.0));
             crate::browse::wide(line, Alignment::LEADING)
-                .hover_surface(color(color::SURFACE_HOVER), dtok::RADIUS_CONTROL)
+                .hover_surface(color(color::SURFACE_HOVER), swiftly_ui::corner::CONTROL)
                 .key(format!("chan-{i}").as_str())
                 .on_tap(Action::from(format!("chan:{i}").as_str()))
         })
@@ -5901,6 +6068,20 @@ type MeasuredChannels = (
     std::sync::Arc<Vec<f32>>,
 );
 
+/// Seconds of the clock on the wall: it goes on while the computer sleeps. `_now`: the frame's milliseconds, the clock of the
+/// tests.
+#[cfg(not(test))]
+fn wall_seconds(_now: f64) -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+#[cfg(test)]
+fn wall_seconds(now: f64) -> f64 {
+    now / 1000.0
+}
+
 /// The player: view model, simulated engine, surface and the Ui over them.
 pub struct PlayerScreen {
     ui: Ui<Params>,
@@ -5941,8 +6122,13 @@ pub struct PlayerScreen {
     scrub: bool,
     bar_press: Option<Scrub>,
     volume: i32,
-    /// The value before the last mute (`volumePrior`); 0 when there was none.
+    /// The value the speaker brings back (`volumePrior`): the one before the last mute or before the movement that ended at 0;
+    /// 0 when there was none.
     volume_prior: i32,
+    /// The last value above 0 from before the running movement (a drag, or steps of the wheel and the arrows).
+    vol_before: i32,
+    /// Steps up to then (seconds) go on with the running movement.
+    vol_run: f64,
     fill: bool,
     /// The Technikschild (technical badge) is on.
     tech: bool,
@@ -5955,6 +6141,9 @@ pub struct PlayerScreen {
     menu: bool,
     /// The open menu box under the capsule (desktop): button, level, highlighted row.
     pm: Option<crate::player_menu_box::Pm>,
+    /// Since when the picture stands (frame clock), and for how long by now.
+    picture_since: Option<f64>,
+    picture_for: Option<f64>,
     strip_focus: Option<(swiftly_vm::PanelTab, usize, usize)>,
     /// The film plays in the small window (set by the host).
     small: bool,
@@ -6007,6 +6196,10 @@ pub struct PlayerScreen {
     vol_drag: bool,
     /// The compartment stays out until then (keys and wheel, seconds).
     vol_until: f64,
+    /// The part of a percent the wheel has moved and the volume has not.
+    vol_rest: f32,
+    /// When the open drop-down last kept the controls up (seconds).
+    vol_kept: f64,
     /// A line the shortcuts announce and the time it goes (`PlayerScreen.notify`).
     notice: Option<(String, f64)>,
     /// The line under the desktop header and the second it goes at the earliest.
@@ -6091,6 +6284,12 @@ pub struct PlayerScreen {
     nudge: Option<Nudge>,
     /// The file plays from the device (`spec.downloaded`).
     downloaded: bool,
+    /// The break of the stream the film is in, and when it goes on by itself.
+    come_back: crate::come_back::ComeBack,
+    /// What the view model told the engine last.
+    told: Arc<Told>,
+    /// The engine said "ended" in the middle of the title: how many loads it had got by then. A new load is the way out.
+    cut: Option<u64>,
     /// The title's item id (for the stream that takes over).
     item_id: String,
     /// The downloaded file did not open: the position the stream takes over at (read once by the host).
@@ -6101,6 +6300,8 @@ pub struct PlayerScreen {
     account_next: Option<bool>,
     /// The server may convert video for this account (`convertAllowed`); `None`: it did not say.
     account_convert: Option<bool>,
+    /// This title had to start without the chosen limit.
+    without_limit: bool,
     /// The season the running episode is in.
     season_id: Option<String>,
     /// The running episode's code, "S1 · F3".
@@ -6292,8 +6493,10 @@ impl PlayerScreen {
         let engine = Arc::new(SimEngine::default());
         engine.with(|s| s.rate = 1.0);
         let s = now / 1000.0;
+        let dyn_engine = DynEngine::new(Arc::clone(&engine) as Arc<dyn PlaybackEngine>);
+        let told = Arc::clone(&dyn_engine.1);
         let vm = PlayerVm::new(
-            Arc::new(DynEngine(Arc::clone(&engine) as Arc<dyn PlaybackEngine>)),
+            Arc::new(dyn_engine),
             Arc::new(DynReporter(Arc::new(NoReports))),
             Arc::new(words()),
             PlayerPrefs::default(),
@@ -6362,6 +6565,7 @@ impl PlayerScreen {
         ];
         vm.set_sections(sections.clone());
         vm.set_chapters(chapters.clone());
+        vm.set_card_waits_controls(Form::of(env.idiom) == Form::Desktop);
         vm.start(s);
         match scenario {
             PlayerScenario::Playing | PlayerScenario::ManyTracks => {
@@ -6434,6 +6638,8 @@ impl PlayerScreen {
             bar_press: None,
             volume: 100,
             volume_prior: 0,
+            vol_before: 0,
+            vol_run: f64::NEG_INFINITY,
             fill: false,
             tech: false,
             hide_next_button: false,
@@ -6441,6 +6647,8 @@ impl PlayerScreen {
             tech_rows: (f64::NEG_INFINITY, Vec::new()),
             menu: false,
             pm: None,
+            picture_since: None,
+            picture_for: None,
             strip_focus: None,
             small: false,
             season: 0,
@@ -6476,6 +6684,8 @@ impl PlayerScreen {
             vol_hover: false,
             vol_drag: false,
             vol_until: 0.0,
+            vol_rest: 0.0,
+            vol_kept: f64::NEG_INFINITY,
             notice: None,
             hint: None,
             vol_open: false,
@@ -6521,11 +6731,15 @@ impl PlayerScreen {
             switch: SwitchState::Idle,
             nudge: None,
             downloaded: false,
+            come_back: crate::come_back::ComeBack::default(),
+            told,
+            cut: None,
             item_id: String::new(),
             stream_fallback: None,
             next_code: None,
             account_next: None,
             account_convert: None,
+            without_limit: false,
             season_id: None,
             episode_code: None,
             together: None,
@@ -6573,8 +6787,10 @@ impl PlayerScreen {
             spec.plan.method == PlayMethod::Transcode,
         );
         p.sub_look = Some((Arc::clone(&engine), None, f64::NEG_INFINITY));
+        let dyn_engine = DynEngine::new(engine);
+        p.told = Arc::clone(&dyn_engine.1);
         let vm = PlayerVm::new(
-            Arc::new(DynEngine(engine)),
+            Arc::new(dyn_engine),
             Arc::new(DynReporter(reporter)),
             Arc::new(words()),
             PlayerPrefs::default(),
@@ -6582,6 +6798,7 @@ impl PlayerScreen {
             s,
         );
         setup(&vm);
+        vm.set_card_waits_controls(p.desk());
         vm.start(s);
         p.vm = Arc::new(vm);
         p.head = head;
@@ -6950,7 +7167,7 @@ impl PlayerScreen {
 
     /// Forwards an event of a real engine to the view model.
     pub fn engine_event(&mut self, event: EngineEvent, now: f64) {
-        self.vm.engine_event(event, now / 1000.0);
+        self.hear(event, now / 1000.0);
     }
 
     /// The Technikschild switched by the user: shown now and kept in the settings, as the Mac's `technikschild` key does.
@@ -7045,9 +7262,14 @@ impl PlayerScreen {
     }
 
     fn pump(&mut self, s: f64) {
-        let (change, sought, pos) = self
+        let (mut change, mut sought, pos) = self
             .engine
             .with(|e| (e.changed.take(), std::mem::take(&mut e.sought), e.position));
+        // Behind a real title the made-up engine says nothing: its "plays" from the demo start would end the loading
+        // screen of a file that is still opening.
+        if self.live.is_some() {
+            (change, sought) = (None, false);
+        }
         match change {
             Some(true) => self
                 .vm
@@ -7103,6 +7325,7 @@ impl PlayerScreen {
             // The core's settings are written again with every title: with the choice just made, not the one before it.
             self.prefs.direct_play = q.direct_play;
             self.prefs.bitrate_limit = q.limit;
+            self.without_limit = false;
             match &planner {
                 Some(p) => p.save_quality(q),
                 None => self.log.push(format!("effect QualityChosen {q:?}")),
@@ -7299,6 +7522,8 @@ impl PlayerScreen {
                 // A file that does not open falls back to the stream of this title, not of the one before.
                 self.item_id = spec.item_id.clone();
                 self.downloaded = spec.downloaded;
+                let without_limit = sw.extra.as_ref().is_some_and(|x| x.without_limit);
+                self.set_without_limit(false);
                 if let Some(x) = sw.extra {
                     self.set_title_facts(x.next_code, x.account_next, x.convert_allowed);
                     self.set_tech_facts(x.tech);
@@ -7318,6 +7543,8 @@ impl PlayerScreen {
                 );
                 self.head = sw.head;
                 self.vm.load_title(spec, s);
+                // After the load: the core still compares the plan with the choice and says when the original plays.
+                self.set_without_limit(without_limit);
                 self.set_marks(sw.chapters, sw.sections);
                 match sw.trickplay {
                     Some((tp, fetch)) => self.set_trickplay(Some(tp), fetch),
@@ -7345,7 +7572,7 @@ impl PlayerScreen {
         let q = planner.quality();
         self.prefs.direct_play = q.direct_play;
         self.prefs.bitrate_limit = q.limit;
-        self.vm.set_prefs(self.prefs.clone());
+        self.push_prefs();
         self.planner = Some(planner);
     }
 
@@ -7379,6 +7606,17 @@ impl PlayerScreen {
         self.send(intent, now);
     }
 
+    /// "Schaust du noch?" stands: the episode is over and only a person starts the next one. Play then means that next
+    /// episode; a plain play would start the ended one over.
+    fn asks_to_go_on(&self) -> bool {
+        let t = self.vm.transport();
+        self.has_next
+            && self.vm.autoplay_run() >= swiftly_vm::LIMIT
+            && t.phase != Phase::Playing
+            && t.duration > 0.0
+            && t.position >= t.duration - 1.0
+    }
+
     fn send(&mut self, intent: PlayerIntent, now: f64) {
         let s = now / 1000.0;
         match intent {
@@ -7392,16 +7630,118 @@ impl PlayerScreen {
             PlayerIntent::Picture(mode) => self.keep_picture(mode),
             _ => {}
         }
+        let intent = if matches!(intent, PlayerIntent::TogglePlay) && self.asks_to_go_on() {
+            PlayerIntent::NextEpisode
+        } else {
+            intent
+        };
+        // The view model takes every touch as somebody being there and would start the next episode for a pointer on its way to
+        // the close button: on the question only what plays or moves a title is an answer.
+        let held = (self.asks_to_go_on()
+            && matches!(
+                intent,
+                PlayerIntent::WakeControls
+                    | PlayerIntent::WakeControlsBeside
+                    | PlayerIntent::ToggleControls
+                    | PlayerIntent::Layer(_)
+                    | PlayerIntent::Back2
+                    | PlayerIntent::Hold(_)
+                    | PlayerIntent::Volume(_)
+                    | PlayerIntent::VolumeStep(_)
+                    | PlayerIntent::Mute
+                    | PlayerIntent::Fill(_)
+                    | PlayerIntent::Picture(_)
+                    | PlayerIntent::ScrubStart
+                    | PlayerIntent::ScrubMove(_)
+            ))
+        .then(|| self.vm.autoplay_run());
         crate::script::trace(&format!("intent {intent:?}"));
         self.vm.send(intent, s);
+        if let Some(run) = held {
+            self.vm.set_autoplay_run(run);
+        }
         crate::script::trace("engine command issued");
         self.pump(s);
+    }
+
+    /// An event of the engine. One that ends the title in its middle is kept: the engine does nothing more by itself then.
+    fn hear(&mut self, event: EngineEvent, s: f64) {
+        match &event {
+            EngineEvent::State(EngineState::Ended) => self.cut = Some(self.told.loads()),
+            EngineEvent::State(EngineState::Playing) => self.cut = None,
+            _ => {}
+        }
+        self.vm.engine_event(event, s);
+    }
+
+    /// The core's look at the time. A stream it gives up here is paused by it and not by the viewer.
+    fn look(&mut self, s: f64) {
+        let (plays, pauses, broken) = (self.told.plays(), self.told.pauses(), self.broke_off());
+        self.vm.tick(s);
+        if plays && !broken && self.broke_off() && self.told.pauses() == pauses + 1 {
+            self.told.keep_playing();
+        }
+    }
+
+    /// The page of a stream that broke off after its first picture stands.
+    fn broke_off(&self) -> bool {
+        self.vm.transport().failure == Some(swiftly_vm::Failure::MID)
+    }
+
+    /// A film whose stream broke off plays on where it was once its server answers again ([`crate::come_back`]), unless it was
+    /// paused. A channel has its own way back, and a file on this device waits for no server.
+    fn goes_on_by_itself(&mut self, s: f64, wall: f64) {
+        if self.downloaded || self.live_shell.is_some() {
+            return;
+        }
+        let phase = self.vm.transport().phase;
+        // At the real end of a title nothing waits. In a group the start of one is the start of all: there the page comes first.
+        let cut = !self.in_group()
+            && self.cut == Some(self.told.loads())
+            && matches!(phase, Phase::Waiting(_));
+        let shown = if self.told.plays() && (cut || self.broke_off()) {
+            crate::come_back::Shown::Broken
+        } else if phase == Phase::Playing {
+            crate::come_back::Shown::Plays
+        } else {
+            crate::come_back::Shown::Other
+        };
+        let broken = shown == crate::come_back::Shown::Broken;
+        let spec = broken.then(|| self.vm.spec());
+        // A file that broke: the stream of the title takes over, and until it is there the model still holds the file.
+        if spec.as_ref().is_some_and(|spec| spec.downloaded) {
+            return;
+        }
+        let answers = spec.is_some_and(|spec| !crate::net::is_silent(&spec.request.url));
+        if self.come_back.due(shown, answers, wall) {
+            crate::script::trace("the server answers: the film goes on by itself");
+            // Nobody was there for this: the count of episodes in a row stays.
+            let run = self.vm.autoplay_run();
+            self.vm.send(PlayerIntent::EnginePlay, s);
+            self.vm.set_autoplay_run(run);
+        }
+    }
+
+    /// The next moment (ms) to look whether the server of a broken film answers again: its page rests, and nothing else
+    /// would draw a frame.
+    pub fn next_wake(&self, now: f64) -> Option<f64> {
+        (!self.downloaded
+            && self.told.plays()
+            && self.broke_off()
+            && self.come_back.waits(wall_seconds(now)))
+        .then_some(now + 500.0)
     }
 
     fn advance(&mut self, now: f64) {
         let s = (now / 1000.0).max(self.t0);
         self.cur_s = s;
-        self.vol_open = self.desk() && (self.vol_hover || self.vol_drag || s < self.vol_until);
+        self.vol_open =
+            self.volume_in_reach() && (self.vol_hover || self.vol_drag || s < self.vol_until);
+        // The controls stay as long as the drop-down is out, however still the pointer rests on it.
+        if self.vol_open && s - self.vol_kept >= 1.0 {
+            self.vol_kept = s;
+            self.send(PlayerIntent::WakeControlsBeside, now);
+        }
         if let Some((eng, _)) = &self.live {
             self.wake_driven = eng.wake_driven();
             if s - self.last_video_log >= 5.0 {
@@ -7414,7 +7754,7 @@ impl PlayerScreen {
                 if let EngineEvent::State(state) = &ev {
                     crate::script::trace(&format!("engine report {state:?}"));
                 }
-                self.vm.engine_event(ev, s);
+                self.hear(ev, s);
             }
         }
         self.take_video();
@@ -7439,7 +7779,7 @@ impl PlayerScreen {
         }
         if s - self.last_full >= 0.5 {
             self.last_full = s;
-            self.vm.tick(s);
+            self.look(s);
         } else if s - self.last_full >= 0.25 && s - self.last_half >= 0.25 {
             self.vm.display_tick(s);
             self.last_half = s + 1e9;
@@ -7450,6 +7790,7 @@ impl PlayerScreen {
         self.poll_late();
         self.poll_search(s);
         self.together_tick(s);
+        self.goes_on_by_itself(s, wall_seconds(now));
         // An open pick list or card menu is the shell's own: the core learns of it, so the end of the title waits for it.
         let menu = self.menu_c.is_open();
         if menu != self.keeps_open {
@@ -8009,6 +8350,9 @@ impl PlayerScreen {
         self.leave_tick(now);
         self.light_channel_under_pointer();
         self.follow_subtitle_look(now);
+        self.picture_since =
+            (self.vm.transport().picture_shown).then(|| self.picture_since.unwrap_or(now));
+        self.picture_for = self.picture_since.map(|t| now - t);
         self.episodes_tick();
         self.advance(now);
         // A downloaded file that gives no picture: the stream takes over (`fileFailed`), once.
@@ -8124,6 +8468,10 @@ impl PlayerScreen {
         if self.leave_at.is_some() {
             return Some("pointer-left");
         }
+        // Shown for a key, the wheel or a tap: in a pause nothing else draws the frame that takes it away again.
+        if self.vol_open && !self.vol_hover && !self.vol_drag {
+            return Some("volume-shown");
+        }
         if self.hint.is_some() {
             return Some("hint");
         }
@@ -8217,8 +8565,7 @@ impl PlayerScreen {
         self.pointer = Some((x, y));
         self.leave_at = None;
         let c = self.vm.controls();
-        let (x0, y0, x1, y1) = vol_zone(&self.env, self.rail_extras(), self.vol_open);
-        self.vol_hover = c.visible && x >= x0 && x <= x1 && y >= y0 && y <= y1;
+        self.vol_hover = c.visible && self.on_volume_zone(x, y);
         let (bx, bw) = bar_span(&self.env, self.time_w);
         let (top, h) = bar_hit(&self.env);
         self.hover_pos =
@@ -8244,7 +8591,8 @@ impl PlayerScreen {
 
     /// The end of the wait [`Self::pointer_leave`] began.
     fn leave_tick(&mut self, now: f64) {
-        if self.leave_at.is_none_or(|at| now / 1000.0 < at) {
+        // A drag on the volume slider may run past the window's edge.
+        if self.vol_drag || self.leave_at.is_none_or(|at| now / 1000.0 < at) {
             return;
         }
         self.leave_at = None;
@@ -8260,18 +8608,32 @@ impl PlayerScreen {
         }
     }
 
+    /// The speaker circle is on screen and nothing lies over it: no list, no menu, no page of a failure, no scrubbing.
+    fn volume_in_reach(&self) -> bool {
+        let c = self.vm.controls();
+        self.desk()
+            && c.visible
+            && !c.scrubbing
+            && !self.list_open()
+            && self.live_failure().is_none()
+            && self.vm.transport().failure.is_none()
+    }
+
+    /// The point is on the speaker circle or, while it is out, on the way to the drop-down or on it.
+    fn on_volume_zone(&self, x: f32, y: f32) -> bool {
+        let (x0, y0, x1, y1) = vol_zone(&self.env, self.vol_open);
+        x >= x0 && x <= x1 && y >= y0 && y <= y1
+    }
+
+    /// The press is a finger's or a pen's, not the mouse's: it has no hover.
+    fn by_finger(&self) -> bool {
+        !self.ui.cx().mouse_press.get()
+    }
+
     /// The wheel over the speaker or compartment sets the volume (`VS`): a touchpad moves by d/24*5 %, a notch by 5 %
     /// (at most three). Returns whether the event was used.
     pub fn volume_wheel(&mut self, x: f32, y: f32, dy: f32, precise: bool, now: f64) -> bool {
-        let (x0, y0, x1, y1) = vol_zone(&self.env, self.rail_extras(), self.vol_open);
-        if !self.desk()
-            || !self.vm.controls().visible
-            || x < x0
-            || x > x1
-            || y < y0
-            || y > y1
-            || dy == 0.0
-        {
+        if !self.volume_in_reach() || !self.on_volume_zone(x, y) || dy == 0.0 {
             return false;
         }
         self.wheel_volume_step(dy, precise, now);
@@ -8284,10 +8646,15 @@ impl PlayerScreen {
         self.vm.controls().layer.is_some() || self.channels_cover() || self.menu_c.is_open()
     }
 
-    /// Linux (the old Linux app did this): the wheel anywhere over the picture sets the volume while no list or panel is
-    /// open over it. Elsewhere the wheel keeps to the speaker, as on the Mac. Returns whether it was used.
+    /// The wheel anywhere over the picture sets the volume, on Windows and Linux alike, while no list or panel is open over it
+    /// and no page of a failure stands in its place. Returns whether it was used.
     pub fn volume_wheel_on_picture(&mut self, dy: f32, precise: bool, now: f64) -> bool {
-        if !cfg!(target_os = "linux") || !self.desk() || dy == 0.0 || self.list_open() {
+        if !self.desk()
+            || dy == 0.0
+            || self.list_open()
+            || self.live_failure().is_some()
+            || self.vm.transport().failure.is_some()
+        {
             return false;
         }
         self.wheel_volume_step(dy, precise, now);
@@ -8301,30 +8668,85 @@ impl PlayerScreen {
         } else {
             dy.clamp(-3.0, 3.0) * 0.05
         };
-        self.volume = (self.volume + (share * 100.0).round() as i32).clamp(0, 100);
-        self.vol_until = now / 1000.0 + 1.2;
-        self.send(PlayerIntent::Volume(self.volume), now);
+        // A touchpad sends fractions of a notch (Windows as lines, too): what is less than one percent waits for the next.
+        let wanted = self.vol_rest + share * 100.0;
+        let step = wanted.round();
+        self.vol_rest = wanted - step;
+        self.vol_until = now / 1000.0 + VOL_SHOWN;
         self.send(PlayerIntent::WakeControls, now);
-        self.persist_volume();
+        // Also a share of a percent goes on with the movement.
+        self.step_volume(step as i32, now);
+        if step != 0.0 {
+            self.send(PlayerIntent::Volume(self.volume), now);
+            self.persist_volume();
+        }
         self.sync();
     }
 
     /// The drop-down sets the volume by the pointer's height: the top of the track is 100 %, the bottom 0 %.
     fn volume_at(&mut self, y: f32, now: f64) {
-        let top = vol_panel(&self.env, self.rail_extras()).y + VOL_PAD_TOP + VOL_INSET;
+        let top = vol_panel(&self.env).y + VOL_PAD + VOL_INSET;
         let f = 1.0 - ((y - top) / (VOL_TRACK - 2.0 * VOL_INSET)).clamp(0.0, 1.0);
-        self.volume = (f * 100.0).round() as i32;
+        self.move_volume((f * 100.0).round() as i32);
         self.send(PlayerIntent::Volume(self.volume), now);
+    }
+
+    /// A drag, or a row of steps, starts: the value it starts from is the one the speaker brings back when it ends at 0.
+    fn begin_volume_move(&mut self) {
+        self.vol_before = if self.volume > 0 {
+            self.volume
+        } else {
+            self.volume_prior
+        };
+    }
+
+    /// Sets the volume within the running movement.
+    fn move_volume(&mut self, to: i32) {
+        self.volume = to.clamp(0, 100);
+        if self.volume == 0 {
+            self.volume_prior = self.vol_before;
+        }
+    }
+
+    /// One step of the wheel or an arrow. Steps that follow each other while the slider still shows the last one are one
+    /// movement.
+    fn step_volume(&mut self, step: i32, now: f64) {
+        let s = now / 1000.0;
+        if s >= self.vol_run {
+            self.begin_volume_move();
+        }
+        self.vol_run = s + VOL_SHOWN;
+        self.move_volume(self.volume + step);
     }
 
     /// The press is on the open drop-down.
     fn on_volume_slider(&self, x: f32, y: f32) -> bool {
-        let r = vol_panel(&self.env, self.rail_extras());
-        self.vol_open && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+        let r = vol_panel(&self.env);
+        self.vol_open
+            && self.volume_in_reach()
+            && x >= r.x
+            && x <= r.x + r.w
+            && y >= r.y
+            && y <= r.y + r.h
+    }
+
+    /// The speaker circle was pressed. The mouse has the drop-down out already and mutes; a finger's first tap opens it, the
+    /// next one mutes.
+    fn press_speaker(&mut self, now: f64) {
+        // Without a press on the screen it was the keyboard or a screen reader, which mute as the mouse does.
+        if self.down.is_none() || !self.by_finger() {
+            self.toggle_mute(now);
+            return;
+        }
+        if self.vol_open {
+            self.toggle_mute(now);
+        }
+        self.vol_until = now / 1000.0 + VOL_SHOWN_FINGER;
     }
 
     /// Click on the speaker and key M (`volumeMuted`): mute remembers the value, a second time restores it (or 1 %).
     fn toggle_mute(&mut self, now: f64) {
+        self.vol_run = f64::NEG_INFINITY;
         if self.volume > 0 {
             self.volume_prior = self.volume;
             self.volume = 0;
@@ -8335,8 +8757,10 @@ impl PlayerScreen {
                 1
             };
         }
-        self.vol_until = now / 1000.0 + 1.2;
+        self.vol_until = now / 1000.0 + VOL_SHOWN;
         self.send(PlayerIntent::Volume(self.volume), now);
+        // As the arrows: the controls come, so the drop-down shows what the key did.
+        self.send(PlayerIntent::WakeControls, now);
         self.persist_volume();
     }
 
@@ -8418,7 +8842,7 @@ impl PlayerScreen {
             self.send(PlayerIntent::Volume(self.volume), now);
         }
         self.prefs = prefs_from_store(&store, &self.prefs, self.account_next, self.account_convert);
-        self.vm.set_prefs(self.prefs.clone());
+        self.push_prefs();
         // Before the first picture, so it opens in the format. Not sent for the whole picture: a new engine shows that.
         let picture = picture_from_store(&store);
         if picture != PictureMode::Original || self.fill {
@@ -8438,6 +8862,22 @@ impl PlayerScreen {
         self.follow_subtitle_look(now);
     }
 
+    /// The settings go to the core's player. A title that had to start without the chosen limit says "Original" there; the
+    /// choice itself stays, for the next title and in the settings.
+    fn push_prefs(&self) {
+        let mut prefs = self.prefs.clone();
+        prefs.direct_play |= self.without_limit;
+        self.vm.set_prefs(prefs);
+    }
+
+    /// Whether the title on screen had to start without the chosen limit ([`crate::live_play::ReadyExtra::without_limit`]).
+    pub fn set_without_limit(&mut self, on: bool) {
+        if self.without_limit != on {
+            self.without_limit = on;
+            self.push_prefs();
+        }
+    }
+
     /// The next episode's code, the account's own next-episode wish and whether the server may convert for it; the
     /// prefs follow at once.
     pub fn set_title_facts(
@@ -8452,7 +8892,7 @@ impl PlayerScreen {
         if let Some(store) = self.store.clone() {
             self.prefs =
                 prefs_from_store(&store, &self.prefs, self.account_next, self.account_convert);
-            self.vm.set_prefs(self.prefs.clone());
+            self.push_prefs();
         }
     }
 
@@ -8551,6 +8991,8 @@ impl PlayerScreen {
         }
         if self.on_volume_slider(x, y) {
             self.vol_drag = true;
+            self.vol_run = f64::NEG_INFINITY;
+            self.begin_volume_move();
             self.volume_at(y, now);
             return;
         }
@@ -8732,6 +9174,9 @@ impl PlayerScreen {
         }
         if self.vol_drag {
             self.vol_drag = false;
+            if self.by_finger() {
+                self.vol_until = now / 1000.0 + VOL_SHOWN_FINGER;
+            }
             self.volume_at(y, now);
             self.persist_volume();
             return;
@@ -8762,13 +9207,14 @@ impl PlayerScreen {
         }
         self.ui.touch_up(x, y, now);
         let taken = self.drain(now);
+        // The press is over, whatever took it. (`drain` still asks for it: a finger on the speaker.)
+        let down = self.down.take();
         if held {
             // The release of a hold is no click: no controls, and it does not count toward a double click.
-            self.down = None;
             self.click_at = None;
             return;
         }
-        if taken == 0 && !self.moved && self.down.take().is_some() {
+        if taken == 0 && !self.moved && down.is_some() {
             self.bare_tap(x, y, now);
         }
     }
@@ -8825,6 +9271,10 @@ impl PlayerScreen {
     /// The touch is cancelled.
     pub fn touch_cancel(&mut self, now: f64) {
         self.hold_end(now);
+        self.down = None;
+        if std::mem::take(&mut self.vol_drag) {
+            self.persist_volume();
+        }
         if self.card_drag.take().is_some() && std::mem::take(&mut self.card_moved) {
             let _ = self.card_motion.release(0.0, 0.0, now / 1000.0);
         }
@@ -8940,7 +9390,7 @@ impl PlayerScreen {
                 in_player: true,
                 ..swiftly_vm::MenuContext::default()
             },
-            favourite: false,
+            ..crate::tile_menu::Cx::default()
         }
     }
 
@@ -9097,7 +9547,7 @@ impl PlayerScreen {
         } else if is("fullscreen") {
             self.fs_request = true;
         } else if is("mute") {
-            self.toggle_mute(now);
+            self.press_speaker(now);
         } else if let Some(i) = (0..self.ep_seasons.len()).find(|i| is(&format!("season:{i}"))) {
             self.season = i;
             self.load_cards();
@@ -9158,17 +9608,9 @@ impl PlayerScreen {
 
     /// The hand-over button is there: devices to send to, and not in a group (the group watches here, handing
     /// over would leave it without a word).
+    #[cfg(test)]
     fn handover_on(&self) -> bool {
         !(self.shared && self.view.group.is_some()) && !self.p_targets().is_empty()
-    }
-
-    /// The optional rail buttons now (the volume compartment sits left of them).
-    fn rail_extras(&self) -> RailExtras {
-        RailExtras {
-            chapters: !self.chapters.is_empty(),
-            episodes: self.has_episodes,
-            handover: self.handover_on(),
-        }
     }
 
     /// The text of the group's error strip while it is up (4 s, or until tapped).
@@ -9317,6 +9759,9 @@ impl PlayerScreen {
                         }
                     }
                     C::Pause => self.send(PlayerIntent::EnginePause, now),
+                    C::Proceed if self.asks_to_go_on() => {
+                        self.send(PlayerIntent::NextEpisode, now);
+                    }
                     C::Proceed => self.send(PlayerIntent::EnginePlay, now),
                     C::Toggle => self.send(PlayerIntent::TogglePlay, now),
                     C::Stop => self.send(PlayerIntent::Close, now),
@@ -9454,13 +9899,7 @@ impl PlayerScreen {
         let m = metrics(&self.env);
         let right = self.env.size.w - (m.edge - (m.button - m.glyph) / 2.0);
         let button = if self.desk() {
-            // Catalyst: the first of the three circles (hand over, full screen, X).
-            swiftly_layout::Rect::new(
-                self.env.size.w - m.edge - 3.0 * m.button - 2.0 * CAP_GAP,
-                m.rail_top,
-                m.button,
-                m.button,
-            )
+            circle_rect(&self.env, HANDOVER_CIRCLE)
         } else {
             swiftly_layout::Rect::new(right - 2.0 * m.button - 2.0, m.rail_top, m.button, m.button)
         };
@@ -9558,6 +9997,9 @@ impl PlayerScreen {
             current: self.current_card(),
             chapters: &self.vm.chapters(),
             time: play_time,
+            silent: self
+                .picture_for
+                .is_some_and(|ms| ms >= crate::player_menu_box::SILENT_AFTER_MS),
         };
         let mut page = crate::player_menu_box::page_for(
             &menus,
@@ -10003,7 +10445,8 @@ impl PlayerScreen {
         // The Mac (`PS:1294-1312`): layer, then offer/card, then leave fullscreen, then close.
         if self.vm.controls().layer.is_some() {
             self.send(PlayerIntent::Layer(None), now);
-        } else if self.vm.offer().view != OfferView::Hidden {
+        } else if self.vm.offer().view != OfferView::Hidden && !self.vm.card_waits() {
+            // A card that has given way to the controls is not on screen: Esc does not take it away unseen.
             self.send(PlayerIntent::Back2, now);
         } else if self.fullscreen {
             self.fs_request = true;
@@ -10081,8 +10524,8 @@ impl PlayerScreen {
 
     fn volume_step(&mut self, step: i32, now: f64) {
         // From a mute the arrow counts up from 0 (`volumeLevel`), and the key wakes the controls.
-        self.volume = (self.volume + step).clamp(0, 100);
-        self.vol_until = now / 1000.0 + 1.2;
+        self.step_volume(step, now);
+        self.vol_until = now / 1000.0 + VOL_SHOWN;
         self.send(PlayerIntent::Volume(self.volume), now);
         self.send(PlayerIntent::WakeControls, now);
         self.persist_volume();
@@ -10221,6 +10664,18 @@ mod layer_row_tests {
     use swiftly_layout::Size;
     use swiftly_ui::a11y::Role;
 
+    #[test]
+    fn the_pills_drop_whole_words_from_the_right_only_without_room() {
+        // Three pills of 100, 180 and 150 with 8 between: 446 with every word.
+        let worded = [100.0, 180.0, 150.0];
+        assert_eq!(super::words_that_fit(&worded, 40.0, 446.0), 3);
+        assert_eq!(super::words_that_fit(&worded, 40.0, 445.0), 2);
+        assert_eq!(super::words_that_fit(&worded, 40.0, 336.0), 2);
+        assert_eq!(super::words_that_fit(&worded, 40.0, 335.0), 1);
+        assert_eq!(super::words_that_fit(&worded, 40.0, 195.0), 0);
+        assert_eq!(super::words_that_fit(&worded, 40.0, 10.0), 0);
+    }
+
     /// "Unbegrenzt" in the 200 pt "Qualität" column is drawn in full: the text gets its natural width.
     #[test]
     fn a_layer_row_gives_its_text_the_room_of_the_column() {
@@ -10308,23 +10763,85 @@ mod rail_tests {
         );
     }
 
-    /// Reference is now Catalyst build 61: the desktop player has no volume compartment, so its pointer zone and panel can
-    /// never be hit (the capsule forms keep theirs).
+    /// A finger's press is over when it lifts, also when a button took it, and when it is cancelled: Enter on the speaker mutes
+    /// then and is not taken for the finger, whose first tap only opens the slider.
     #[test]
-    fn the_desktop_has_no_volume_drop_down() {
+    fn a_press_ends_with_the_finger_and_enter_mutes_after_it() {
+        for cancelled in [false, true] {
+            let env = Env::new(
+                swiftly_layout::Size::new(1920.0, 1080.0),
+                1.0,
+                swiftly_ui::Idiom::Desktop,
+            );
+            let mut p =
+                PlayerScreen::new(env, Cx::deterministic(), PlayerScenario::ManyTracks, 0.0);
+            let mut now = 0.0;
+            for _ in 0..120 {
+                now += 16.7;
+                let _ = p.frame(now);
+            }
+            p.send(PlayerIntent::WakeControls, now);
+            for _ in 0..30 {
+                now += 16.7;
+                let _ = p.frame(now);
+            }
+            let [x, y, w, h] = p.frame_of("fullscreen").expect("the button is there");
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            p.touch_down(x, y, now);
+            assert!(p.by_finger() && p.down.is_some());
+            if cancelled {
+                p.touch_cancel(now + 40.0);
+            } else {
+                p.touch_up(x, y, now + 40.0);
+                assert!(p.fs_request, "the button took the tap");
+            }
+            assert!(p.down.is_none(), "cancelled {cancelled}: the press is over");
+            assert!(!p.vol_open && p.volume == 100);
+            p.press_speaker(now + 500.0);
+            assert_eq!(p.volume, 0, "cancelled {cancelled}: Enter mutes at once");
+        }
+    }
+
+    /// Muted at 0, quiet below 50 %, loud from there on, and the Mac draws the same limit.
+    #[test]
+    fn the_speaker_is_muted_quiet_or_loud() {
+        for (volume, drawn) in [
+            (0, "speaker-slash"),
+            (1, "speaker-low"),
+            (49, "speaker-low"),
+            (50, "speaker"),
+            (100, "speaker"),
+        ] {
+            assert_eq!(speaker_for(volume), drawn, "{volume}");
+        }
+        let mac = crate::manifest_dir().join("../../Sources/iOS/PlayerMacVolumeState.swift");
+        let mac = std::fs::read_to_string(mac).expect("the Mac's volume state");
+        assert!(
+            mac.contains(&format!("static let loudFrom = {VOL_LOUD}\n")),
+            "the Mac has another limit than {VOL_LOUD}"
+        );
+    }
+
+    /// The drop-down hangs under the speaker circle, which stands left of full screen and the X; the pointer zone reaches the
+    /// drop-down only while it is out, and then without a gap on the way down.
+    #[test]
+    fn the_volume_drop_down_hangs_under_the_speaker() {
         let env = Env::new(
             swiftly_layout::Size::new(1920.0, 1080.0),
             1.0,
             swiftly_ui::Idiom::Desktop,
         );
-        let e = RailExtras::default();
-        let (x0, y0, x1, y1) = vol_zone(&env, e, true);
-        assert!(
-            x1 < 0.0 && y1 < 0.0 && x0 <= x1 && y0 <= y1,
-            "a zone nobody reaches"
-        );
-        let panel = vol_panel(&env, e);
-        assert!(panel.x < 0.0 && panel.w == 0.0 && panel.h == 0.0);
+        let speaker = circle_rect(&env, SPEAKER_CIRCLE);
+        let full = circle_rect(&env, SPEAKER_CIRCLE - 1);
+        assert_eq!(speaker.x + speaker.w + CAP_GAP, full.x);
+        let panel = vol_panel(&env);
+        assert_eq!((panel.x, panel.w), (speaker.x, speaker.w));
+        assert!(panel.y >= speaker.y + speaker.h);
+        let (_, y0, _, closed) = vol_zone(&env, false);
+        let (_, _, _, open) = vol_zone(&env, true);
+        assert_eq!(y0, speaker.y);
+        assert_eq!(closed, speaker.y + speaker.h);
+        assert_eq!(open, panel.y + panel.h);
     }
 }
 
@@ -11154,6 +11671,164 @@ mod live_channel_tests {
         assert_eq!(p.sections.len(), 1);
         assert_eq!(p.next_code.as_deref(), Some("S1 · F2"));
         assert_eq!(p.account_convert, Some(false));
+    }
+
+    /// A title that runs for 1.5 s of frames, the engine's calls so far forgotten, and the time of the last frame.
+    fn running_film() -> (PlayerScreen, f64) {
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
+        let mut p = PlayerScreen::new(env, Cx::deterministic(), PlayerScenario::Playing, 0.0);
+        let mut now = 0.0;
+        for _ in 0..90 {
+            now += 16.7;
+            let _ = p.frame(now);
+        }
+        assert!(p.is_playing());
+        p.engine.with(|e| e.calls.clear());
+        (p, now)
+    }
+
+    fn says(p: &mut PlayerScreen, state: EngineState, now: f64) {
+        p.engine.with(|e| e.playing = false);
+        p.engine_event(EngineEvent::State(state), now);
+    }
+
+    /// Frames for `seconds`; how often the engine was told to load meanwhile.
+    fn loads(p: &mut PlayerScreen, now: &mut f64, seconds: f64) -> usize {
+        let until = *now + seconds * 1000.0;
+        while *now < until {
+            *now += 100.0;
+            let _ = p.frame(*now);
+        }
+        p.engine
+            .with(|e| e.calls.iter().filter(|c| c.starts_with("load")).count())
+    }
+
+    fn gone() -> EngineState {
+        EngineState::Error {
+            message: "gone".into(),
+            kind: None,
+        }
+    }
+
+    /// F-651: with its server there a film goes on where it was, without a press on "Erneut versuchen".
+    #[test]
+    fn a_broken_film_goes_on_by_itself() {
+        let (mut p, mut now) = running_film();
+        let (at, run) = (p.vm.transport().position, p.vm.autoplay_run());
+        says(&mut p, gone(), now);
+        assert_eq!(loads(&mut p, &mut now, 1.0), 1);
+        let t = p.vm.transport();
+        assert_eq!(t.failure, None);
+        assert!((t.position - at).abs() < 1.0, "{} not {at}", t.position);
+        assert_eq!(p.vm.autoplay_run(), run, "nobody pressed anything");
+    }
+
+    /// The engine said "ended" in the middle of the film: the page of the broken stream need not come first.
+    #[test]
+    fn a_film_that_ended_in_the_middle_goes_on_by_itself() {
+        let (mut p, mut now) = running_film();
+        says(&mut p, EngineState::Ended, now);
+        assert_eq!(loads(&mut p, &mut now, 15.0), 1);
+        assert_eq!(p.vm.transport().failure, None);
+    }
+
+    /// The server is away or back for this test.
+    fn away(on: bool) {
+        crate::net::AWAY.set(on);
+    }
+
+    /// A server that needs its time to start the film is asked once: the load on its way is no broken film.
+    #[test]
+    fn a_slow_load_is_not_asked_again() {
+        for state in [gone(), EngineState::Ended] {
+            let (mut p, mut now) = running_film();
+            says(&mut p, state, now);
+            assert_eq!(loads(&mut p, &mut now, 1.0), 1);
+            says(&mut p, EngineState::Loading, now);
+            assert_eq!(loads(&mut p, &mut now, 12.0), 1);
+        }
+    }
+
+    /// The core gives up a stream that brings no picture and pauses it itself: that is no pause of the viewer.
+    #[test]
+    fn a_film_given_up_waits_for_its_server_and_goes_on() {
+        let (mut p, mut now) = running_film();
+        away(true);
+        says(&mut p, EngineState::Loading, now);
+        assert_eq!(loads(&mut p, &mut now, 90.0), 0);
+        assert_eq!(p.vm.transport().failure, Some(swiftly_vm::Failure::MID));
+        assert!(p.next_wake(now).is_some(), "the page keeps looking");
+        away(false);
+        assert_eq!(loads(&mut p, &mut now, 1.0), 1);
+
+        // After five minutes only the button plays.
+        let (mut p, mut now) = running_film();
+        away(true);
+        says(&mut p, EngineState::Loading, now);
+        assert_eq!(loads(&mut p, &mut now, 340.0), 0);
+        away(false);
+        assert_eq!(loads(&mut p, &mut now, 60.0), 0);
+        assert_eq!(p.next_wake(now), None);
+        p.send(PlayerIntent::TogglePlay, now);
+        assert_eq!(loads(&mut p, &mut now, 1.0), 1);
+    }
+
+    #[test]
+    fn a_paused_film_starts_nothing_when_its_server_returns() {
+        // Paused, then a jump into what is not loaded, and no picture until the core gives it up.
+        let (mut p, mut now) = running_film();
+        away(true);
+        p.send(PlayerIntent::TogglePlay, now);
+        let _ = loads(&mut p, &mut now, 1.0);
+        p.send(PlayerIntent::SeekTo(1200.0), now);
+        says(&mut p, EngineState::Seeking, now);
+        assert_eq!(loads(&mut p, &mut now, 40.0), 0);
+        assert_eq!(p.vm.transport().failure, Some(swiftly_vm::Failure::MID));
+        away(false);
+        assert_eq!(loads(&mut p, &mut now, 40.0), 0);
+
+        // A pause key on the page of the broken stream.
+        let (mut p, mut now) = running_film();
+        away(true);
+        says(&mut p, gone(), now);
+        assert_eq!(loads(&mut p, &mut now, 1.0), 0);
+        p.send(PlayerIntent::EnginePause, now);
+        away(false);
+        assert_eq!(loads(&mut p, &mut now, 40.0), 0);
+        assert_eq!(p.next_wake(now), None);
+
+        // The sleep timer runs out during the break.
+        let (mut p, mut now) = running_film();
+        p.send(PlayerIntent::Sleep(Some(1)), now);
+        away(true);
+        says(&mut p, EngineState::Loading, now);
+        assert_eq!(loads(&mut p, &mut now, 70.0), 0);
+        away(false);
+        assert_eq!(loads(&mut p, &mut now, 40.0), 0);
+    }
+
+    #[test]
+    fn a_paused_film_and_a_file_on_the_device_start_nothing() {
+        let (mut p, mut now) = running_film();
+        p.send(PlayerIntent::TogglePlay, now);
+        assert_eq!(loads(&mut p, &mut now, 40.0), 0);
+        assert!(!p.is_playing());
+
+        let (mut p, mut now) = running_film();
+        let mut spec = p.vm.spec();
+        spec.downloaded = true;
+        p.vm.load_title(spec, now / 1000.0);
+        p.downloaded = true;
+        for attempt in [1, 2] {
+            p.engine_event(EngineEvent::LoadFinished { attempt }, now);
+        }
+        p.engine_event(EngineEvent::State(EngineState::Playing), now);
+        p.engine_event(EngineEvent::FirstFrame, now);
+        assert_eq!(loads(&mut p, &mut now, 1.0), 1);
+        p.engine.with(|e| e.calls.clear());
+        says(&mut p, gone(), now);
+        assert_eq!(loads(&mut p, &mut now, 5.0), 0);
+        assert_eq!(p.vm.transport().failure, Some(swiftly_vm::Failure::MID));
     }
 
     #[test]

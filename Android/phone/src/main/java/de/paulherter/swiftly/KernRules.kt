@@ -188,7 +188,6 @@ object KernRules {
     fun languages(from: String): String = legacyLanguages(from, language)
     /** The audio picker: like the file, "Original", then every language (the core's list, as on the other hosts). */
     fun audioLanguages(): String = legacyAudioLanguages(language)
-    fun bufferLevels(): String = legacyBufferLevels(language)
 
     // Pending reports
     fun pendingReportRecord(store: String, message: String): String = legacyPendingReportRecord(store, message)

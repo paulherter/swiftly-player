@@ -648,7 +648,7 @@ public actor SeerrClient {
         let shell = try JSONSerialization.data(
             withJSONObject: Seerr.requestBody(art: art, id: id, seasons: seasons))
         let req = try petition("request", method: "POST", shell: shell)
-        let (data, answer) = try await session.data(for: req)
+        let (data, answer) = try await session.signedData(for: req)
         guard let http = answer as? HTTPURLResponse else {
             throw JellyfinError.transport(translated("Seerr antwortet gerade nicht."))
         }
@@ -703,7 +703,7 @@ public actor SeerrClient {
     /// expired sent users into a needless sign-in.
     public func applies() async -> SeerrSessionState {
         guard let req = try? petition("auth/me"),
-              let (_, answer) = try? await session.data(for: req),
+              let (_, answer) = try? await session.signedData(for: req, refusals: [401, 403]),
               let http = answer as? HTTPURLResponse else { return .unreachable }
         return SeerrSessionState(status: http.statusCode)
     }

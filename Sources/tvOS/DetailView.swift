@@ -129,7 +129,7 @@ struct DetailHeader<Buttons: View>: View {
             // sits at 490 on **every** detail page.
             // The description under title and facts, above the buttons, in the place it has on Start.
             HeaderInfo(item: item, cut: cutBinding, part: .description) { EmptyView() }
-                .padding(.top, Theme.spacingAboveButtons)
+                .padding(.top, Theme.descriptionGap)
             if !directors.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: SwiftlyPartsTheme.tvSpaced(SwiftlyTokens.Spacing.xs)) {
                     Text("Regie").foregroundStyle(Theme.fontQuiet)
@@ -358,11 +358,11 @@ struct DetailView: View {
         // Under the More button, at its edge; see `PanelAnchor`.
         .panel(under: moreOpen ? "mehr" : nil) {
             ActionPanel(actions: moreActions, opened: $moreOpen)
-                .transition(.opacity)
+                .transition(.tvPanel)
         }
         .panel(under: devicesOpen ? "mehr" : nil) {
             ActionPanel(actions: deviceActions, opened: $devicesOpen)
-                .transition(.opacity)
+                .transition(.tvPanel)
         }
         .onChange(of: devicesOpen) { _, opened in if !opened { atMoreButton = true } }
         .onChange(of: page?.trouble == nil) { before, gone in if gone, !before { focusBack() } }

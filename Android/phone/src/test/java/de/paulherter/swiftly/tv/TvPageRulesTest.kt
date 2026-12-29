@@ -82,4 +82,23 @@ class TvPageRulesTest {
         assertEquals(TvPageMove.Cut, tvPageMove(1, 0, onStart = false, title = false, handedOver = false))
         assertEquals(TvPageMove.Cut, tvPageMove(2, 1, onStart = true, title = true, handedOver = true))
     }
+
+    @Test fun aRequestForTheTopBarIsAnsweredOnce() {
+        val asked = TvFocusAsked()
+        assertEquals(false, asked.takes(0))
+        assertEquals(true, asked.takes(1))
+        // The bar is built anew after a page: the same request again.
+        assertEquals(false, asked.takes(1))
+        assertEquals(true, asked.takes(2))
+    }
+
+    @Test fun liveTvGivesWayOnlyWhenItsTabStaysAway() {
+        assertEquals(false, tvLiveGone(tab = true, had = true, on = true, none = false))
+        // Right after an account switch the server has not answered yet.
+        assertEquals(false, tvLiveGone(tab = false, had = false, on = true, none = false))
+        assertEquals(true, tvLiveGone(tab = false, had = true, on = true, none = false))
+        assertEquals(true, tvLiveGone(tab = false, had = false, on = false, none = false))
+        assertEquals(true, tvLiveGone(tab = false, had = false, on = true, none = true))
+        assertEquals(false, tvLiveGone(tab = true, had = true, on = true, none = true))
+    }
 }

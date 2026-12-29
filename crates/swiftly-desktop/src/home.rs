@@ -38,10 +38,10 @@ pub(crate) mod mac {
     pub const POSTER_W: f32 = 172.0;
     pub const POSTER_H: f32 = 258.0;
     /// The page margin of the wide layout (`Theme.edgePageWide`).
-    pub const EDGE: f32 = 28.0;
+    pub const EDGE: f32 = crate::desk::EDGE;
     /// Tile corners, continuous: poster `Radius.tile`, landscape `Radius.tileWide` (`Tile.swift:100-111`).
     pub const RADIUS_POSTER: f32 = 16.0;
-    pub const RADIUS_LANDSCAPE: f32 = 20.0;
+    pub const RADIUS_LANDSCAPE: f32 = swiftly_ui::corner::TILE_WIDE;
     /// `headingRail`: a rail's title, line 24.
     pub const RAIL_TITLE: TextStyle = TextStyle {
         size: 20.0,
@@ -381,7 +381,20 @@ struct Parts {
     seerr: Option<swiftly_vm::SeerrHomeInfo>,
     /// Where the Seerr sections stand among the rails (the user's Home order, from the core).
     seerr_places: Vec<(swiftly_library::SeerrSection, usize)>,
+    /// The rare support hint under "Weiterschauen", and how its icons stand.
+    ask: Option<Ask>,
 }
+
+/// The support hint: its pile has opened, the pointer is on the card.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Ask {
+    dealt: bool,
+    open: bool,
+}
+
+/// The least width of the page for the hint in one line; a narrower one stacks it.
+#[cfg(feature = "share")]
+const ASK_WIDE: f32 = 640.0;
 
 /// What a tap on the Seerr block above the rails means, decided from the core's block of the moment.
 #[derive(Debug, Clone, PartialEq)]
@@ -1592,7 +1605,7 @@ pub(crate) fn status_inline(
 /// what stands over it, centred on `width` points.
 pub(crate) fn status_line(cx: &Cx, s: &str, width: f32) -> Node {
     let style = swiftly_design::TextStyle {
-        size: 15.0,
+        size: dsk::TEXT_BODY_DEFAULT.size,
         weight: 400,
         tracking: 0.12,
         uppercase: false,
@@ -1715,7 +1728,7 @@ pub(crate) fn status_page_secondary(
 ) -> Node {
     let words = status_page_mac(cx, icons, asset, title, body, "", false, false, action);
     let style = swiftly_design::TextStyle {
-        size: 15.0,
+        size: dsk::TEXT_LABEL_ROW_TITLE.size,
         weight: 600,
         tracking: 0.14,
         uppercase: false,
@@ -1730,12 +1743,12 @@ pub(crate) fn status_page_secondary(
     .padding(EdgeInsets::symmetric(24.0, 0.0))
     .frame(None, Some(44.0), Alignment::CENTER)
     .background(
-        Node::rect(color(color::SURFACE_CONTROL), dsk::RADIUS_CONTROL),
+        Node::rect(color(color::SURFACE_CONTROL), swiftly_ui::corner::CONTROL),
         Alignment::CENTER,
     )
     .hover_surface(
         Color::new(1.0, 1.0, 1.0, swiftly_ui::feel::HOVER_SURFACE_ALPHA),
-        dsk::RADIUS_CONTROL,
+        swiftly_ui::corner::CONTROL,
     )
     .a11y(swiftly_ui::a11y::A11yNode::new(
         "",
@@ -1811,7 +1824,7 @@ fn status_column_as(
     let (title_style, button_gap) = if inline {
         (
             swiftly_design::TextStyle {
-                size: 17.0,
+                size: dsk::TEXT_HEADING_CATEGORY.size,
                 weight: 600,
                 tracking: 0.06,
                 uppercase: false,
@@ -1821,7 +1834,7 @@ fn status_column_as(
     } else {
         (
             swiftly_design::TextStyle {
-                size: 20.0,
+                size: dsk::TEXT_HEADING_RAIL.size,
                 weight: 600,
                 tracking: -0.05,
                 uppercase: false,
@@ -1849,7 +1862,7 @@ fn status_column_as(
             cx,
             body,
             &TextStyle::from(swiftly_design::TextStyle {
-                size: 15.0,
+                size: dsk::TEXT_BODY_DEFAULT.size,
                 weight: 400,
                 tracking: 0.12,
                 uppercase: false,
@@ -1873,7 +1886,7 @@ fn status_column_as(
             cx,
             button,
             swiftly_design::TextStyle {
-                size: 15.0,
+                size: dsk::TEXT_BODY_DEFAULT.size,
                 weight: 400,
                 tracking: 0.13,
                 uppercase: false,
@@ -1910,7 +1923,7 @@ fn status_column_as(
             cx,
             button,
             swiftly_design::TextStyle {
-                size: 17.0,
+                size: dsk::TEXT_HEADING_CATEGORY.size,
                 weight: 600,
                 tracking: 0.15,
                 uppercase: false,
@@ -1948,7 +1961,7 @@ fn status_column_as(
             cx,
             label_text,
             swiftly_design::TextStyle {
-                size: 15.0,
+                size: dsk::TEXT_BODY_DEFAULT.size,
                 weight: 400,
                 tracking: 0.13,
                 uppercase: false,
@@ -2008,7 +2021,7 @@ fn server_notice(
     ) {
         return None;
     }
-    let (title, body) = failure.copy(server);
+    let (title, body) = crate::net::failure_copy(failure, server);
     // The Mac's button keeps its word and waits (`DisturbHint.loads`).
     let button = if busy && !mac {
         swiftly_l10n::tr("Moment\u{2026}")
@@ -2950,6 +2963,23 @@ pub(crate) fn sidebar(
             swiftly_l10n::tr("Live TV"),
         ));
     }
+    if p.mine.1 {
+        // Only while downloads are switched on. The list opens from the profile as well.
+        let on = p.downloads;
+        top.push(row(
+            on,
+            swiftly_l10n::tr("Downloads"),
+            if on {
+                "tab-downloads.fill"
+            } else {
+                "tab-downloads"
+            },
+            !on,
+            None,
+            "go:downloads",
+            swiftly_l10n::tr("Downloads"),
+        ));
+    }
     if p.side.requests {
         let on = p.side.requests_front && !marked;
         top.push(row(
@@ -2962,7 +2992,6 @@ pub(crate) fn sidebar(
             swiftly_l10n::tr("Anfragen (Bereich)"),
         ));
     }
-    // No "Downloads" row: the list opens from the profile (`Sidebar.padBar`, `ProfileView.downloadsRow`).
     let rows = top.len();
     let column = Node::vstack(
         Align::Start,
@@ -3574,10 +3603,8 @@ fn content(cx: &Cx, env: &Env, form: Form, pad: bool, p: &Parts, ctx: &Ctx) -> N
         return match p.status.status {
             Status::Loading if p.waiting.is_some() => {
                 let server = p.card.server_name();
-                let (title, body) = p
-                    .waiting
-                    .unwrap_or(swiftly_vm::LoadFailure::Offline)
-                    .copy(&server);
+                let failure = p.waiting.unwrap_or(swiftly_vm::LoadFailure::Offline);
+                let (title, body) = failure.copy_at(&server, p.card.server_address());
                 state_page(
                     "hard-drive-x",
                     title,
@@ -3623,7 +3650,7 @@ fn content(cx: &Cx, env: &Env, form: Form, pad: bool, p: &Parts, ctx: &Ctx) -> N
             Status::Offline => {
                 // The words follow the failure and name the account's server (`Trouble.copy(server:)`).
                 let server = p.card.server_name();
-                let (title, body) = p.failure.copy(&server);
+                let (title, body) = p.failure.copy_at(&server, p.card.server_address());
                 if form == Form::Desktop {
                     state_page(
                         // `Trouble.symbol` ("wifi.exclamationmark") of `SwiftlyStatusPage.serverDived`, Catalyst `catalyst-filme-offline.png`.
@@ -3770,6 +3797,30 @@ fn content(cx: &Cx, env: &Env, form: Form, pad: bool, p: &Parts, ctx: &Ctx) -> N
         let at = (behind + before).min(rails.len());
         let row = live_rail(cx, &m, &ctx.icons, &ctx.hub, &p.live, &p.rail_hover);
         rails.insert(at, start_row(row, LIVE_RAIL));
+    }
+    // The rare support hint stands under "Weiterschauen"; without that row it is the first thing (`HomeView.hintRail`).
+    #[cfg(feature = "share")]
+    if let (Some(ask), true) = (p.ask, form == Form::Desktop) {
+        let under = p
+            .rails
+            .rails
+            .iter()
+            .position(|r| r.kind == RailKind::ContinueWatching);
+        let at = under.map_or(0, |i| {
+            i + 1 + drawn_at.iter().filter(|at| **at <= i).count()
+        });
+        let page_w = env.size.w - (dsk::SIZE_SIDEBAR_WIDTH - p.side.fold) - 2.0 * m.edge;
+        let card = crate::share_fan::hint(
+            cx,
+            &ctx.icons,
+            page_w >= ASK_WIDE,
+            ask.dealt || env.reduce_motion,
+            ask.open && !env.reduce_motion,
+        );
+        rails.insert(
+            at.min(rails.len()),
+            start_row(card.padding(ins(0.0, m.edge, 0.0, m.edge)), "support"),
+        );
     }
     let column = if form == Form::Tv {
         let focused = p.focus.and_then(|f| {
@@ -3994,6 +4045,9 @@ pub struct HomeScreen {
     /// The "Läuft gerade" cards (set by the suite from the core's channels) and the channel ids tapped, oldest first.
     shelf: Arc<Vec<crate::live_tv::ShelfCard>>,
     tuned: Vec<String>,
+    /// The support hint: since when it stands there, and whether the pointer is on it.
+    ask: Option<(f64, bool)>,
+    ask_pressed: bool,
     /// Account switches whose rails stagger in (see `Parts::stagger`).
     stagger: u32,
     /// The old account's rows are leaving (see `Parts::rails_out`).
@@ -4085,6 +4139,7 @@ impl HomeScreen {
             launch: false,
             seerr: None,
             seerr_places: Vec::new(),
+            ask: None,
         };
         let ui = Ui::new(
             move |p: &Parts, env: &Env, cx: &Cx| view(p, env, cx, &ctx),
@@ -4121,6 +4176,8 @@ impl HomeScreen {
             chips: Vec::new(),
             shelf: Arc::new(Vec::new()),
             tuned: Vec::new(),
+            ask: None,
+            ask_pressed: false,
             stagger: 0,
             rails_out: false,
             launch: false,
@@ -4420,7 +4477,27 @@ impl HomeScreen {
                 Vec::new()
             },
             seerr,
+            ask: self.ask.map(|(from, open)| Ask {
+                dealt: self.now >= from + swiftly_ui::support::DEAL_WAIT_MS,
+                open,
+            }),
         });
+    }
+
+    /// Shows the support hint, or puts it away.
+    pub fn set_ask(&mut self, on: bool, now: f64) {
+        self.ask = on.then_some((now, false));
+        self.sync();
+    }
+
+    /// Whether the hint stands on the page.
+    pub fn asks(&self) -> bool {
+        self.ask.is_some()
+    }
+
+    /// The hint was pressed: the support page opens (once).
+    pub fn take_ask(&mut self) -> bool {
+        std::mem::take(&mut self.ask_pressed)
     }
 
     /// Connects the Seerr block (the iPhone's `SeerrHomeFlow`): it reads at once and again whenever Start comes back.
@@ -4609,6 +4686,7 @@ impl HomeScreen {
         match e {
             // It plays at once, in every row; a series starts at its next episode (`live_play::episode_of_series`).
             Entry::Play => self.resumed.push(id.to_owned()),
+            Entry::FromStart => crate::desk::request_play_from_start(id),
             Entry::Overview => self.opened.push(id.to_owned()),
             // Signed in: the suite reads the live title and opens the add sheet; the demo shows its panel.
             Entry::Load if crate::live::current().is_some() => {
@@ -4639,6 +4717,8 @@ impl HomeScreen {
                     item_id: id.to_owned(),
                 });
             }
+            // Only the series page offers it.
+            Entry::Unload => {}
         }
     }
 
@@ -4816,6 +4896,13 @@ impl HomeScreen {
         self.jumped.take()
     }
 
+    /// What a tap on the heading of a new-additions row does; the demo server has no such row.
+    #[cfg(test)]
+    pub(crate) fn tap_heading(&mut self, series: bool) {
+        self.jumped = Some(series);
+        self.tab = if series { 2 } else { 1 };
+    }
+
     /// The library rows whose "Alle" link was tapped since the last call.
     pub fn take_libraries(&mut self) -> Vec<String> {
         std::mem::take(&mut self.libraries)
@@ -4884,6 +4971,11 @@ impl HomeScreen {
                     continue;
                 }
                 UiEvent::HoverChanged { action, entered } => {
+                    if let Some((_, open)) = &mut self.ask
+                        && *action == Action::from("ask.hover")
+                    {
+                        *open = *entered;
+                    }
                     if *action == Action::from(format!("rail:{CHIPS_RAIL}").as_str()) {
                         if *entered {
                             self.hovered_rail = Some(CHIPS_RAIL.to_owned());
@@ -4910,6 +5002,14 @@ impl HomeScreen {
                     continue;
                 }
                 UiEvent::Tap(a) if self.seerr_tap(a) => continue,
+                UiEvent::Tap(a) if *a == Action::from("ask.open") => {
+                    self.ask_pressed = true;
+                    continue;
+                }
+                UiEvent::Tap(a) if *a == Action::from("ask.close") => {
+                    self.ask = None;
+                    continue;
+                }
                 UiEvent::Tap(a) if self.menu.is_open() => {
                     if let Some(pick) = self.menu.tap(a) {
                         self.picked(pick);
@@ -5180,6 +5280,9 @@ impl HomeScreen {
             || self.notice_waiting()
             || self.notice.closing()
             || self.now < self.answer_due
+            || self
+                .ask
+                .is_some_and(|(from, _)| self.now < from + swiftly_ui::support::DEAL_WAIT_MS + 50.0)
             || self
                 .desk
                 .as_ref()
@@ -5539,12 +5642,26 @@ mod downloads_row_tests {
         names
     }
 
-    /// `Sidebar.padBar` (`StylePlayer.swift`): Start, Filme, Serien, Live TV, Anfragen; Downloads is a row in the profile.
+    /// The sidebar has a row "Downloads" once, while they are switched on.
     #[test]
-    fn the_sidebar_has_no_downloads_row_even_when_enabled() {
+    fn the_sidebar_has_a_downloads_row_only_when_enabled() {
         assert!(names(true).iter().any(|n| n == "Serien"));
-        assert!(!names(true).iter().any(|n| n == "Downloads"));
+        assert_eq!(names(true).iter().filter(|n| *n == "Downloads").count(), 1);
         assert!(!names(false).iter().any(|n| n == "Downloads"));
+    }
+
+    /// The order of the rows is the Mac's: Live TV, Downloads, Anfragen.
+    #[test]
+    fn downloads_stand_between_live_tv_and_the_requests() {
+        crate::desk::set_live_row(1);
+        crate::desk::set_requests_row(true);
+        let names = names(true);
+        crate::desk::set_live_row(0);
+        crate::desk::set_requests_row(false);
+        let at = |tab: &str| names.iter().position(|n| n == tab).expect(tab);
+        assert!(at("Serien") < at("Live TV"));
+        assert!(at("Live TV") < at("Downloads"));
+        assert!(at("Downloads") < at(swiftly_l10n::tr("Anfragen (Bereich)")));
     }
 }
 

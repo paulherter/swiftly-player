@@ -82,6 +82,7 @@ extension PlayRequest {
         guard let id = order.itemID else { return }
         receivedCount += 1
         let mine = receivedCount
+        let account = AccountMark(model)
         guard let item = await model.item(id: id) else {
             AppLog.writeOut("[Abspielen auf] Titel \(id) nicht ladbar, Auftrag verworfen")
             return
@@ -96,14 +97,43 @@ extension PlayRequest {
                     AppLog.writeOut("[Abspielen auf] Auftrag \(id) überholt")
                     return
                 }
-                guard await closeRunning(model) else {
-                    AppLog.writeOut("[Abspielen auf] Player schließt nicht, Auftrag verworfen")
-                    return
+                await replaceRunning(by: wish, of: account, model: model) { wish in
+                    guard mine == receivedCount else { return }
+                    play(wish)
                 }
-                guard mine == receivedCount else { return }
-                play(wish)
             }
         }
+    }
+
+    /// Whose order it is. Signing out the last account changes the session only, not the counter.
+    @MainActor
+    struct AccountMark: Equatable {
+        private let counter: Int
+        private let person: String?
+        init(_ model: AppModel) {
+            counter = model.accountSwitch
+            person = model.session?.accountKey
+        }
+    }
+
+    /// The last step of an order: the running player goes, the ordered title comes. **Not after a change of account**: title and
+    /// plan belong to the one before.
+    @MainActor
+    static func replaceRunning(by wish: PlayRequest, of account: AccountMark, model: AppModel,
+                               play: (PlayRequest) -> Void) async {
+        guard account == AccountMark(model) else {
+            AppLog.writeOut("[Abspielen auf] Konto gewechselt, Auftrag verworfen")
+            return
+        }
+        guard await closeRunning(model) else {
+            AppLog.writeOut("[Abspielen auf] Player schließt nicht, Auftrag verworfen")
+            return
+        }
+        guard account == AccountMark(model) else {
+            AppLog.writeOut("[Abspielen auf] Konto beim Schließen gewechselt, Auftrag verworfen")
+            return
+        }
+        play(wish)
     }
 
     /// **Stops a running player and waits until it is completely gone**, up to five
@@ -116,6 +146,11 @@ extension PlayRequest {
     /// one earlier is silently dropped by UIKit.
     @MainActor
     private static func closeRunning(_ model: AppModel) async -> Bool {
+        #if os(iOS)
+        // The order comes next, not a press made while the player closes (F-614).
+        PlayerFrame.orderReplaces(true)
+        defer { PlayerFrame.orderReplaces(false) }
+        #endif
         if let running = model.remoteCommand {
             AppLog.writeOut("[Abspielen auf] laufender Player wird ersetzt")
             running(.stop)
@@ -130,7 +165,7 @@ extension PlayRequest {
     @MainActor
     private static func presentationQuiet() -> Bool {
         #if os(iOS)
-        if PlayerFrame.active != nil { return false }
+        if PlayerFrame.active != nil || TurnWindow.running { return false }
         guard let root = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene }).first?.keyWindow?.rootViewController else { return true }
         var controller: UIViewController? = root

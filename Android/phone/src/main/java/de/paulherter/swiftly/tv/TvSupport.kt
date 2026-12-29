@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -31,6 +33,7 @@ import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
+import de.paulherter.swiftly.shared.Texts
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.SwiftlyLookMetric
@@ -40,8 +43,14 @@ import de.paulherter.swiftly.support.AppIcons
 import de.paulherter.swiftly.support.AppLook
 import de.paulherter.swiftly.support.FlavorSupport
 import de.paulherter.swiftly.support.LookTileView
+import de.paulherter.swiftly.support.Support
 import de.paulherter.swiftly.support.SupportPromptWatcher
 import de.paulherter.swiftly.support.TvSupportPanel
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 import kotlinx.coroutines.delay
 
 /**
@@ -66,6 +75,26 @@ fun TvSupportEntryRow(app: SwiftlyApplication, modifier: Modifier = Modifier) {
         }
     }
 }
+
+/** A supporter's line above the support row (tvOS `TVSupportStatusEntry`): the kind of support and since when. Nothing to press, so no focus. */
+@Composable
+internal fun TvSupportStatusRow(app: SwiftlyApplication) {
+    Row(Modifier.fillMaxWidth().height(TvTheme.rowsHeight + 5.dp).semantics(mergeDescendants = true) { },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SettingsLook.rowGap)) {
+        Box(Modifier.width(TvSpec.rowSymbolColumn), contentAlignment = Alignment.Center) { Symbol(Glyph.HeartFilled, SettingsLook.rowSymbol, color = Theme.accent) }
+        Column {
+            Text(translated(tvSupportWord(app.store.rememberValue(Support.PLAN))), style = SettingsLook.rowText, color = Theme.fontText, maxLines = 1)
+            app.support.sinceMillis?.let { Text(tvSupportSince(it, Texts.language), style = TvTheme.small, color = Theme.fontQuiet, maxLines = 1) }
+        }
+    }
+}
+
+/** The kind of support as the profile names it; a tip has no plan. */
+internal fun tvSupportWord(plan: String?): String = when (plan) { "monthly" -> "Monatlich"; "lifetime" -> "Für immer"; else -> "Einfach Danke ☕" }
+
+/** Day, month in full and year, in the app's language. */
+internal fun tvSupportSince(millis: Long, language: String, zone: ZoneId = ZoneId.systemDefault()): String =
+    Instant.ofEpochMilli(millis).atZone(zone).toLocalDate().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).withLocale(Locale.forLanguageTag(language)))
 
 /** The picture of a support row (tvOS `TVSupportMark`): the overlapping app icons, for a supporter the icon of their look. */
 @Composable

@@ -1,3 +1,4 @@
+import JellyfinKit
 import UIKit
 import ObjectiveC
 
@@ -14,7 +15,10 @@ enum BackWatch {
     nonisolated(unsafe) private static var handler: (@MainActor () -> Void)?
     nonisolated(unsafe) private static var handledAt: CFTimeInterval = 0
 
-    static func arm(_ handler: @escaping @MainActor () -> Void) {
+    private static var claim = PlayerClaim()
+
+    static func arm(_ player: UUID, _ handler: @escaping @MainActor () -> Void) {
+        claim.take(player)
         self.handler = handler
         guard !installed else { return }
         installed = true
@@ -24,7 +28,10 @@ enum BackWatch {
         method_exchangeImplementations(original, replacement)
     }
 
-    static func disarm() { handler = nil }
+    /// Only the player that is still armed: one that leaves late must not take Back from the next (F-614).
+    static func disarm(_ player: UUID) {
+        if claim.giveBack(player) { handler = nil }
+    }
 
     /// The player's own handler calls this first.
     static func answered() { handledAt = CACurrentMediaTime() }

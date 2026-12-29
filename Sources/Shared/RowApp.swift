@@ -100,10 +100,14 @@ struct SettingGroup<Content: View>: View {
     private let content: Content
     #if os(iOS)
     @Environment(\.wide) private var wide
+    @Environment(\.settingsWindow) private var settingsWindow
     #endif
+    /// The heading is an empty string: it only keeps its room, which the Mac's settings window does not.
+    private let blank: Bool
 
     init(title: LocalizedStringKey, footer: String? = nil, topGap: CGFloat? = nil, @ViewBuilder content: () -> Content) {
         self.title = Text(title)
+        self.blank = title == ""
         self.footer = footer.map { Text(verbatim: $0) }
         self.top = topGap
         self.content = content()
@@ -117,6 +121,7 @@ struct SettingGroup<Content: View>: View {
     /// A heading the core worded (already translated).
     init(verbatim title: String, footer: String? = nil, topGap: CGFloat? = nil, @ViewBuilder content: () -> Content) {
         self.title = Text(verbatim: title)
+        self.blank = title.isEmpty
         self.footer = footer.map { Text(verbatim: $0) }
         self.top = topGap
         self.content = content()
@@ -125,6 +130,7 @@ struct SettingGroup<Content: View>: View {
     /// A group without a heading.
     init(@ViewBuilder content: () -> Content) {
         self.title = nil
+        self.blank = false
         self.footer = nil
         self.top = nil
         self.content = content()
@@ -132,9 +138,29 @@ struct SettingGroup<Content: View>: View {
 
     var body: some View {
         #if os(iOS)
-        SwiftlySettingGroup(title: title, footer: footer, size: wide ? .pad : .phone, top: top, look: AppRow.look) { content }
+        SwiftlySettingGroup(title: settingsWindow && blank ? nil : title, footer: footer, size: wide ? .pad : .phone, margin: wide ? Theme.margin(wide: true) : nil, top: top, look: AppRow.look) { content }
+        #elseif os(tvOS)
+        // The rows stand 10 in from the box on every side, so their round focus surface follows the box's corner. The first
+        // row's hairline is pushed out and clipped here, as the group does it at its own edge.
+        SwiftlySettingGroup(title: title, footer: footer, size: AppRow.size, top: top, look: AppRow.look) {
+            VStack(spacing: 0) { content }
+                .padding(.top, -SwiftlyPartsTheme.rowHairline)
+                .clipShape(RoundedRectangle(cornerRadius: SwiftlyTVLook.row, style: .continuous))
+                .padding(SettingsLook.groupEdge)
+        }
         #else
         SwiftlySettingGroup(title: title, footer: footer, size: AppRow.size, top: top, look: AppRow.look) { content }
         #endif
     }
 }
+
+#if os(iOS)
+/// The small button with a plus of the Mac's settings window.
+struct AddButton: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+    var body: some View {
+        SwiftlyRowButton(Text(title), icon: Image(icon: "plus", size: SwiftlyWindowMetric.buttonGlyph), look: AppRow.look, action: action)
+    }
+}
+#endif

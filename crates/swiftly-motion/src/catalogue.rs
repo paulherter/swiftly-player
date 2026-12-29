@@ -213,6 +213,23 @@ table! {
         ".linear(duration: 0.9).repeatForever(autoreverses: false)", "SwiftlyDesign/Parts/Skeleton.swift (SwiftlyTokens.Motion.spin)",
         "spinner rotation";
 
+    // ---- Support ("Swiftly unterstützen") ----
+    SupportWheel, "support wheel", Spec::Response(0.456, 0.907), 0.0, Repeat::Once,
+        ".spring(response: 0.456, dampingFraction: 0.907)", "SwiftlyDesign/SwiftlyMotion.swift:179",
+        "the look wheel settling on an icon, also from a throw";
+    SupportSpread, "support spread", Spec::Response(0.56, 1.0), 0.0, Repeat::Once,
+        ".spring(response: 0.56, dampingFraction: 1.0)", "SwiftlyDesign/SwiftlyMotion.swift:181",
+        "the wheel's icons spreading from one pile when the page opens";
+    SupportDeal, "support deal", Spec::DesignOut(0.42), 0.0, Repeat::Once,
+        "SwiftlyMotion.easeOut(0.42)", "SwiftlyDesign/SwiftlyMotion.swift:183",
+        "the hint's five icons rising out of the card's edge, and opening further under the pointer";
+    SupportThanks, "support thanks", Spec::DesignOut(0.7), 0.0, Repeat::Once,
+        "SwiftlyMotion.easeOut(0.7)", "SwiftlyDesign/SwiftlyMotion.swift:185",
+        "all icons opening behind the chosen one on the thank-you page";
+    SupportTurn, "support turn", Spec::DesignOut(0.24), 0.0, Repeat::Once,
+        "SwiftlyMotion.easeOut(0.24)", "SwiftlyDesign/SwiftlyMotion.swift:187",
+        "the offer making room for the thank-you page";
+
     // ---- Player ----
     ControlsIn, "player controls in", token(role::SELECT), 0.0, Repeat::Once,
         "SwiftlyMotion.spring(SwiftlyTokens.Motion.select)", "iOS/PlayerScreen.swift:1451",

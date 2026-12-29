@@ -68,8 +68,7 @@ struct ImageReason: ViewModifier {
                 }
                 .allowsHitTesting(false)
             }
-            .animation(Theme.motion(SwiftlyMotion.animation(.glow)), value: tones)
-            .animation(Theme.motion(SwiftlyMotion.animation(.glow)), value: imageThere)
+            .animation(Theme.motion(SwiftlyMotion.backdrop), value: imageThere)
             .task(id: url) {
                 guard let url, !imageThere else { return }
                 while !Task.isCancelled, BackdropImage.shared.image(url) == nil {
@@ -78,7 +77,10 @@ struct ImageReason: ViewModifier {
                 if !Task.isCancelled { imageThere = true }
             }
             .task(id: url) {
-                guard let url else { tones = []; return }
+                guard let url else {
+                    withAnimation(Theme.motion(SwiftlyMotion.backdrop)) { tones = [] }
+                    return
+                }
 
                 // Already known? Then it has been in place since the first pass (see
                 // `init`) and nothing is left to do. Without this early return, the same
@@ -93,8 +95,10 @@ struct ImageReason: ViewModifier {
                 }
 
                 // Only genuinely new tones are cross-faded, e.g. a title opened directly
-                // via search.
-                tones = await ImageTone.shared.tones(for: url)
+                // via search. The first ones arrive as fast as the picture they belong to; from one
+                // picture's colour to the next it is the slow wash.
+                let new = await ImageTone.shared.tones(for: url)
+                withAnimation(Theme.motion(tones.isEmpty ? SwiftlyMotion.backdrop : SwiftlyMotion.animation(.glow))) { tones = new }
             }
     }
 }

@@ -68,7 +68,7 @@ private struct ServerBackRunner: ViewModifier {
                 guard waits else { return }
                 var tries: UInt32 = 0
                 while true {
-                    try? await Task.sleep(for: .seconds(serverRetryAfter(tries: tries)))
+                    try? await Task.sleep(for: .seconds(serverRetryAfter(tries: tries, server: model.session?.serverURL.absoluteString)))
                     guard !Task.isCancelled else { return }
                     // An account switch loads by itself.
                     if AccountSwitchTransition.shared.waits { continue }

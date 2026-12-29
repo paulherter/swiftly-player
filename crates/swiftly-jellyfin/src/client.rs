@@ -239,9 +239,30 @@ impl<T: HttpTransport> JellyfinClient<T> {
         serde_json::to_vec(body).map_err(|e| ErrorKind::Decoding(e.to_string()))
     }
 
-    /// The answer of a request, whatever its status.
+    /// The answer of a request, whatever its status, as far as it is one of this server ([`HttpResponse::of_server`]).
     pub(crate) async fn execute(&self, req: HttpRequest) -> Result<HttpResponse, ErrorKind> {
-        self.transport.send(req).await
+        let method = req.method;
+        self.ask(req).await?.of_server(method, &[401])
+    }
+
+    /// The transport's answer. A 503 that may mean a start is replaced by what the Engine's own API says about it, if that
+    /// names the start ([`swiftly_net::says_starting`]); from everyone else it stays what it is.
+    async fn ask(&self, req: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        let mut answer = self.transport.send(req).await;
+        if answer.as_ref().is_ok_and(swiftly_net::may_be_starting)
+            && let Some(said) = self.word_of_a_start().await
+        {
+            answer = Ok(said);
+        }
+        swiftly_net::note_start(&self.base_url, &answer);
+        answer
+    }
+
+    async fn word_of_a_start(&self) -> Option<HttpResponse> {
+        let mut req = self.get("swiftly/v1/system", &Query::new()).ok()?;
+        req.timeout = Some(crate::engine::ENGINE_PROBE_DEADLINE);
+        let said = self.transport.send(req).await.ok()?;
+        swiftly_net::says_starting(&said).then_some(said)
     }
 
     /// Sends and decodes (`send(_:as:)`, JellyfinClient.swift:292-322): non-2xx is
@@ -249,6 +270,15 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// page; HTML instead of JSON also means a gateway answered.
     pub(crate) async fn send<D: DeserializeOwned>(&self, req: HttpRequest) -> Result<D, ErrorKind> {
         Self::read(&self.execute(req).await?)
+    }
+
+    /// Like [`Self::send`], for a read where a 404 drops something here: it has to be this server's.
+    pub(crate) async fn send_known<D: DeserializeOwned>(
+        &self,
+        req: HttpRequest,
+    ) -> Result<D, ErrorKind> {
+        let method = req.method;
+        Self::read(&self.ask(req).await?.of_server(method, &[401, 404])?)
     }
 
     /// Like [`Self::send`], with the address the server has moved to when the answer came from another one.

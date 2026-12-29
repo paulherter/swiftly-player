@@ -3,7 +3,6 @@ package de.paulherter.swiftly.rustcore.host
 import de.paulherter.swiftly.rustcore.AccountRef
 import de.paulherter.swiftly.rustcore.Core
 import de.paulherter.swiftly.rustcore.PlayerSection
-import java.net.HttpURLConnection
 
 /**
  * [DownloadHooks] over the Rust core: the file address comes from `Core.downloadAddress` (the one rule set of the
@@ -16,7 +15,7 @@ class CoreDownloadHooks(
     private val core: Core,
     private val account: () -> AccountRef?,
     private val locale: String,
-    private val headers: (HttpURLConnection) -> Unit,
+    private val headers: (address: String) -> Map<String, String>,
     private val sentence: (status: Int?, error: Throwable?) -> String,
     private val sections: suspend (String) -> List<PlayerSection>? = { null },
     private val subtitles: suspend (String, String?) -> Unit = { _, _ -> },
@@ -29,6 +28,6 @@ class CoreDownloadHooks(
     override suspend fun subtitles(id: String, source: String?) = subtitles.invoke(id, source)
     override suspend fun sections(id: String): List<PlayerSection>? = sections.invoke(id)
     override suspend fun successor(id: String, seriesId: String): Pair<ByteArray, String?>? = successor.invoke(id, seriesId)
-    override fun prepare(connection: HttpURLConnection) = headers(connection)
+    override fun headers(address: String): Map<String, String> = headers.invoke(address)
     override fun failureText(status: Int?, error: Throwable?): String = sentence(status, error)
 }

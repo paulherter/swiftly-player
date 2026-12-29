@@ -7,7 +7,7 @@ use swiftly_accounts::{Account, ServerBundles, add_account, save_bundles};
 use swiftly_desktop::live::Core;
 use swiftly_desktop::net::{page_failure, trouble_words};
 use swiftly_jellyfin::{ServerKind, Session};
-use swiftly_net::{HttpRequest, HttpTransport, Method, MockTransport};
+use swiftly_net::{HttpRequest, HttpResponse, HttpTransport, Method, MockTransport};
 use swiftly_vm::{FailKind, LoadFailure};
 fn account(kind: ServerKind, user: &str) -> Account {
     Account::new(Session {
@@ -79,6 +79,24 @@ fn a_refused_token_on_a_page_reads_as_refused_and_a_401_leads_into_sign_in() {
     assert_eq!(page_failure(), LoadFailure::Offline, "nothing failed yet");
     ask("down");
     assert_eq!(page_failure(), LoadFailure::Failed(FailKind::Server));
+    // The same page, while the server says that it is starting.
+    let own = "Die Titel kommen gerade nicht an.";
+    let words = || trouble_words(page_failure(), own, "127.0.0.1").0;
+    assert_eq!(words(), "Server ist abgetaucht");
+    // The page shows the account's server; the other one on the same machine is not meant.
+    swiftly_desktop::desk::set_card(swiftly_desktop::desk::Card::account(
+        "anna",
+        "http://127.0.0.1:1",
+    ));
+    let server = "http://127.0.0.1:1".parse().expect("url");
+    let other = "http://127.0.0.1:2".parse().expect("url");
+    let answer = |status, body: &str| Ok(HttpResponse::new(status, body));
+    swiftly_net::note_start(&other, &answer(503, r#"{"code":"starting"}"#));
+    assert_eq!(words(), "Server ist abgetaucht");
+    swiftly_net::note_start(&server, &answer(503, r#"{"code":"starting"}"#));
+    assert_eq!(words(), "Der Server startet gerade");
+    swiftly_net::note_start(&server, &answer(200, "{}"));
+    assert_eq!(words(), "Server ist abgetaucht");
     ask("gone");
     assert_eq!(
         page_failure(),

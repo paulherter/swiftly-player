@@ -314,6 +314,79 @@ fn quick_connect_share_failures() {
     );
 }
 
+/// Jellyfin's own answers: 404 for a code it does not know, a 401 with a sentence for Quick Connect switched off. Only a 401
+/// without a word asks about the sign-in: the Engine gives it for a wrong code too.
+#[test]
+fn quick_connect_share_reads_the_servers_own_answers() {
+    swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse("de")));
+    let session = || Session {
+        access_token: "made-up".into(),
+        user_id: "u1".into(),
+        user_name: "Test".into(),
+        server_url: "https://tv.example.de".into(),
+        kind: ServerKind::Jellyfin,
+    };
+    let run = |status: u16, body: &str, user: (u16, &str)| {
+        let c = client(
+            MockTransport::new()
+                .route("/QuickConnect/Authorize", status, body)
+                .route("/Users/u1", user.0, user.1),
+            ServerKind::Jellyfin,
+        );
+        c.set_session(Some(session()));
+        let error = block_on(c.quick_connect_share("123456")).expect_err("a failure");
+        (error, c.transport().requests().len())
+    };
+    let (holds, ended) = ((200, r#"{"Id":"U1"}"#), (401, ""));
+    let off = ErrorKind::Transport(swiftly_net::TransportReason::QuickConnectDisabled);
+    assert_eq!(
+        run(404, "Error processing request.", ended),
+        (ErrorKind::QuickConnectExpired, 1)
+    );
+    for body in ["\"Quick connect is disabled\"", "Quick connect is disabled"] {
+        assert_eq!(run(401, body, ended), (off.clone(), 1), "{body}");
+    }
+    assert_eq!(run(401, "", holds), (ErrorKind::QuickConnectExpired, 2));
+    let (error, asked) = run(401, "", ended);
+    assert!(
+        matches!(error, ErrorKind::Http { status: 401, .. }),
+        "{error:?}"
+    );
+    assert_eq!(asked, 2);
+    // Neither the user of this sign-in nor a refusal: nothing is known about the sign-in.
+    let silent = ErrorKind::Transport(swiftly_net::TransportReason::Other(
+        "Der Server hat nicht geantwortet.".into(),
+    ));
+    for user in [(200, "{}"), (200, r#"{"Id":"u2"}"#), (500, ""), (503, "")] {
+        assert_eq!(run(401, "", user), (silent.clone(), 2), "{user:?}");
+    }
+    let c = client(
+        MockTransport::new()
+            .route("/QuickConnect/Authorize", 401, "")
+            .route_error("/Users/u1", ErrorKind::Network { code: -1005 }),
+        ServerKind::Jellyfin,
+    );
+    c.set_session(Some(session()));
+    assert_eq!(block_on(c.quick_connect_share("123456")), Err(silent));
+    swiftly_l10n::set_thread_locale(None);
+}
+
+/// Asking for a code is anonymous: a 401 is Quick Connect switched off, never a sign-in.
+#[test]
+fn a_code_asked_for_while_quick_connect_is_off_says_so() {
+    for (status, body) in [(401, "\"Quick connect is disabled\""), (503, "")] {
+        let c = client(
+            MockTransport::new().route("/QuickConnect/Initiate", status, body),
+            ServerKind::Jellyfin,
+        );
+        assert_eq!(
+            block_on(c.quick_connect_start()).expect_err("off"),
+            ErrorKind::Transport(swiftly_net::TransportReason::QuickConnectDisabled),
+            "{status}"
+        );
+    }
+}
+
 /// A person with the German app reads the refusal of a short code in German, one with the English app in English.
 #[test]
 fn a_short_quick_connect_code_is_refused_in_the_apps_language() {
@@ -381,6 +454,8 @@ fn quick_connect_enabled_reads_true_only_on_200() {
     assert!(run(200, "true"));
     assert!(!run(200, "false"));
     assert!(!run(503, "true"));
+    assert!(!run(404, ""), "Emby");
+    assert!(!run(401, "\"Quick connect is disabled\""));
 }
 
 /// Contract line 2: one failed poll (network gone for a moment) does not end the wait; the next

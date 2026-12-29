@@ -91,6 +91,7 @@ fun MainScreen(app: SwiftlyApplication) {
         app.rk.remoteControlStart().await()
     }
     DownloadsCatchUp(app)
+    RequestsFollowServer(app)
     // "Continue watching here": every five seconds while the app is in front. It looks for a session
     // that did not exist before, and that should not wait ten seconds.
     @Suppress("DEPRECATION")
@@ -200,9 +201,8 @@ fun MainScreen(app: SwiftlyApplication) {
     // Each request starts the player exactly once. Without `playHandOver`, a rebuilt main
     // activity started it again with the same request, and closing resumed the episode. See
     // `SwiftlyApplication.playHandOver`.
-    LaunchedEffect(play) {
-        if (play == null || play === app.playHandOver) return@LaunchedEffect
-        app.playHandOver = play
+    LaunchedEffect(ByIdentity(play)) {
+        if (!app.playSlot.handOver(play)) return@LaunchedEffect
         // The content behind steps back as the player comes in; a handover has its own motion and leaves it where it is.
         SwiftlyPlayerPresentation.shared.setOpen(Handoff.arrival == null)
         context.startActivity(android.content.Intent(context, PlayerActivity::class.java), playerStartOptions(context))
@@ -239,7 +239,6 @@ fun MainScreen(app: SwiftlyApplication) {
         if (b != section) select(b)
     }
 
-    // Disabled while standing in the section: back to Start.
     val downloadsAn = app.settings.downloadsAn
     // Live TV: the tab exists only when the core finds Live TV on the server.
     var liveStore by remember { mutableStateOf<LiveStore?>(null) }
@@ -248,7 +247,13 @@ fun MainScreen(app: SwiftlyApplication) {
     // Not before the core has told the tabs: an empty list at start is "unknown", not "no Live TV" (the debug open `-e page live` stayed on Home).
     LaunchedEffect(liveOn) { if (!liveOn && section == Region.LiveTv && liveStore?.tabs?.isNotEmpty() == true) select(Region.Start) }
     LaunchedEffect(wide, section) { if (!wide && (section == Region.Requests || section == Region.Watchlist)) select(Region.Start) }
-    LaunchedEffect(downloadsAn, liveOn) { if ((!downloadsAn || liveOn) && section == Region.Downloads) select(Region.Start) }
+    // Seerr refused the sign-in, or the admin switched requests off: the sidebar has no such row any more.
+    // Not before the start has read what is stored: a restored section would leave for nothing.
+    val requestsThere = app.seerrConnected.value || app.serverName.value == null
+    LaunchedEffect(requestsThere, section) { if (!requestsThere && section == Region.Requests) select(Region.Start) }
+    // The window lost its Downloads entry while standing in the section: back to Start.
+    val downloadsThere = downloadsHasEntry(wide, downloadsAn, app.settings.downloadButtonShow, liveOn)
+    LaunchedEffect(downloadsThere) { if (!downloadsThere && section == Region.Downloads) select(Region.Start) }
 
     val barRoom = if (wide) 0.dp else Theme.stripHeight
     // The page margin follows the same switch as `LocalWide` (see `Theme.edgeSpacing`).
@@ -455,7 +460,7 @@ private fun Bar(active: Region, downloads: Boolean, liveOn: Boolean, runningCoun
     // Downloads only when the feature is on; left of Search, which stays at the far right.
     // With Live TV the narrow bar would hold six tabs: Downloads moves into the profile (the count on the profile picture) and the bar keeps five
     // (iOS `Region.visibleOnes`, the core's `AppTabs`: Live TV takes the Downloads slot).
-    val items = Region.entries.filter { (it != Region.Downloads || (downloads && !liveOn)) && (it != Region.LiveTv || liveOn)
+    val items = Region.entries.filter { (it != Region.Downloads || downloadsHasEntry(wide = false, downloads, mayLoad = downloads, liveOn)) && (it != Region.LiveTv || liveOn)
         && it != Region.Requests && it != Region.Watchlist }.map { b ->
         val on = b == active
         de.paulherter.swiftly.design.parts.SwiftlyTabItem(

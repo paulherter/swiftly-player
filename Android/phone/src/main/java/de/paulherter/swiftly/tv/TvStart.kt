@@ -10,6 +10,7 @@ import de.paulherter.swiftly.shared.Strength
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -54,6 +55,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -349,9 +351,10 @@ fun HeaderInfo(title: String, secondLine: String?, detailsRow: String?, rating: 
     Column(modifier.width(TvTheme.detailWidth)) {
         // With 'title as logo' (Settings, Appearance) the logo goes here. The slot keeps its 31 dp (62 pt);
         // a taller logo grows upwards into the free space and pushes nothing below.
+        // A title page's long name takes a second line; its first line stands where Start has its only one ([tvTitleSlot]).
         val grows = !descriptionReserved && logo == null
-        Box((if (grows) Modifier.heightIn(min = TvTheme.titleSlot) else Modifier.height(TvTheme.titleSlot))
-                .wrapContentHeight(Alignment.Bottom, unbounded = true)) {
+        Box(if (grows) Modifier.tvTitleSlot(TvTheme.titleSlot)
+            else Modifier.height(TvTheme.titleSlot).wrapContentHeight(Alignment.Bottom, unbounded = true)) {
             TitleMark(title, logo, row = 28.dp) {
                 Text(title, style = TvTheme.infoTitle, color = Theme.fontText, maxLines = if (descriptionReserved) 1 else 2, overflow = TextOverflow.Ellipsis,
                      modifier = Modifier.heightIn(min = TvTheme.titleSlot))
@@ -365,7 +368,9 @@ fun HeaderInfo(title: String, secondLine: String?, detailsRow: String?, rating: 
         // Fixed 22 dp, content may overflow. tvOS: `.frame(height: markHeight)`; with `heightIn(min = ...)` the row
         // grew with a taller badge and pushed description and button row lower than on home.
         // `wrapContentHeight(unbounded = true)` measures the row without a height limit but reports only 22 dp.
-        Box(Modifier.padding(top = TvTheme.detailsPadding).height(TvTheme.markHeight)) {
+        // In the middle of its slot whatever stands in it: a line without badges is lower than the slot and hung from its top, 3 dp higher than
+        // with them, so it dropped when stars and age rating arrived on a title page.
+        Box(Modifier.padding(top = TvTheme.detailsPadding).height(TvTheme.markHeight), contentAlignment = Alignment.CenterStart) {
         Row(Modifier.wrapContentHeight(Alignment.CenterVertically, unbounded = true), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(TvTheme.detailsSpacing)) {
             // The facts as one quiet line, then the badges (tvOS `DetailsRail(inline:)`: `markFont`, labelTile at the TV step).
@@ -390,6 +395,24 @@ fun HeaderInfo(title: String, secondLine: String?, detailsRow: String?, rating: 
                        else if (description.isNullOrEmpty()) Modifier.height(0.dp)
                        else Modifier.heightIn(max = TvTheme.descriptionHeight(2))))
     }
+}
+
+/**
+ * The title's slot on a title page. The type's line box is a little taller than the slot and hangs out of it at the top, on Start and here alike:
+ * a slot that grew to the line box put the title and everything below it 3 px lower than on Start, and the change between the two pages wobbled.
+ * Only a second line makes the slot taller.
+ */
+internal fun Modifier.tvTitleSlot(slot: Dp): Modifier = layout { measurable, constraints ->
+    val placed = measurable.measure(constraints.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
+    val (height, top) = tvTitleSlotOf(placed.height, slot.roundToPx())
+    layout(placed.width, height) { placed.place(0, top) }
+}
+
+/** Height of the slot and where the text starts in it, for a text of one or two lines ([tvTitleSlot]). */
+internal fun tvTitleSlotOf(text: Int, slot: Int): Pair<Int, Int> {
+    val lines = if (text > slot * 3 / 2) 2 else 1
+    val out = (text / lines - slot).coerceAtLeast(0)
+    return if (lines == 1) slot to slot - text else (text - out) to -out
 }
 
 /**
@@ -477,6 +500,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
         // An account switch in progress does the loading; returning to the page does not (it would fetch the old account).
         if (de.paulherter.swiftly.AccountSwitchTransition.waits && !de.paulherter.swiftly.AccountSwitchTransition.switched) return
         running++
+        val shelfTurn = app.tvShelfTurn()
         if (!alone) run.launch { seerrFlow.load() }
         val key = de.paulherter.swiftly.startKey(e)
         try { runCatching {
@@ -501,14 +525,13 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
             disrupted = answer.disturbed
             if (!disrupted) { app.startLoaded = System.currentTimeMillis(); app.startKey = key } else app.startKey = ""
             // Mirrors `shelfWrite()` in `HomeView.swift`: on every home load, write the same categories
-            // for the Watch Next shelf. Off the main thread: the system provider needs several accesses
-            // (read, write, possibly delete).
-            if (!disrupted) withContext(Dispatchers.IO) {
-                runCatching { TvContinueWatchingShelf.updateNow(app, list) }
-            }
-        }.onFailure { if (!quiet) disrupted = true } } finally { running-- }
+            // for the Watch Next shelf.
+            if (!disrupted) app.tvShelfUpdate(shelfTurn, list)
+        // A load that was called off says nothing about the server: right after a sign-in the settings from the server change `startKey`, the
+        // first load gives way to the next, and "Server ist abgetaucht" flashed up in between.
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; if (!quiet) disrupted = true } } finally { running-- }
     }
-    LaunchedEffect(app.seerrConnected.value) { seerrFlow.load() }
+    LaunchedEffect(app.seerrConnected.value, app.seerrAddress()) { seerrFlow.load() }
     LaunchedEffect(de.paulherter.swiftly.startKey(e)) {
         if (!de.paulherter.swiftly.startFresh(app, de.paulherter.swiftly.startKey(e))) load()
     }
@@ -626,7 +649,9 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     var focusRail by rememberSaveable { mutableStateOf(0) }
     // Position of each row in the content (top, height; px), independent of the scroll position, via `positionInParent`.
     val railsStatus = remember { mutableStateMapOf<Int, Pair<Int, Int>>() }
-    var window by remember { mutableIntStateOf(0) }
+    // Kept over a subpage like the scroll position: a row is one window high, so coming back with an unknown height the rows were
+    // laid out shorter first, the position was cut to them, and the row under focus stood too low with its titles cut off.
+    var window by rememberSaveable { mutableIntStateOf(0) }
 
     // Entering the rows: only onto a tile that is currently in view.
     //
@@ -701,7 +726,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
         for (frame in 0 until 30) {
             withFrameNanos { }
             if (rowsFocused && lastAtTitle == mark) break
-            if (runCatching { petition(mark).requestFocus() }.isSuccess) break
+            if (petition(mark).findsTarget()) break
         }
         focusWant = null
     }

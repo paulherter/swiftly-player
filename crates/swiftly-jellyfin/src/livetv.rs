@@ -620,19 +620,28 @@ impl<T: HttpTransport> JellyfinClient<T> {
             .clone()
             .filter(|i| !i.is_empty())
             .ok_or_else(no_stream)?;
-        let (url, method) = self.live_address(&source, no_stream)?;
+        let play_session_id = wire
+            .play_session_id
+            .or_else(|| source.play_session_id.clone())
+            .unwrap_or_default();
+        let close = CloseRef::Jellyfin {
+            item_id: channel.0.clone(),
+            live_stream_id: live_stream_id.clone(),
+            play_session_id: play_session_id.clone(),
+            media_source_id: source.id.clone().unwrap_or_default(),
+        };
+        let Some((url, method)) =
+            self.live_address(channel, &source, &live_stream_id, &play_session_id)
+        else {
+            // The server counts this open as a consumer: let go of it, once, or the tuner stays taken. The channel
+            // failed either way, so an answer to the close changes nothing.
+            let _ = self.close_live_stream(&close).await;
+            return Err(no_stream());
+        };
         Ok(LiveStreamHandle {
             channel: channel.clone(),
             generation,
-            close: CloseRef::Jellyfin {
-                item_id: channel.0.clone(),
-                live_stream_id,
-                play_session_id: wire
-                    .play_session_id
-                    .or(source.play_session_id)
-                    .unwrap_or_default(),
-                media_source_id: source.id.unwrap_or_default(),
-            },
+            close,
             url: SecretUrl::new(url),
             container: source.container,
             seekable: SeekInfo::SinceTuneIn,
@@ -651,22 +660,41 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// own HLS transcode of such a source needs 12 to 16 s for its first playlist, longer than the engine waits
     /// (10 s). A source that must be looped by the server (`RequiresLooping`) and every non-remote or non-HTTP
     /// source keeps using the transcoding address.
+    ///
+    /// Without a transcoding address the server hands the open stream out as it is: an M3U channel with
+    /// `AllowStreamSharing` and a TS source is read once by the server (`SharedHttpStream`, `IsRemote=false`, `Path` a
+    /// loopback address of the server itself), allowed for direct play, and gets no `TranscodingUrl`. It is played at
+    /// `Videos/{channel}/stream?static=true` with the `liveStreamId`, as the server's own web client does.
+    /// `None`: the server offers no way to play it.
     fn live_address(
         &self,
+        channel: &ChannelId,
         source: &OpenSourceWire,
-        no_stream: impl Fn() -> OpenError,
-    ) -> Result<(String, LivePlayMethod), OpenError> {
+        live_stream_id: &str,
+        play_session_id: &str,
+    ) -> Option<(String, LivePlayMethod)> {
         if let Some(path) = Self::own_address(source) {
-            return Ok((path.to_owned(), LivePlayMethod::DirectPlay));
+            return Some((path.to_owned(), LivePlayMethod::DirectPlay));
         }
-        let url = source
-            .transcoding_url
-            .as_deref()
-            .filter(|u| !u.is_empty())
-            .ok_or_else(no_stream)?;
-        // `TranscodingUrl` is present, so the server converts; its reasons ride in the url.
-        let method = LivePlayMethod::from_jellyfin_reasons(&query_value(url, "TranscodeReasons"));
-        Ok((self.absolute(url), method))
+        if let Some(url) = source.transcoding_url.as_deref().filter(|u| !u.is_empty()) {
+            // `TranscodingUrl` is present, so the server converts; its reasons ride in the url.
+            let method =
+                LivePlayMethod::from_jellyfin_reasons(&query_value(url, "TranscodeReasons"));
+            return Some((self.absolute(url), method));
+        }
+        if !source.supports_direct_play {
+            return None;
+        }
+        let mut url = self
+            .stream_url(
+                &channel.0,
+                source.id.as_deref(),
+                Some(play_session_id).filter(|p| !p.is_empty()),
+            )
+            .ok()?;
+        url.query_pairs_mut()
+            .append_pair("liveStreamId", live_stream_id);
+        Some((url.into(), LivePlayMethod::DirectPlay))
     }
 
     /// The source's own public address, when the app should play it instead of the server's conversion.
@@ -699,6 +727,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
         let CloseRef::Jellyfin {
             live_stream_id,
             media_source_id,
+            play_session_id,
             ..
         } = &handle.close
         else {
@@ -743,7 +772,10 @@ impl<T: HttpTransport> JellyfinClient<T> {
         if source.live_stream_id.as_deref() != Some(live_stream_id.as_str()) {
             return Err(no_stream());
         }
-        let (url, method) = self.live_address(&source, no_stream)?;
+        // Nothing was opened here, so a missing address closes nothing: the stream belongs to `handle`.
+        let (url, method) = self
+            .live_address(&handle.channel, &source, live_stream_id, play_session_id)
+            .ok_or_else(no_stream)?;
         let mut new = handle.clone();
         new.url = SecretUrl::new(url);
         new.method = method;

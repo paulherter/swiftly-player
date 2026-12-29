@@ -135,6 +135,7 @@ class Media3EngineHost(
         state(PlayerEngineState.Loading)
         main.post {
             configure?.invoke(request)
+            StreamForwarder.gemeinsam.hold(this)
             val files = request.externalSubtitles.mapIndexedNotNull { i, s ->
                 // The core hands the files in the order of their engine track ids; the server index sits in the name.
                 (subtitleOrder.getOrNull(i) ?: (-1L - i)) to through(s.url)
@@ -175,7 +176,7 @@ class Media3EngineHost(
     override fun setPicture(mode: PlayerPictureMode) = engine.pictureSet(mode)
     /** The Android surface fills its own frame; the layout decides the place (the Compose side). */
     override fun place(rect: PlayerRect) {}
-    override fun stop(resetDisplay: Boolean) { ticking = false; engine.stopMedia3(); }
+    override fun stop(resetDisplay: Boolean) { ticking = false; engine.stopMedia3(); main.post { StreamForwarder.gemeinsam.letGo(this) } }
     /** Picture in picture belongs to the activity (`PlayerActivity`), which reports `PipActive` itself. */
     override fun pip(command: PlayerPip) {}
     /** Back to the live edge of the running channel (the engine's default position). */

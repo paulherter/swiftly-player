@@ -21,6 +21,7 @@ use swiftly_render::Color;
 use swiftly_ui::a11y::{A11yNode, Role};
 use swiftly_ui::components::color;
 use swiftly_ui::icons::Icons;
+use swiftly_ui::window_rows::metric;
 use swiftly_ui::{Action, Cx, Env, Node};
 use swiftly_vm::{
     ImageKind, ImageRef, ProfileEntry, ProfileEntryKind, ServerAction, ServerActionKind,
@@ -112,20 +113,13 @@ fn rgb(r: f32, g: f32, b: f32) -> Color {
 
 /// The Profile's one management group (`ProfileEntry`): "Verwaltung" for an administrator with what waits as its second
 /// line and as the count, "Meine Anfragen" for everyone else with Seerr. The row opens the page behind it (`go:management`).
-pub fn profile_group(cx: &Cx, icons: &Icons, f: &Fm, entry: &ProfileEntry, selected: bool) -> Node {
+pub fn profile_group(cx: &Cx, icons: &Icons, f: &Fm, entry: &ProfileEntry) -> Node {
     let (symbol, trail) = match entry.kind {
         ProfileEntryKind::Admin if entry.count > 0 => {
             ("gauge", Trail::ValueChevron(entry.count.to_string()))
         }
         ProfileEntryKind::Admin => ("gauge", Trail::Chevron),
         ProfileEntryKind::Mine => ("arrow-circle-down", Trail::Chevron),
-    };
-    // `MacManagementEntry`: `SettingGroup` (its own `groupTop`) and `.padding(.top, Spacing.lg)` above it on the Mac.
-    // Catalyst picture: the card stands 32 under the "Einstellungen" group (it was 44).
-    let top = if f.form == crate::home::Form::Desktop {
-        32.0
-    } else {
-        forms::GROUP_GAP
     };
     let row = forms::row_kb(
         cx,
@@ -138,24 +132,7 @@ pub fn profile_group(cx: &Cx, icons: &Icons, f: &Fm, entry: &ProfileEntry, selec
         trail,
         true,
     );
-    // Reference is now Catalyst build 61: the card is 67.0 high (570 to 637), ours came out 66.43 (CoreText rounds the two
-    // lines of the row to whole points, our line boxes are fractional), and its text block stands 588-621 where ours stood
-    // 586-620: the 0.57 comes in as 1.5 above and -0.93 below.
-    let row = if f.form == crate::home::Form::Desktop && f.place {
-        row.padding(ins(1.5, 0.0, -0.93, 0.0))
-    } else {
-        row
-    };
-    // The row of the page in the place's right column stands on a lighter pill (`PadProfile.profileShown`).
-    let row = if selected {
-        row.background(
-            Node::rect(crate::home::rgba(color::TEXT_PRIMARY, 0.18), 24.0),
-            Alignment::CENTER,
-        )
-    } else {
-        row
-    };
-    forms::setting_group(cx, f, "", top, vec![row])
+    forms::setting_group(cx, f, "", forms::GROUP_GAP, vec![row])
 }
 
 /// The height of the tab row with its gap below.
@@ -973,7 +950,7 @@ fn section_title(cx: &Cx, s: &str) -> Node {
 }
 
 /// `Theme.cornerCard` (`radius.card`): the corner of the section's cards.
-const CARD_RADIUS: f32 = swiftly_design::tokens_generated::touch::RADIUS_CARD;
+const CARD_RADIUS: f32 = swiftly_ui::corner::CARD;
 
 /// `CardView`: the group surface, `cornerCard`, the rows apart by `SwiftlySheetLine`s; the padding above the first and below
 /// the last row is the caller's (reference is now Catalyst build 61,
@@ -1011,6 +988,14 @@ fn mac_group(cx: &Cx, title: &str, rows: Vec<Node>) -> Node {
 /// every heading stands 31.5 under the card above it (the title line's own 3.5 and `groupTop` 28; 24 gave 27.5) and the card
 /// 0.75 further under the heading than 8.
 fn mac_group_card(cx: &Cx, title: &str, card: Node) -> Node {
+    if forms::in_place_build() {
+        return swiftly_ui::window_rows::group(cx, title, None, card, None).padding(ins(
+            metric::GROUP_TOP,
+            0.0,
+            0.0,
+            0.0,
+        ));
+    }
     Node::vstack(
         Align::Start,
         Some(8.75),
@@ -1647,7 +1632,8 @@ pub fn admin_place(
     hub: &HubSlot,
     v: &AdminView,
 ) -> (String, Vec<Node>, Option<Node>) {
-    let w = crate::pages_screen::seerr_views::place_column_width(env.size.w);
+    let page = swiftly_ui::window_rows::page_rect(env.size);
+    let w = crate::pages_screen::seerr_views::place_column_width(page.w);
     let part = &v.part;
     let hub_title = !v.tabs.is_empty();
     let title = if hub_title {
@@ -1655,27 +1641,20 @@ pub fn admin_place(
     } else {
         part.title.clone()
     };
-    // The body of `place_page` stands 7 above the title's line end (the first group's heading); the tab row takes it back.
-    let lift = forms::mac::GROUP_TOP - 21.0;
+    // The body of `place_page` starts so high that the first group's own air ends at the page's top; the tab row has none.
+    let lift = metric::GROUP_TOP;
     let mut col: Vec<Node> = Vec::new();
     if hub_title {
         let items: Vec<(String, bool)> = v.tabs.iter().map(|(_, l, on)| (l.clone(), *on)).collect();
-        col.push(forms::page_tabs(cx, &items, "hub:tab").padding(ins(
-            crate::pages_screen::seerr_views::PLACE_TABS_TOP + lift,
-            0.0,
-            0.0,
-            0.0,
-        )));
+        col.push(forms::page_tabs(cx, &items, "hub:tab").padding(ins(lift, 0.0, 0.0, 0.0)));
     }
-    // The server body's groups carry their own heading space (`mac_group`), so Catalyst's heading stands 10 pt higher
-    // under the tab line than the request list's first chip row (measured against catalyst-verwaltung-server.png).
+    // The groups of the server body carry the air over their heading themselves, a notice does not.
     let ready = matches!(v.part.state, ServerAdminState::Ready { .. });
-    let section_top = if hub_title {
-        // The groups carry `groupTop` 28 (was 24): the section starts 4 higher, and the first heading 2.25 more (reference is now
-        // Catalyst build 61: "Server" ink 181.0-196.5).
-        crate::pages_screen::seerr_views::PLACE_SECTION_TOP - if ready { 12.25 } else { 0.0 }
-    } else {
-        lift
+    let section_top = match (hub_title, ready) {
+        (true, true) => 0.0,
+        (true, false) => crate::pages_screen::seerr_views::PLACE_SECTION_TOP,
+        (false, true) => 0.0,
+        (false, false) => lift,
     };
     let mut dialog = None;
     let section: Vec<Node> = match &part.state {

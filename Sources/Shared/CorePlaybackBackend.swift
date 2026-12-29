@@ -103,6 +103,7 @@ final class CorePlaybackBackend: PlaybackBackend {
             vm?.engineEvent(event)
         }
         port.tap = { [weak self] event in self?.tapped(event) }
+        port.givenUp = { [weak self] in self?.model.transport.phase == .failed }
         app.coreOwns(ownedKey)
         vm.start()
         // The core learns the delays too (its state is what it reports and persists).
@@ -120,6 +121,7 @@ final class CorePlaybackBackend: PlaybackBackend {
             await model.observe()
         }
         watchFailure()
+        if !url.isFileURL { watchBreak(url) }
     }
 
     /// The settings the core decides by: "skip intro and outro automatically" and "next episode automatically".
@@ -218,7 +220,8 @@ final class CorePlaybackBackend: PlaybackBackend {
     /// The screen got no plan for the switch the core asked for: the core puts the old title back (a no-op when it
     /// asked for nothing, so a switch the screen started on its own is not touched).
     /// Someone is there (a press or touch the core does not see as an intent): the chain of automatic episodes starts again.
-    func present() { model.present() }
+    /// On "Schaust du noch?" it is not the answer: closing it must not start the next episode. Only play is (`goOn`).
+    func present() { if !asks { model.present() } }
 
     /// The app lost the screen (Apple TV asleep): no episode starts by itself until someone presses.
     func screenLost() {
@@ -261,7 +264,18 @@ final class CorePlaybackBackend: PlaybackBackend {
 
     /// Lock screen, Control Center and headphone buttons: every play/pause command is the opposite of what the
     /// core's transport says now (the system's own word for it is only a suggestion).
-    func remoteToggle() { model.send(.togglePlay) }
+    func remoteToggle() { if !goOn() { model.send(.togglePlay) } }
+
+    /// "Schaust du noch?" stands: the episode is over and the core waits for someone. The screen keeps it up to date.
+    var asks = false
+    /// Play on that question means the next episode; `false` when it does not stand. A plain play would start the ended
+    /// episode over. While the switch is on its way the question still stands, and a second press changes nothing.
+    func goOn() -> Bool {
+        guard asks else { return false }
+        AppLog.writeOut("[Kette] weiter")
+        model.send(.nextEpisode)
+        return true
+    }
 
     /// Where the picture goes, and the AirPlay start decision (live title, picture on this screen, file fits).
     var surface: PlayerSurface { model.surface }
@@ -276,6 +290,14 @@ final class CorePlaybackBackend: PlaybackBackend {
     private func tapped(_ event: PlayerEngineEvent) {
         switch event {
         case .state(let state):
+            // On the error page the engine's states are the core's doing, not the viewer's.
+            if model.transport.phase != .failed {
+                switch state {
+                case .playing: port.told.engine(plays: true, at: Date().timeIntervalSince1970)
+                case .paused: port.told.engine(plays: false, at: Date().timeIntervalSince1970)
+                default: break
+                }
+            }
             switch state {
             case .playing: host?.avRunning(true)
             case .paused, .ended: host?.avRunning(false)
@@ -306,6 +328,61 @@ final class CorePlaybackBackend: PlaybackBackend {
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
+    }
+
+    private var breakWatch: Task<Void, Never>?
+    private var comeBack = PlayerComeBack()
+    /// The core's error page stands (kept to notice the moment it comes up).
+    private var broken = false
+    /// The title had a picture (the engine forgets it with every load).
+    private var pictured = false
+
+    /// **A film whose stream broke off plays on where it was once its server answers again** (F-651), unless it was paused:
+    /// the core only offers "Erneut versuchen". Also the page of a failed start whose picture came late after all: the film
+    /// must not run under it.
+    private func watchBreak(_ stream: URL) {
+        breakWatch = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                // Asked again after the answer: meanwhile the viewer may have paused, closed or pressed the button.
+                if self?.goesOn(at: Date().timeIntervalSince1970) == true, await StreamServer.answers(stream), !Task.isCancelled,
+                   self?.goesOn(at: Date().timeIntervalSince1970) == true { self?.playOn() }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+    }
+
+    /// Follows the core's phase; `true` while a broken film may try again now.
+    private func goesOn(at now: Double) -> Bool {
+        let failed = model.transport.phase == .failed
+        if failed, !broken { port.told.broke(at: now) }
+        broken = failed
+        if pictureShown { pictured = true }
+        let shown: PlayerComeBack.Shown =
+            if failed { port.told.plays && pictured ? .broken : .other } else if model.transport.phase == .playing { .plays } else { .other }
+        return comeBack.due(shown, at: now) && watched
+    }
+
+    /// The viewer left the app (Apple TV): a broken film does not start by itself when they are back.
+    func viewerLeft() { port.told.leave() }
+
+    /// Whether anyone can be looking: a locked phone or an app in the background starts nothing by itself, its small window does.
+    /// An app on its way back waits until it is in front: the engine first settles what the rest in the background left.
+    /// On the Mac a film plays on behind other windows, so it goes on there too.
+    private var watched: Bool {
+        #if os(macOS) || targetEnvironment(macCatalyst)
+        true
+        #else
+        UIApplication.shared.applicationState == .active || engine?.inSmallWindow == true
+        #endif
+    }
+
+    private func playOn() {
+        comeBack.tried(at: Date().timeIntervalSince1970)
+        AppLog.writeOut("[Player] Server antwortet wieder: der Film läuft von selbst weiter ab \(Int(lastGood)) s")
+        // Nobody was there for this: the count of episodes in a row stays.
+        let run = model.autoplayRun()
+        model.send(.retry)
+        model.setAutoplayRun(run)
     }
 
     /// The core's transport (the tick rules run in the core: restoring, since-start, push, leap).
@@ -405,7 +482,12 @@ final class CorePlaybackBackend: PlaybackBackend {
         set { audioDelayValue = newValue; model.send(.audioDelay(milliseconds: Int64(newValue.milliseconds))) }
     }
 
-    func move(to seconds: Double) { model.send(.engineSeek(seconds: seconds)) }
+    func move(to seconds: Double) {
+        model.send(.engineSeek(seconds: seconds))
+        // A jump on "Schaust du noch?" is an answer. The core counts this seek as the engine's own: the chain would stay held and
+        // the episode stop at its end without a word. First the jump, then the answer, or the next episode starts in between.
+        if asks { asks = false; model.present() }
+    }
 
     /// A user skip (key, button, double tap) as the core's own intent, so its rules apply (an ended title ignores
     /// Forward, p5-fwd1). The core skips by the seconds it was given at load (`backSeconds` / `forwardSeconds`);
@@ -459,6 +541,7 @@ final class CorePlaybackBackend: PlaybackBackend {
 
     func stop(resetDisplay: Bool) {
         observing?.cancel()
+        breakWatch?.cancel()
         port.tap = nil
         port.stop(resetDisplay: resetDisplay)
         driver.finish()
@@ -537,6 +620,7 @@ extension VLCPlayerView {
         guard let closing = (avEngine as? CorePlaybackBackend)?.closing(), !closing.counts else { return own }
         return closing
     }
+    func coreViewerLeft() { (avEngine as? CorePlaybackBackend)?.viewerLeft() }
     func coreScreenLost() { (avEngine as? CorePlaybackBackend)?.screenLost() }
     func coreSwitchFailed() { (avEngine as? CorePlaybackBackend)?.switchFailed() }
     func coreChooseQuality(_ limit: Int?) { (avEngine as? CorePlaybackBackend)?.chooseQuality(limit) }
@@ -554,6 +638,8 @@ extension VLCPlayerView {
     func coreJump(toChapter index: Int) { (avEngine as? CorePlaybackBackend)?.jumpToChapter(index) }
     func corePressOffer() { (avEngine as? CorePlaybackBackend)?.pressOffer() }
     func coreDismissOffer() { (avEngine as? CorePlaybackBackend)?.dismissOffer() }
+    func coreAsks(_ on: Bool) { (avEngine as? CorePlaybackBackend)?.asks = on }
+    func coreGoOn() -> Bool { (avEngine as? CorePlaybackBackend)?.goOn() ?? false }
     func coreRemoteToggle() { (avEngine as? CorePlaybackBackend)?.remoteToggle() }
     func coreSleep(_ minutes: Int?) { (avEngine as? CorePlaybackBackend)?.sleep(minutes: minutes.map(UInt32.init)) }
     var coreSleepMinutes: UInt32? { (avEngine as? CorePlaybackBackend)?.sleepMinutes }
@@ -576,4 +662,6 @@ extension VLCPlayerView {
 extension PlayerPhase {
     /// A stall after the first picture: the loader takes the play/pause spot.
     var stalls: Bool { if case .waiting = self { true } else { false } }
+    /// The stall lasts (the core's 8 s): the connection hint joins the loader.
+    var stallsLong: Bool { self == .waiting(stall: .hint) }
 }

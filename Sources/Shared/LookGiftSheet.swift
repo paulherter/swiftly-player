@@ -57,6 +57,9 @@ final class GiftFlow {
     /// How many pages lie above Start (the profile, the settings, a detail page); `MainView` reports it.
     /// The gift sheet and "What's new" come only while this is zero: the page the person opened stays theirs.
     private(set) var pagesAboveStart = 0
+    /// "Wer schaut?" is up: whoever watches is not chosen yet. The home page under it counts as loaded, but nothing comes
+    /// over the choice, and nothing is noted as seen before it (`WhoWatchesAtLaunch`, the Apple TV's root).
+    private(set) var pickerOpen = false
     /// Counts "go to the home page, and close whatever lies above it"; `MainView` steps
     /// there on every change. The profile slides away to the right as it does on "back".
     private(set) var homeRequests = 0
@@ -121,6 +124,16 @@ final class GiftFlow {
         if pagesAboveStart != depth { pagesAboveStart = depth }
     }
 
+    /// The profile picker at the start opened or is gone. Gone, the presenters ask again (`blocked` changes).
+    func picker(open: Bool) {
+        if pickerOpen != open { pickerOpen = open }
+    }
+
+    /// Something on screen that the sheet must not land on.
+    func blocked(_ model: AppModel) -> Bool {
+        model.playerOpen || SupportModel.shared.presented || pagesAboveStart > 0 || pickerOpen
+    }
+
     /// **Called a moment after the home page came up.** Shows What's New after an update,
     /// else the gift once in its window. Nothing during playback, nothing on top of another
     /// sheet, nothing when the session already asked. The core decides; this passes in the
@@ -135,14 +148,13 @@ final class GiftFlow {
             input: GiftEvalInput(
                 now: now.timeIntervalSince1970, utcOffset: LookStore.offset(at: now),
                 homeReady: model.phase == .ready,
-                blocked: model.playerOpen || model.ratingDue || model.discordHintDue
-                    || SupportModel.shared.presented || pagesAboveStart > 0,
+                blocked: blocked(model) || model.ratingDue || model.discordHintDue,
                 secondsOnHome: Date.now.timeIntervalSince(homeSince),
                 lastSeen: defaults.string(forKey: WhatsNew.lastSeenKey),
                 usedBefore: SupportModel.shared.usedBeforeThisLaunch,
                 current: version, entryJson: WhatsNewPage.bundledJson(for: version)))
         #if DEBUG
-        AppLog.writeOut("[Geschenk] Prüfung: \(result.outcome), Startseite \(model.phase == .ready), gesperrt Player \(model.playerOpen) Bewertung \(model.ratingDue) Discord \(model.discordHintDue) Unterstützen \(SupportModel.shared.presented) Seiten über Start \(pagesAboveStart), schon gefragt \(core.bigAskShown())")
+        AppLog.writeOut("[Geschenk] Prüfung: \(result.outcome), Startseite \(model.phase == .ready), gesperrt Player \(model.playerOpen) Bewertung \(model.ratingDue) Discord \(model.discordHintDue) Unterstützen \(SupportModel.shared.presented) Seiten über Start \(pagesAboveStart) Wer schaut \(pickerOpen), schon gefragt \(core.bigAskShown())")
         #endif
         if result.markSeen { defaults.set(version, forKey: WhatsNew.lastSeenKey) }
         if case .whatsNew = result.outcome {
@@ -373,10 +385,7 @@ private struct GiftPresentation: ViewModifier {
     let model: AppModel
     @Bindable private var flow = GiftFlow.shared
 
-    /// Something on screen that the gift must not land on.
-    private var blocked: Bool {
-        model.playerOpen || SupportModel.shared.presented || flow.pagesAboveStart > 0
-    }
+    private var blocked: Bool { flow.blocked(model) }
 
     func body(content: Content) -> some View {
         content

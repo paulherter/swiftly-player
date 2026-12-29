@@ -107,6 +107,7 @@ final class CoreAetherPort: PlayerEnginePort {
                     host: host, request: request, url: url, audioIndex: audio,
                     subtitleIndex: Int(load.subtitleServerIndex), live: load.live != nil)
                 made.events = { [weak self] event in self?.deliver(event) }
+                made.givenUp = { [weak self] in self?.givenUp?() == true }
                 made.soundKept = { [weak self] playing, listed in self?.soundKept?(playing, listed) }
                 made.subtitleDelay = subtitleDelay
                 made.audioDelay = audioDelay
@@ -121,11 +122,18 @@ final class CoreAetherPort: PlayerEnginePort {
             }
         }
         engine?.liveProfile = load.live
+        told.play()
         engine?.load(start: load.start ?? 0)
     }
 
-    func play() { engine?.resume() }
-    func pause() { engine?.pause() }
+    /// Whether the core's error page stands (`AetherPlayerEngine.givenUp`); a channel has its own way back.
+    var givenUp: (@MainActor () -> Bool)?
+
+    /// Whether the title is to play or to rest: the last word that came through the core.
+    var told = PlayerTold()
+
+    func play() { told.play(); engine?.resume() }
+    func pause() { told.pause(at: Date().timeIntervalSince1970); engine?.pause() }
     // lint-allow: engine-move this is the engine port itself, driven by the core's commands
     func seek(_ seconds: Double) { engine?.move(to: seconds) }
 

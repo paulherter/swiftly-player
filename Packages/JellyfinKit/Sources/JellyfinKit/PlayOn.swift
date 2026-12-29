@@ -326,7 +326,8 @@ extension JellyfinClient {
     public func playOn(session: String, order: PlayOrder) async throws {
         let req = try playOnRequest(session: session, order: order)
         let answer: URLResponse
-        do { answer = try await rawSession.data(for: req).1 }
+        do { answer = try await rawSession.signedData(for: req).1 }
+        catch let error as JellyfinError { throw error }
         catch { throw JellyfinError(petition: error) }
         guard let http = answer as? HTTPURLResponse,
               (200..<300).contains(http.statusCode) else {

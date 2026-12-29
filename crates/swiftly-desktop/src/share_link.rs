@@ -142,6 +142,7 @@ pub fn carry<S: KeyValueStore + Clone>(store: &S, standing: &Standing, now_ms: i
             });
             let _ = support.set_plan(Some(match plan {
                 Plan::Monthly => SupportPlan::Monthly,
+                Plan::Yearly => SupportPlan::Yearly,
                 Plan::Lifetime => SupportPlan::Lifetime,
             }));
         }
@@ -225,8 +226,11 @@ impl ConnectLink for LiveConnect {
         let store = crate::support_card::Shared(Arc::clone(&self.core.settings));
         self.core.spawn(async move {
             // The status follows the licence even when the page was left in the last second.
-            if matches!(run.open().await, ReceiveState::Showing { .. }) {
-                run.wait().await;
+            let mut now = run.open().await;
+            if matches!(now, ReceiveState::Showing { .. }) {
+                while matches!(now, ReceiveState::Showing { .. }) {
+                    now = run.wait_or_renew().await;
+                }
                 if let Ok(standing) = run.standing() {
                     carry(&store, &standing, crate::support_key::wall_ms());
                 }

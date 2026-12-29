@@ -1,5 +1,6 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.rustcore.host.withOwnHeaders
 import de.paulherter.swiftly.rustcore.legacyOwnHeadersCleaned
 import de.paulherter.swiftly.rustcore.legacyOwnHeadersFields
 import androidx.compose.animation.core.animateFloatAsState
@@ -83,11 +84,7 @@ fun ownHeadersFields(address: String): Map<String, String> {
 object OwnHeadersCatch : okhttp3.Interceptor {
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
         val petition = chain.request()
-        val fields = ownHeadersFields(petition.url.toString())
-        if (fields.isEmpty()) return chain.proceed(petition)
-        val new = petition.newBuilder()
-        fields.forEach { (name, value) -> new.header(name, value) }
-        return chain.proceed(new.build())
+        return chain.proceed(petition.withOwnHeaders(ownHeadersFields(petition.url.toString())))
     }
 }
 

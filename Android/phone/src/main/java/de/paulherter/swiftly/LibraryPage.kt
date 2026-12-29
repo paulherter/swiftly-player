@@ -83,7 +83,12 @@ data class GridTile(val id: String, val title: String, val type: String, val sub
                         /** The hold menu's preview line: year, runtime, genre (core `menuezeile`, iOS `Item.secondaryLine`). */
                         val menuRow: String? = null,
                         /** The core grid's facts for that line when it comes without one (`TileFacts.year`, `runTimeTicks`). */
-                        val year: Int? = null, val runTimeTicks: Long? = null)
+                        val year: Int? = null, val runTimeTicks: Long? = null,
+                        /** Where the title was left (`TileFacts.positionTicks`): the hold menu offers "Fortsetzen" and "Von vorn". */
+                        val positionTicks: Long? = null) {
+    val positionSeconds: Double? get() = positionTicks?.takeIf { it > 0 }?.let { it / 10_000_000.0 }
+    val runtimeSeconds: Double? get() = runTimeTicks?.takeIf { it > 0 }?.let { it / 10_000_000.0 }
+}
 
 private fun JSONObject.textOrNull(inputField: String): String? = if (isNull(inputField)) null else getString(inputField)
 
@@ -218,6 +223,13 @@ class LibraryState(val art: String, private val store: Store, startSorting: Stri
         follower = scope.followVm(core) { show(core) }
     }
 
+    /** Several states change in the same frame, also from a background thread. */
+    private fun together(write: () -> Unit) {
+        val step = androidx.compose.runtime.snapshots.Snapshot.takeMutableSnapshot()
+        val done = try { step.enter(write); step.apply().succeeded } finally { step.dispose() }
+        if (!done) write()
+    }
+
     /** Shows what the core's grid stands on now: the titles, the load state, the order and the filter. */
     private fun show(core: de.paulherter.swiftly.rustcore.LibraryVm) {
         if (vm !== core) return
@@ -227,12 +239,16 @@ class LibraryState(val art: String, private val store: Store, startSorting: Stri
         descending = status.descending
         filter = RememberedWords.filterValue(status.filter, status.years?.from?.toInt(), status.years?.to?.toInt(), status.language)
         pillText = core.pillText()
-        moreAvailable = status.moreAvailable
-        loadMoreFailed = status.loadMoreFailed
-        fetching = status.loadingMore
+        val tiles = if (listSelected) null else grid.tiles.map(::gridTileOf)
+        // In one step: a frame between "no longer loading" and the new titles took "Erneut versuchen" away under the focus.
+        together {
+            moreAvailable = status.moreAvailable
+            loadMoreFailed = status.loadMoreFailed
+            fetching = status.loadingMore
+            if (tiles != null) items = tiles
+        }
         moreSilent = nextPageSilent(moreSilent, status.loadingMore, status.loadMoreFailed && status.moreAvailable)
-        if (listSelected) { reloading = false; return }
-        items = grid.tiles.map(::gridTileOf)
+        if (tiles == null) { reloading = false; return }
         total = grid.total.toInt()
         val load = core.load().load
         val asked = "${status.sorting}|${status.descending}|$filter|$vmSource"
@@ -755,7 +771,7 @@ fun GridTileView(k: GridTile, modifier: Modifier = Modifier, row: String = "grid
         look = rememberTileLook(), subtitleLines = if (searchHit) 2 else 1, accessibilityLabel = description,
         onClick = { pick?.note(row, k.id); perform() },
         menu = tilePressMenu(TileMenuRequest(k.id, k.title, k.type, k.poster, false, menuRow ?: k.subline,
-            watchKnown = true, watched = k.mark == "gesehen")),
+            resumeSeconds = k.positionSeconds, runtimeSeconds = k.runtimeSeconds, watchKnown = true, watched = k.mark == "gesehen")),
         zoomRow = row, zoomId = k.id,
     ) { TileCover(k.poster, Glyph.Film, plate = if (searchHit) k.title else null) }
 }

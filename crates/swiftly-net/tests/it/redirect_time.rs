@@ -11,8 +11,9 @@ use swiftly_net::{
 
 use crate::local_services::{Service, reply};
 
-const STEP: Duration = Duration::from_millis(300);
-const LIMIT: Duration = Duration::from_millis(750);
+// Two answers fit into the limit, three do not. The room between them is what a busy machine may lose on the way.
+const STEP: Duration = Duration::from_millis(1200);
+const LIMIT: Duration = Duration::from_millis(3000);
 
 /// Leads on `steps` times and takes [`STEP`] for every answer.
 fn slow(steps: usize) -> Service {

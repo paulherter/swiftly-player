@@ -154,7 +154,7 @@ enum TVSpec {
     static let valueDimmedAlpha: CGFloat = 0.5
 
     static let focusAreaOpacity: Double = 0.12
-    static let focusPillWhiteOpacity: Double = 1
+    static let focusPillWhiteOpacity: Double = 0.88
     static let focusRimTopOpacity: Double = 0.55
     static let focusRimBottomOpacity: Double = 0.12
     static let tileRimTopOpacity: Double = 0.08

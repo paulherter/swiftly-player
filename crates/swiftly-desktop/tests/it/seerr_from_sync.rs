@@ -310,6 +310,110 @@ fn a_session_the_sync_brings_moves_before_seerr_is_asked() {
     d.assert_session_not_told();
 }
 
+/// Signed in to Seerr with a Seerr account of its own, and another device disconnects: the mark goes with the session.
+#[test]
+fn a_disconnect_on_another_device_ends_the_own_seerr_account() {
+    if ran_as_child("a_disconnect_on_another_device_ends_the_own_seerr_account") {
+        return;
+    }
+    let d = device(MEDIA, &[ANNA]);
+    let own = swiftly_seerr::own_account_slot(MEDIA, ANNA);
+    d.core.settings.set(&own, Value::Bool(true)).unwrap();
+    let mut session = old_session();
+    NEW.clone_into(&mut session.address);
+    d.core.seerr_set(Some(&session));
+    let later = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + Duration::from_mins(1);
+    let gone = [
+        ("swiftly.seerr", String::new()),
+        ("swiftly.seerrChanged", later.as_millis().to_string()),
+    ];
+    d.put(ANNA, gone.map(|(n, v)| (n.to_owned(), v)).into());
+    d.server.let_go();
+    d.start();
+    until("the disconnect arrives", || d.core.seerr_stored().is_none());
+    until("the mark is gone", || d.core.settings.get(&own).is_none());
+}
+
+/// Another device tells of its Seerr while this one is signed in with a session noted as the media server account's own.
+/// The mark after that.
+fn mark_after(cookie: &str) -> Option<Value> {
+    let d = device(MEDIA, &[ANNA]);
+    let own = swiftly_seerr::own_account_slot(MEDIA, ANNA);
+    d.core.settings.set(&own, Value::Bool(false)).unwrap();
+    d.core
+        .seerr_set(Some(&SeerrAccess::new(NEW, "connect.sid=here", &[])));
+    let later = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + Duration::from_mins(1);
+    // The header shows when it has arrived.
+    let gate = swiftly_jellyfin::OwnHeader {
+        name: "X-Gate".into(),
+        value: "made-up".into(),
+    };
+    let theirs = SeerrAccess::new(NEW, cookie, &[gate]);
+    let told = [
+        ("swiftly.seerr", serde_json::to_string(&theirs).unwrap()),
+        ("swiftly.seerrChanged", later.as_millis().to_string()),
+    ];
+    d.put(ANNA, told.map(|(n, v)| (n.to_owned(), v)).into());
+    d.server.let_go();
+    d.start();
+    until("their Seerr arrives", || {
+        d.core.seerr_stored().is_some_and(|a| !a.headers.is_empty())
+    });
+    std::thread::sleep(QUIET);
+    let kept = d.core.seerr_stored().expect("session").cookie;
+    let expected = if cookie.is_empty() {
+        "connect.sid=here"
+    } else {
+        cookie
+    };
+    assert_eq!(kept, expected);
+    d.core.settings.get(&own)
+}
+
+/// A device on 1.1.1 sends its session along: nobody knows whose that one is, so the mark of the one before goes (F-490).
+/// Red: `perl -pi -e 's/let _ = self\.store\.remove\(mark\);//' crates/swiftly-vm/src/settings_sync_run.rs`
+#[test]
+fn a_session_from_another_device_ends_the_mark() {
+    if ran_as_child("a_session_from_another_device_ends_the_mark") {
+        return;
+    }
+    assert_eq!(mark_after("connect.sid=theirs"), None);
+}
+
+/// Only an address comes: the session here stays, and so does its mark.
+/// Red: `perl -pi -e 's/!self\.cookie\.is_empty\(\) && .*/true/' crates/swiftly-seerr/src/https_move.rs`
+#[test]
+fn an_address_from_another_device_leaves_the_mark() {
+    if ran_as_child("an_address_from_another_device_leaves_the_mark") {
+        return;
+    }
+    assert_eq!(mark_after(""), Some(Value::Bool(false)));
+}
+
+/// A device without a session where the account's password waits for a sign-in by itself, and the server says that somebody
+/// disconnected: the password goes, as after a disconnect here, although the address is known.
+#[test]
+fn a_disconnect_on_another_device_ends_the_sign_in_by_itself() {
+    if ran_as_child("a_disconnect_on_another_device_ends_the_sign_in_by_itself") {
+        return;
+    }
+    let d = device(MEDIA, &[ANNA]);
+    d.core.seerr_password_remember(MEDIA, ANNA, "made-up");
+    let mut doc = left_behind(&SeerrServerConfig::typed(NEW, &[]).expect("address"));
+    doc.insert("swiftly.seerr".into(), String::new());
+    d.put(ANNA, doc);
+    d.server.let_go();
+    d.start();
+    until("the password goes", || {
+        d.core.seerr_password(MEDIA, ANNA).is_none()
+    });
+    std::thread::sleep(QUIET);
+    assert_eq!(d.core.seerr_stored(), None);
+    let state = d.server.state.lock().unwrap();
+    assert!(state.docs[ANNA]["swiftly.seerr"].is_empty());
+    assert_eq!(state.seerr, Vec::<String>::new());
+}
+
 /// The whole app: Start gets its Seerr rows only when it is decided where Seerr is.
 #[test]
 fn start_shows_seerr_only_after_the_decision() {

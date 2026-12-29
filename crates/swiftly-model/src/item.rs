@@ -392,12 +392,24 @@ impl Item {
     /// series manager added it before any file arrived), or that is only a placeholder without a file
     /// (`LocationType: Virtual`). Only a stated count of 0 counts: a missing count means "not asked", never "empty".
     /// `RecursiveItemCount` is Jellyfin's episode count (Plex: `leafCount`); the server leaves placeholder episodes
-    /// ("missing") out of it unless the user asked to see them.
+    /// ("missing") out of it unless the user asked to see them. Any sign of an episode outweighs a 0 (F-598): the two
+    /// counts are worked out separately and one can be wrong.
     pub fn is_hollow_series(&self) -> bool {
         self.type_.as_deref() == Some("Series")
-            && (self.child_count == Some(0)
-                || self.recursive_item_count == Some(0)
-                || self.location_type.as_deref() == Some("Virtual"))
+            && (self.location_type.as_deref() == Some("Virtual")
+                || (self.child_count == Some(0) || self.recursive_item_count == Some(0))
+                    && !self.has_sign_of_episodes())
+    }
+
+    /// The server names episodes of this title in some field: a count, unwatched ones, or progress. `Played` is no sign:
+    /// Jellyfin calls a series without episodes watched.
+    fn has_sign_of_episodes(&self) -> bool {
+        self.recursive_item_count.is_some_and(|n| n > 0)
+            || self.user_data.as_ref().is_some_and(|d| {
+                d.unplayed_item_count.is_some_and(|n| n > 0)
+                    || d.played_percentage.is_some_and(|p| p > 0.0)
+                    || d.playback_position_ticks.is_some_and(|t| t > 0)
+            })
     }
 
     /// A season the server lists but that holds no episode: the stated count is 0 (Jellyfin `ChildCount` /

@@ -150,7 +150,7 @@ struct TVSettingsTree: View {
     private func areaButton(_ title: String, _ icon: String?, key: String, selected: Bool, _ choose: @escaping () -> Void) -> some View {
         Button { choose(); focus = firstRowKey() } label: {
             HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
-                if let icon { Image(icon: icon).font(.app(size: 30, weight: .medium)) }  // lint-components: allow tv type role pending (Design)
+                if let icon { Image(icon: icon).font(.app(size: SwiftlyTokens.TV.Metrics.body, weight: .medium)) }  // lint-components: allow tv type role pending (Design)
                 Text(title).lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -244,7 +244,7 @@ struct TVSettingsTree: View {
         case .reorder(let items):
             ForEach(items, id: \.id) { item in
                 HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
-                    Text(item.title).font(.app(size: 30, weight: .medium)).foregroundStyle(Theme.font)  // lint-components: allow tv type role pending (Design)
+                    Text(item.title).font(.app(size: SwiftlyTokens.TV.Metrics.body, weight: .medium)).foregroundStyle(Theme.font)  // lint-components: allow tv type role pending (Design)
                     Spacer()
                     if item.removable {
                         Button { remove(item) } label: { Image(icon: "xmark") }.buttonStyle(.tv(onlySymbol: true, height: TVSpec.iconButtonHeight))

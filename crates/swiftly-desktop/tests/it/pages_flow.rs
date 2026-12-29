@@ -21,7 +21,7 @@ fn env() -> Env {
     Env::new(Size::new(1280.0, 800.0), 2.0, Idiom::Desktop)
 }
 
-const TOLERANCE: u8 = if cfg!(target_os = "macos") { 2 } else { 12 };
+const TOLERANCE: u8 = 2;
 
 fn check(name: &str, img: &RgbaImage) {
     let path = common::manifest_dir()
@@ -171,7 +171,7 @@ fn new_pages_goldens() {
     }
 }
 
-/// The large title of an opened page stands clear of the pinned Back disc, on every page of the kind and in every state
+/// The large title of an opened page stands clear of the window's top row with the way back, on every page of the kind and in every state
 /// (the genre, playlist and Seerr search titles began under it).
 #[test]
 fn the_title_of_an_opened_page_stands_below_the_back_button() {
@@ -202,11 +202,13 @@ fn the_title_of_an_opened_page_stands_below_the_back_button() {
             let _ = settle!(s, now, 1200.0);
             let mut nodes = Vec::new();
             flat(&s.a11y_nodes(), &mut nodes);
-            let back = nodes
-                .iter()
-                .find(|(l, _)| l == "Zurück")
-                .expect("back button")
-                .1;
+            // The way back is in the window's top row, which stands over every page.
+            assert!(
+                nodes.iter().all(|(l, _)| l != "Zurück"),
+                "{kind:?}: a second way back"
+            );
+            let row = swiftly_desktop::desk::TopRow::new(env(), Cx::deterministic());
+            let back = row.control_rects().0;
             let below = back[1] + back[3];
             let heads: Vec<_> = nodes
                 .iter()
@@ -218,10 +220,10 @@ fn the_title_of_an_opened_page_stands_below_the_back_button() {
                 heads.iter().any(|(l, _)| l.contains(title)),
                 "{kind:?}: no title in {nodes:?}"
             );
-            // `SubpageHeader`: the title's 32 high line 2 under the 40 disc (the row is 44), the count on the arrow's line.
+            // `SubpageHeader.topRowHeader`: the title's 32 high line `Theme.padTitleTop` (24) under the window's top row.
             if kind != Kind::Collection {
                 let (_, b) = heads.iter().find(|(l, _)| l == title).expect("title");
-                assert_eq!((b[1] - below, b[3]), (2.0, 32.0), "{kind:?}");
+                assert_eq!((b[1] - below, b[3]), (24.0, 32.0), "{kind:?}");
             }
             for (l, b) in heads {
                 assert!(
@@ -237,7 +239,8 @@ fn the_title_of_an_opened_page_stands_below_the_back_button() {
 /// Title to content as in the Mac's `GenreView` (38) and `PlaylistPage` (12 to the chip of 32, 20 to the tiles).
 #[test]
 fn the_content_of_an_opened_page_starts_where_the_mac_starts_it() {
-    let title_end = 76.0 + 32.0;
+    // The top row ends at 64, the title stands 24 under it and is 32 high.
+    let title_end = 64.0 + 24.0 + 32.0;
     let first = |kind: Kind, key: &str| {
         let mut s = PageScreen::new(env(), Cx::deterministic(), kind, Scenario::Ready);
         let mut now = 0.0;
@@ -254,7 +257,7 @@ fn the_content_of_an_opened_page_starts_where_the_mac_starts_it() {
 }
 
 /// The collection page is a library page (`CollectionView`): the round chips 12 under the title and 20 over the grid, the
-/// number of titles in the Back row, and no chips while there is nothing to filter or sort.
+/// number of titles at the end of the title's line, and no chips while there is nothing to filter or sort.
 #[test]
 fn a_collection_has_the_library_s_chips_and_its_number_of_titles() {
     let page = |scenario: Scenario| {
@@ -270,7 +273,8 @@ fn a_collection_has_the_library_s_chips_and_its_number_of_titles() {
             .iter()
             .any(|n| n.label.ends_with(word) || says(&n.children, word))
     }
-    let title_end = 76.0 + 32.0;
+    // The top row ends at 64, the title stands 24 under it and is 32 high.
+    let title_end = 64.0 + 24.0 + 32.0;
     let mut s = page(Scenario::Ready);
     let filter = s.frame_of("pill:filter").expect("filter chip");
     let sort = s.frame_of("pill:sort").expect("sort chip");
@@ -293,7 +297,7 @@ fn a_collection_has_the_library_s_chips_and_its_number_of_titles() {
 /// The grids of the opened pages are the library's (`Theme.columns`): tiles of at least 160, 12 apart, from edge to edge.
 #[test]
 fn the_grid_of_an_opened_page_fills_the_width_like_the_library() {
-    let usable: f32 = 1280.0 - 2.0 * 28.0;
+    let usable: f32 = 1280.0 - 2.0 * 16.0;
     let columns = ((usable + 12.0) / 172.0).floor();
     let tile = (usable + 12.0) / columns - 12.0;
     for (kind, key) in [
@@ -308,7 +312,7 @@ fn the_grid_of_an_opened_page_fills_the_width_like_the_library() {
         let _ = settle!(s, now, 1200.0);
         let mut at = |i: usize| s.frame_of(&format!("{key}:{i}")).expect("tile");
         let (first, second) = (at(0), at(1));
-        assert_eq!(first.x, 28.0, "{kind:?}");
+        assert_eq!(first.x, 16.0, "{kind:?}");
         assert!((second.x - first.x - tile - 12.0).abs() < 0.6, "{kind:?}");
         // The demo playlist has fewer entries than one row holds.
         if kind != Kind::Playlist {
@@ -349,6 +353,47 @@ fn collection_pills_open_a_dropdown_and_genre_has_none() {
     );
 }
 
+/// U8: with nothing to play (empty, loading, no server) "Abspielen" is as bright as with a full list, and a click does nothing.
+#[test]
+fn playlist_play_is_bright_and_dead_with_nothing_to_play() {
+    // The strengths of what is drawn on the chip.
+    let chip = |scenario: Scenario, key: &str| {
+        crate::common::pin_german();
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+        let mut s = PageScreen::new(env, Cx::deterministic(), Kind::Playlist, scenario);
+        let mut now = 0.0;
+        let _ = s.frame(0.0);
+        s.open(0.0);
+        let _ = settle!(s, now, 1200.0);
+        let f = s.frame_of(key).unwrap_or_else(|| panic!("{key}"));
+        let (list, _) = s.frame(now + 16.0);
+        let on_chip: Vec<(f32, f32)> = list
+            .quads()
+            .iter()
+            .filter(|q| {
+                let r = q.rect;
+                // 32 high, with air around it.
+                r.w > 0.0
+                    && r.x >= f.x - 0.5
+                    && r.x + r.w <= f.x + 160.0
+                    && r.y >= f.y - 0.5
+                    && r.y + r.h <= f.y + 32.5
+            })
+            .map(|q| (q.color.a, q.opacity))
+            .collect();
+        s.touch_down(f.x + 10.0, f.y + 10.0, now + 32.0);
+        s.touch_up(f.x + 10.0, f.y + 10.0, now + 62.0);
+        (on_chip, s.take_play().is_some())
+    };
+    let (full, plays) = chip(Scenario::Ready, "play");
+    assert!(plays && full.len() > 5, "{full:?}");
+    for scenario in [Scenario::Empty, Scenario::Loading, Scenario::Offline] {
+        let (off, plays) = chip(scenario, "play.off");
+        assert!(!plays);
+        assert_eq!(off, full);
+    }
+}
+
 #[test]
 fn playlist_play_starts_the_first_entry_and_person_biography_toggles() {
     let mut s = PageScreen::new(env(), Cx::deterministic(), Kind::Playlist, Scenario::Ready);
@@ -375,7 +420,7 @@ fn playlist_play_starts_the_first_entry_and_person_biography_toggles() {
     );
 }
 
-/// `PersonView` on the wide layout: the page margin 28, own titles 116 wide and the Seerr row's 172, both 12 apart,
+/// `PersonView` on the wide layout: the page margin 16, own titles 116 wide and the Seerr row's 172, both 12 apart,
 /// three lines of the biography and "Mehr" 4 under them.
 #[test]
 fn the_person_page_has_the_measures_of_the_mac() {
@@ -387,10 +432,10 @@ fn the_person_page_has_the_measures_of_the_mac() {
     let at = |p: &mut PageScreen, key: &str| p.frame_of(key).unwrap_or_else(|| panic!("{key}"));
     let near = |a: f32, b: f32| (a - b).abs() < 0.6;
     let (one, two) = (at(&mut p, "titles:0"), at(&mut p, "titles:1"));
-    assert!(near(one.x, 28.0), "own title: {one:?}");
+    assert!(near(one.x, 16.0), "own title: {one:?}");
     assert!(near(two.x - one.x, 116.0 + 12.0), "{one:?} {two:?}");
     let (bio, more) = (at(&mut p, "bio-text"), at(&mut p, "bio-toggle"));
-    assert!(near(bio.x, 28.0), "biography: {bio:?}");
+    assert!(near(bio.x, 16.0), "biography: {bio:?}");
     assert!(
         bio.y > 420.0,
         "the text stands under the photo of 420: {bio:?}"
@@ -398,7 +443,7 @@ fn the_person_page_has_the_measures_of_the_mac() {
     let lines = more.y - bio.y - 4.0;
     assert!((50.0..75.0).contains(&lines), "three lines, got {lines}");
     let (card, next) = (at(&mut p, "part:0"), at(&mut p, "part:1"));
-    assert!(near(card.x, 28.0), "Seerr card: {card:?}");
+    assert!(near(card.x, 16.0), "Seerr card: {card:?}");
     assert!(near(next.x - card.x, 172.0 + 12.0), "{card:?} {next:?}");
 }
 

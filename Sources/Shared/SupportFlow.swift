@@ -13,38 +13,6 @@ import UIKit
 //
 // Included in all three Apple targets.
 
-/// What can be chosen on the sheet.
-enum SupportChoice: Hashable {
-    case monthly
-    case lifetime
-    case tip(SupportTip)
-
-    var plan: SupportPlan {
-        switch self {
-        case .monthly: .monthly
-        case .lifetime: .lifetime
-        case .tip: .tip
-        }
-    }
-
-    var productID: String {
-        switch self {
-        case .monthly: SupportProductID.monthly
-        case .lifetime: SupportProductID.lifetime
-        case let .tip(tip): tip.productID
-        }
-    }
-}
-
-/// Links the sheet shows, and the key of the profile's one-time pop-up.
-enum SupportLinks {
-    /// Once per install: the pop-up on the first visit to the profile.
-    static let profileIntroKey = "support.preview.profileIntroShown"
-
-    static let termsURL = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
-    static let privacyURL = URL(string: "https://swiftlyplayer.com/privacy.html")!
-}
-
 /// **Where the looks and support screens stand, for the whole app.**
 ///
 /// The looks preview lies over everything (the real home page, full screen); the support
@@ -72,7 +40,8 @@ final class SupportFlow {
     /// it has: one movement after the other. The preview starts on the active look. From
     /// inside the support sheet, the sheet goes first: two presentations at once would
     /// collide.
-    func openLooks() {
+    /// `look`: the one to start with instead of the worn one (the icon in the middle of the support page).
+    func openLooks(_ look: Look? = nil) {
         let supportWasOpen = SupportModel.shared.presented
         if supportWasOpen { SupportModel.shared.presented = false }
         GiftFlow.shared.goHome()
@@ -80,6 +49,7 @@ final class SupportFlow {
             let wait = Theme.motionReduced ? 0.0 : (supportWasOpen ? 0.45 : Motion.pageBeforeSheet)
             try? await Task.sleep(for: .seconds(wait))
             GiftFlow.shared.openLooks()
+            if let look { Motion.recolor { LookStore.shared.tryOn(LookSelection(lookID: look.id)) } }
         }
     }
 
@@ -117,6 +87,9 @@ final class SupportFlow {
     /// heart does not switch a look nobody asked for.
     func sheetClosed() {
         LookStore.shared.supportSheetClosed()
+        #if SWIFTLY_SHARE && os(iOS)
+        ScannedCode.shared.supportClosed()
+        #endif
         if closeWithSheet {
             closeWithSheet = false
             GiftFlow.shared.close()
@@ -136,7 +109,6 @@ final class SupportFlow {
         keptWithPurchase = nil
         LookStore.shared.reset()
         GiftFlow.shared.reset()
-        UserDefaults.standard.removeObject(forKey: SupportLinks.profileIntroKey)
         Task { await LookIcon.apply(nil) }
     }
     #endif

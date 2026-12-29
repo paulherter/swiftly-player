@@ -11,16 +11,12 @@ struct ProfileGroups<Management: View>: View {
     let model: AppModel
     @ViewBuilder var management: Management
 
-    /// The stored pictures' size for the "Bilder" row; `nil` until measured.
-    @State private var pictureBytes: Int64?
-    /// The one switch for requests; the Engine web holds every other request setting.
-    @AppStorage("anfragenAn") private var requestsOn = true
     @AppStorage(SeerrArrival.hintKey) private var arrivalOn = true
     @AppStorage(SeerrArrival.requestsKey) private var requestsRailOn = false
     private let feed = SettingsRowsFeed.shared
 
     var body: some View {
-        SettingGroup(title: "Funktionen") { features }
+        ProfileFeatures(model: model)
         SettingGroup(title: "Einstellungen") { settings }
         management
         // A normal row in a group like the others (the loose row looked random).
@@ -39,28 +35,6 @@ struct ProfileGroups<Management: View>: View {
         return feed.profileLinkValue("startseite", model)
     }
 
-    /// "Funktionen": Live TV and Downloads switches, then "Anfragen" when Seerr is offered.
-    @ViewBuilder private var features: some View {
-        if let rows = feed.section("Funktionen")?.rows {
-            ForEach(Array(rows.enumerated()), id: \.element.key) { index, row in
-                if row.key == "liveAktiv" {
-                    // **No dead switch.** A server without Live TV showed the row greyed out with "Kein Live TV" under
-                    // it; a switch nobody can flip is not information, so the row only stands when there is Live TV.
-                    if model.liveTvOffered {
-                        SwiftlyRow(.toggle, symbol: "tv", title: row.titleText, isOn: feed.binding("liveAktiv"))
-                    }
-                } else {
-                    SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
-                              isOn: feed.binding(row.key))
-                        .disabled(!row.enabled)
-                }
-            }
-            if model.can(.seerr), model.seerr.requestsEnabled {
-                SwiftlyRow(.toggle, symbol: SettingsRowsFeed.requestsSymbol, title: Text("Anfragen (Bereich)"), isOn: $requestsOn)
-            }
-        }
-    }
-
     /// "Einstellungen": five rows with the value on the right, one row style (the settings rows of the package).
     @ViewBuilder private var settings: some View {
         link(PresentationRoute(), "house", Text("Startseite"), railsValue)
@@ -73,7 +47,68 @@ struct ProfileGroups<Management: View>: View {
                  DownloadRules.size(DownloadRules.allocation(model.downloads.entries).bytes))
         }
         link(ServerSyncRoute(), "server.rack", Text("Server und Abgleich"), model.serverName)
-        // a row "Bilder: … MB · Leeren". A tap empties the stored posters and backgrounds.
+        ProfilePicturesEntry()
+    }
+
+    private func link<R: Hashable>(_ route: R, _ symbol: String, _ title: Text, _ value: String?) -> some View {
+        ProfileLink(value: route) { SwiftlyRow(.navigation, symbol: symbol, title: title, value: value) }
+            .buttonStyle(Theme.PressRow())
+    }
+}
+
+/// **"Funktionen"**: the Live TV and Downloads switches, then "Anfragen" when Seerr is offered. The Mac's settings show each on the
+/// area it belongs to (`part`).
+struct ProfileFeatures: View {
+    enum Part { case all, downloads, server }
+    let model: AppModel
+    var part = Part.all
+    /// The one switch for requests; the Engine web holds every other request setting.
+    @AppStorage("anfragenAn") private var requestsOn = true
+    private let feed = SettingsRowsFeed.shared
+
+    private var requests: Bool { part != .downloads && model.can(.seerr) && model.seerr.requestsOffered }
+    private var rows: [SwiftlyCore.SettingsRow] {
+        (feed.section("Funktionen")?.rows ?? []).filter { row in
+            let live = row.key == "liveAktiv"
+            // Swiftly Connect belongs to the server, and only one that knows the other devices offers it.
+            if row.key == "swiftlyConnect" { return model.remoteServer != nil && part != .downloads }
+            // **No dead switch.** A server without Live TV showed the row greyed out with "Kein Live TV" under
+            // it; a switch nobody can flip is not information, so the row only stands when there is Live TV.
+            if live, !model.liveTvOffered { return false }
+            return part == .all || live == (part == .server)
+        }
+    }
+
+    var body: some View {
+        // The list's group always stands (its rows may still load); an area without one of its switches has no group.
+        if part == .all || requests || !rows.isEmpty || (DirectMac.on && part == .server) {
+            SettingGroup(title: "Funktionen") {
+                if feed.section("Funktionen") != nil {
+                    ForEach(rows, id: \.key) { row in
+                        SwiftlyRow(.toggle, symbol: row.key == "liveAktiv" ? "tv" : SettingsRowsFeed.symbol(row.key), title: row.titleText,
+                                   isOn: feed.binding(row.key))
+                            .disabled(row.key != "liveAktiv" && !row.enabled)
+                    }
+                    if requests {
+                        SwiftlyRow(.toggle, symbol: SettingsRowsFeed.requestsSymbol, title: Text("Anfragen (Bereich)"), isOn: $requestsOn)
+                    }
+                    // Only the app outside the store reaches Discord; the same row and word as on Windows and Linux.
+                    if DirectMac.on, part != .downloads {
+                        SwiftlyRow(.toggle, symbol: "bubble.left.and.bubble.right", title: Text(verbatim: "Discord"),
+                                   isOn: Binding { model.discordShow } set: { model.discordShow = $0 })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A row "Bilder: … MB · Leeren". A tap empties the stored posters and backgrounds.
+struct ProfilePicturesEntry: View {
+    /// The stored pictures' size; `nil` until measured.
+    @State private var pictureBytes: Int64?
+
+    var body: some View {
         SwiftlyRow(.action, symbol: "trash", title: Text("Bilder"),
                    value: pictureBytes.map { "\(DownloadRules.size($0)) · \(String(localized: "Leeren"))" },
                    action: {
@@ -82,12 +117,8 @@ struct ProfileGroups<Management: View>: View {
                            pictureBytes = await Task.detached(priority: .utility) { ImageStore.bytes() }.value
                        }
                    })
+            .inWindow(.button(Text("Leeren"), value: Text(verbatim: pictureBytes.map { DownloadRules.size($0) } ?? "…")))
             .task { pictureBytes = await Task.detached(priority: .utility) { ImageStore.bytes() }.value }
-    }
-
-    private func link<R: Hashable>(_ route: R, _ symbol: String, _ title: Text, _ value: String?) -> some View {
-        ProfileLink(value: route) { SwiftlyRow(.navigation, symbol: symbol, title: title, value: value) }
-            .buttonStyle(Theme.PressRow())
     }
 }
 

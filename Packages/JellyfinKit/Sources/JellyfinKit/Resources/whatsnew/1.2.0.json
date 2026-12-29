@@ -1,0 +1,19 @@
+{
+  "version": "1.2.0",
+  "variant": "standard",
+  "title": { "en": "Live TV and a new design", "de": "Live TV und ein neues Design", "ru": "Live TV и новый дизайн" },
+  "items": [
+    { "symbol": "play.tv",
+      "title": { "en": "Live TV (Beta)", "de": "Live TV (Beta)", "ru": "Live TV (бета)" },
+      "detail": { "en": "Channels and guide from your server.", "de": "Sender und Programm von deinem Server.", "ru": "Каналы и программа с вашего сервера." } },
+    { "symbol": "paintpalette",
+      "title": { "en": "New design for the whole app", "de": "Neues Design für die ganze App", "ru": "Новый дизайн всего приложения" } },
+    { "symbol": "laptopcomputer",
+      "title": { "en": "Swiftly Connect", "de": "Swiftly Connect", "ru": "Swiftly Connect" },
+      "detail": { "en": "Continue here what plays on another device.", "de": "Hier weiterschauen, was woanders läuft.", "ru": "Смотрите здесь, что идёт на другом устройстве." } },
+    { "symbol": "goforward",
+      "title": { "en": "Skip forward: 10 instead of 30 seconds", "de": "Vorspringen: 10 statt 30 Sekunden", "ru": "Перемотка вперёд: 10 секунд вместо 30" },
+      "detail": { "en": "A length you picked yourself stays.", "de": "Deine eigene Einstellung bleibt.", "ru": "Ваша собственная настройка сохранится." } }
+  ],
+  "primary": { "label": "continue", "action": "dismiss" }
+}

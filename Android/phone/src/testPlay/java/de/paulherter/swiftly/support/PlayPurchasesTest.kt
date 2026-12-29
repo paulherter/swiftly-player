@@ -67,6 +67,57 @@ class PlayPurchasesTest {
         val s = PlayPurchases.summarize(ids, emptyList())
         assertTrue(s.statusGone)
     }
+
+    @Test fun onlyProductsWithoutAPriceAreAskedForAgain() {
+        val ids = tips + "supporter" + "supporter_lifetime"
+        fun ask(priced: Set<String>, asking: Boolean = false) =
+            PlayPurchases.pricesToAsk(ids, priced, asking, pressed = false, areaOpen = true, now = 1_000, askedAt = 0)
+        assertEquals("nothing came", ids, ask(emptySet()))
+        assertEquals("one query failed", setOf("supporter"), ask(ids - "supporter"))
+        assertEquals("every price is there", emptySet<String>(), ask(ids))
+        assertEquals("the first answer is still on its way", emptySet<String>(), ask(emptySet(), asking = true))
+    }
+
+    /** Back in the app without the page with the plans on screen: Play is left alone for a minute. */
+    @Test fun aClosedPageAsksOnceAMinute() {
+        fun back(now: Long, askedAt: Long?, areaOpen: Boolean = false) =
+            PlayPurchases.pricesToAsk(tips, emptySet(), asking = false, pressed = false, areaOpen = areaOpen, now = now, askedAt = askedAt)
+        assertEquals("never asked", tips, back(now = 5_000, askedAt = null))
+        assertEquals("a second later", emptySet<String>(), back(now = 6_000, askedAt = 5_000))
+        assertEquals("just before the minute", emptySet<String>(), back(now = 64_999, askedAt = 5_000))
+        assertEquals("a minute later", tips, back(now = 65_000, askedAt = 5_000))
+        assertEquals("the page is open", tips, back(now = 6_000, askedAt = 5_000, areaOpen = true))
+    }
+
+    /** "Google Play erneut fragen" asks at any time, also when the last answer never came. */
+    @Test fun aPressAlwaysAsks() {
+        for (asking in listOf(false, true)) for (areaOpen in listOf(false, true))
+            assertEquals(tips, PlayPurchases.pricesToAsk(tips, emptySet(), asking, pressed = true, areaOpen = areaOpen, now = 5_001, askedAt = 5_000))
+        assertEquals("prices that are there stay", emptySet<String>(),
+                     PlayPurchases.pricesToAsk(tips, tips, asking = false, pressed = true, areaOpen = true, now = 5_001, askedAt = 5_000))
+    }
+
+    /** The button is the press, the page says when it is open, and the time is the clock that only runs forward. */
+    @Test fun buttonPageAndClockAreWired() {
+        val main = "src/main/java/de/paulherter/swiftly/"
+        for (page in listOf("support/GrowSheet.kt", "tv/TvLooks.kt")) {
+            val source = java.io.File(main + page).readText()
+            assertTrue(page, "support.channel.askAgain()" in source)
+            assertTrue(page, "support.channel.areaShown(true); onDispose { support.channel.areaShown(false) }" in source)
+        }
+        val source = java.io.File("src/play/java/de/paulherter/swiftly/support/FlavorSupport.kt").readText()
+        assertTrue("override fun askAgain() { connect(); askPlay(pressed = true) }" in source)
+        assertTrue("override fun refresh() { askPlay(pressed = false) }" in source)
+        assertTrue("askedAt = SystemClock.elapsedRealtime()" in source)
+        assertTrue("now = SystemClock.elapsedRealtime()" in source)
+    }
+
+    /** "Google Play erneut fragen" calls `connect`, which returns on a standing connection, and `refresh`: that one has to ask for the prices. */
+    @Test fun refreshAsksForTheMissingPrices() {
+        val source = java.io.File("src/play/java/de/paulherter/swiftly/support/FlavorSupport.kt").readText()
+        val refresh = source.substringAfter("override fun refresh() {").substringBefore("override fun buy(")
+        assertTrue("loadProducts(PlayPurchases.pricesToAsk(" in refresh)
+    }
 }
 
 class PlayPlanPriorityTest {

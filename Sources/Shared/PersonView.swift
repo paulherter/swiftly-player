@@ -100,6 +100,7 @@ struct PersonView: View {
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, new in
                 distance.setDown(new)
             }
+            .pointerCalm()
 
             DetailHeaderReader(title: person.name, distance: distance, back: { back() })
         }
@@ -216,7 +217,7 @@ struct PersonView: View {
                 .transition(.opacity)
         } else {
             if !title.isEmpty {
-                RailSection(title: "Auf deinem Server") {
+                RailSection(title: "Auf deinem Server", paging: .ownPosters) {
                     LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
                         ForEach(title, id: \.rowKey) { tile in
                             let item = Item(rust: tile)
@@ -234,7 +235,7 @@ struct PersonView: View {
                 .transition(.opacity)
             }
             if !seerrCards.isEmpty {
-                RailSection(title: "Nicht auf deinem Server") {
+                RailSection(title: "Nicht auf deinem Server", paging: .posters(wide: wide)) {
                     LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
                         ForEach(seerrCards) { card in
                             SeerrTitleLink(card) {

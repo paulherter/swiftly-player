@@ -27,11 +27,11 @@ internal fun AsksWhenServerSilent(app: SwiftlyApplication, silent: Boolean, ask:
     val recede = LocalPageRecede.current
     val covered by remember(recede) { derivedStateOf { recede() > 0f } }
     // An account switch loads by itself.
-    AsksWhileSilent(silent && !covered && app.play.value == null, { AccountSwitchTransition.waits }, ask)
+    AsksWhileSilent(silent && !covered && app.play.value == null, { AccountSwitchTransition.waits }, app::activeServer, ask)
 }
 
 @Composable
-internal fun AsksWhileSilent(waits: Boolean, held: () -> Boolean = { false }, ask: suspend () -> Unit) {
+internal fun AsksWhileSilent(waits: Boolean, held: () -> Boolean = { false }, server: () -> String? = { null }, ask: suspend () -> Unit) {
     val question by rememberUpdatedState(ask)
     val run = rememberCoroutineScope()
     @Suppress("DEPRECATION")
@@ -41,7 +41,7 @@ internal fun AsksWhileSilent(waits: Boolean, held: () -> Boolean = { false }, as
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var tries = 0u
             while (true) {
-                delay((serverRetryAfter(tries) * 1000).toLong())
+                delay((serverRetryAfter(tries, server()) * 1000).toLong())
                 if (held()) continue
                 tries++
                 // By the clock, not by the answer: a try that hangs is followed by the next one. In the page's own scope, because the

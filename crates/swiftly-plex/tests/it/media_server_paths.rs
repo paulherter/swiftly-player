@@ -1804,6 +1804,52 @@ fn a_late_report_older_than_the_servers_last_play_is_dropped_but_settled() {
     );
 }
 
+/// The same rule as on Jellyfin: a stop of this app is dropped only for a later play on the server; one taken over from the app
+/// before also gives way to a server without a time that has the title watched or further along.
+#[test]
+fn a_late_report_goes_by_what_the_server_knows() {
+    const AT: i64 = 1_788_444_609;
+    // Milliseconds on the server; the report is at 30 s.
+    for (state, sent, sent_when_taken_over) in [
+        (String::new(), true, true),
+        (r#","viewCount":0,"viewOffset":10000"#.into(), true, true),
+        (r#","viewOffset":45000"#.into(), true, false),
+        (r#","viewCount":1"#.into(), true, false),
+        (
+            format!(r#","viewCount":1,"lastViewedAt":{}"#, AT - 60),
+            true,
+            true,
+        ),
+        (
+            format!(r#","viewOffset":45000,"lastViewedAt":{}"#, AT - 60),
+            true,
+            true,
+        ),
+        (
+            format!(r#","viewOffset":10000,"lastViewedAt":{}"#, AT + 60),
+            false,
+            false,
+        ),
+    ] {
+        for (taken_over, expected) in [(false, sent), (true, sent_when_taken_over)] {
+            let extra = format!(r#","duration":90023{state}"#);
+            let (c, stub) = tweaked(move |r| {
+                (r.url.path() == "/library/metadata/1")
+                    .then(|| (200, list(&[row("1", "movie", "Alpha", &extra)], None)))
+            });
+            let mut report = pending("1", 300_000_000, AT as f64);
+            report.taken_over = taken_over;
+            let done = block_on(MediaServer::report_later(&c, std::slice::from_ref(&report)));
+            assert_eq!(done, [report.id()], "settled: {state}");
+            assert_eq!(
+                paths(&stub).contains(&"/:/timeline".to_string()),
+                expected,
+                "{state}, taken over: {taken_over}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_late_report_sends_a_stopped_timeline_and_logs_it() {
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();

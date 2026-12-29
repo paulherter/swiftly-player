@@ -5,8 +5,9 @@
 //! Golden images through the software renderer, plus measurement tests.
 //!
 //! `UPDATE_GOLDENS=1 cargo test -p swiftly-text` rewrites `tests/golden/*.png`. The Latin goldens use only the
-//! bundled Inter and are machine independent. The Arabic and Japanese goldens depend on the system fonts of the
-//! Mac they were made on: they are compared on macOS only and skip with a note when no fallback font exists.
+//! bundled Inter and are machine independent, and so is the Arabic and Hebrew one: its Noto fonts lie in `tests/fonts`.
+//! The Japanese golden depends on the system fonts of the Mac it was made on: it is compared on macOS only and skips
+//! with a note when no fallback font exists.
 
 use std::path::PathBuf;
 
@@ -40,6 +41,10 @@ fn check_golden(name: &str, img: &RgbaImage) {
         "golden {name}: max diff {max}, differing pixels {:.4} %",
         share * 100.0
     );
+    // A picture that is not its golden is left here, to be looked at beside the golden.
+    if let (true, Some(dir)) = (max > 0, std::env::var_os("GOLDEN_ACTUAL_DIR")) {
+        let _ = img.write_png(&PathBuf::from(dir).join(format!("text-{name}.png")));
+    }
     assert!(
         max <= 3 && share < 0.01,
         "golden {name} differs by {max} on {:.3} % of pixels",
@@ -146,8 +151,66 @@ fn german_umlauts() {
     cv.render("german_umlauts");
 }
 
+/// The same two fonts on every machine: those of the system differ between releases of macOS.
 #[test]
 fn arabic_and_hebrew() {
+    let mut fonts = FontSystem::bundled_only();
+    for (file, script) in [
+        ("NotoSansArabic-Regular.ttf", *b"Arab"),
+        ("NotoSansHebrew-Regular.ttf", *b"Hebr"),
+    ] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fonts")
+            .join(file);
+        let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(fonts.register_fallback(data, script), "{file}");
+    }
+    let mut cv = Canvas::new(300.0, 90.0, 2.0);
+    for text in ["مرحبا بكم في تطبيق سويفتلي", "שלום עולם"] {
+        let t = fonts.layout(
+            text,
+            &touch::text::CATEGORY.into(),
+            None,
+            None,
+            Align::Start,
+        );
+        assert_eq!(t.missing_glyphs(), 0, "{text}");
+        assert!(t.is_rtl(), "the paragraph runs right to left: {text}");
+        cv.put(&t, 10.0);
+    }
+    cv.render("arabic_hebrew");
+}
+
+/// The font puts the two dots of a yeh under its bowl, not on it: an empty row lies between them.
+#[test]
+fn a_mark_sits_where_the_font_puts_it() {
+    let mut fonts = FontSystem::bundled_only();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fonts")
+        .join("NotoSansArabic-Regular.ttf");
+    let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert!(fonts.register_fallback(data, *b"Arab"));
+    let t = fonts.layout(
+        "\u{64a}",
+        &TextStyle::new(40.0, 400).inter(),
+        None,
+        None,
+        Align::Start,
+    );
+    let mut cv = Canvas::new(80.0, 100.0, 2.0);
+    cv.put(&t, 10.0);
+    let img = cv.render_unchecked();
+    let bg = img.pixel(0, 0);
+    let rows: Vec<bool> = (0..img.height)
+        .map(|y| (0..img.width).any(|x| img.pixel(x, y) != bg))
+        .collect();
+    let bands = rows.windows(2).filter(|w| !w[0] && w[1]).count();
+    assert_eq!(bands, 2, "the letter and, apart from it, its dots");
+}
+
+/// What the app does: the system has the font.
+#[test]
+fn arabic_and_hebrew_with_the_fonts_of_the_system() {
     let mut fonts = FontSystem::new();
     let t = fonts.layout(
         "مرحبا بكم في تطبيق سويفتلي",
@@ -174,9 +237,7 @@ fn arabic_and_hebrew() {
     } else {
         println!("note: no Hebrew fallback font");
     }
-    if cfg!(target_os = "macos") {
-        cv.render("arabic_hebrew");
-    }
+    assert!(ink(&cv.render_unchecked()) > 500, "text was drawn");
 }
 
 #[test]

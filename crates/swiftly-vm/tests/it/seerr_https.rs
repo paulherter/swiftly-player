@@ -33,6 +33,8 @@ struct Net {
     gate: Option<&'static str>,
     /// A gateway in front refuses everything without this header.
     closed: Option<&'static str>,
+    /// This address has no gateway.
+    open: Option<&'static str>,
     /// Where the stored session was sent.
     session_at: Arc<Mutex<Vec<String>>>,
 }
@@ -46,6 +48,7 @@ impl Net {
             seen: Arc::default(),
             gate: None,
             closed: None,
+            open: None,
             session_at: Arc::default(),
         }
     }
@@ -69,7 +72,10 @@ impl HttpTransport for Net {
         if !self.at.iter().any(|a| url.starts_with(&format!("{a}/"))) {
             return Err(refused);
         }
-        let mut answer = if self.closed.is_some_and(|g| request.header(g).is_none()) {
+        let gateway = self
+            .closed
+            .filter(|_| !self.open.is_some_and(|o| url.starts_with(o)));
+        let mut answer = if gateway.is_some_and(|g| request.header(g).is_none()) {
             HttpResponse::new(403, "header missing")
         } else if url.ends_with("/status") {
             HttpResponse::new(200, r#"{"version":"2.0.0"}"#)
@@ -598,6 +604,7 @@ fn an_http_address_a_person_typed_stays_in_use() {
 /// Seerr at an address the search does not try.
 const OTHER_PORT: &str = "http://192.168.1.5:5056";
 const OTHER_HOST: &str = "http://192.168.1.9:3000";
+const HTTPS_WISH: &str = "https://wish.example.org";
 
 /// What a version before `source` left for the address: address and headers, or (the desktop, and everybody before that) the
 /// session alone.
@@ -760,6 +767,367 @@ fn an_address_of_this_device_counts_only_next_to_a_media_server_here() {
         ));
         assert_eq!(!s.info().forget_session, stays, "{media}");
     }
+}
+
+// ---- No answer is no verdict: an address the same person typed on another device (the settings sync brings it; every
+// profile has its own), and a Seerr that moved ----
+
+/// The address `address` of the server as a version before `source` stored it, with the server's own header.
+fn unknown_with_header(address: &str) -> SeerrServerConfig {
+    let header = [OwnHeader::new("X-Gate", "made-up")];
+    SeerrServerConfig {
+        source: None,
+        ..SeerrServerConfig::typed(address, &header).unwrap()
+    }
+}
+
+/// Opens the page in the automatic mode; also gives where anything and where the stored session went.
+fn open_at(
+    media: &str,
+    net: Net,
+    config: Option<SeerrServerConfig>,
+    stored: Option<SeerrAccess>,
+    auto: impl FnOnce() -> Option<SignInKind> + Send,
+) -> (SeerrSetupVm<Net, NoCookies>, Seen, Vec<String>) {
+    let session_at = Arc::clone(&net.session_at);
+    let (s, seen) = vm(net);
+    block_on(s.start_linked(SeerrMode::Auto, Some(media), false, config, stored, auto));
+    let session_at = session_at.lock().unwrap().clone();
+    (s, seen, session_at)
+}
+
+/// The page shows `address` and asks for the password; nothing was stored or forgotten so far.
+fn offers(s: &SeerrSetupVm<Net, NoCookies>, address: &str) {
+    let link = s.link_info();
+    assert_eq!(link.state, LinkState::NeedsPassword, "{address}");
+    // Why another address stands there, not only that a password is missing.
+    assert_eq!(link.status, "Seerr antwortet nicht", "{address}");
+    assert_eq!(link.address.as_deref(), Some(address));
+    assert!(link.asks_password && !link.asks_address, "{address}");
+    assert!(nothing_forgotten(s), "{address}");
+    assert_eq!(s.info().server_config, None, "{address}");
+    assert_eq!(s.connection(), None, "{address}");
+}
+
+/// Two profiles: the media server, the address one is signed in at, and the one the other typed since then.
+const RETYPED: [(&str, &str, &str); 4] = [
+    (PLAIN, OTHER_PORT, OTHER_HOST),
+    (PLAIN, PLAIN_SEERR, OTHER_PORT),
+    (SECURE, HTTP_SEERR, HTTPS_SEERR),
+    (SECURE, "https://wish.example.org", HTTPS_SEERR),
+];
+
+#[test]
+fn an_address_another_device_typed_takes_no_good_session_away() {
+    for (media, old, new) in RETYPED {
+        let typed = SeerrServerConfig::typed(new, &[]);
+        let net = Net::with(&[old, new]);
+        let (s, seen, session_at) = open_at(media, net, typed, session(old), account);
+        assert_eq!(s.link_info().state, LinkState::SignedIn, "{old}");
+        assert_eq!(s.connection(), session(old), "{old}");
+        assert!(nothing_forgotten(&s), "{old}");
+        assert_eq!(s.info().server_config, None, "{old}");
+        assert_eq!(sign_ins(&seen), Vec::<String>::new(), "{old}");
+        assert!(session_at.iter().all(|u| u.starts_with(old)), "{old}");
+    }
+}
+
+#[test]
+fn an_address_another_device_typed_is_offered_while_the_old_one_is_silent() {
+    for (media, old, new) in RETYPED {
+        let typed = SeerrServerConfig::typed(new, &[]);
+        let net = Net::with(&[new]);
+        let (s, seen, session_at) = open_at(media, net, typed.clone(), session(old), account);
+        offers(&s, new);
+        assert_eq!(sign_ins(&seen), Vec::<String>::new(), "{old}");
+        assert!(session_at.iter().all(|u| u.starts_with(old)), "{old}");
+        block_on(s.sign_in("", &[], account().unwrap()));
+        assert_eq!(s.link_info().state, LinkState::SignedIn, "{old}");
+        assert_eq!(
+            sign_ins(&seen),
+            vec![format!("{new}/api/v1/auth/jellyfin")],
+            "{old}"
+        );
+        // Both are down.
+        let (s, seen, _) = open_at(media, Net::with(&[]), typed, session(old), account);
+        assert_eq!(s.link_info().state, LinkState::Unreachable, "{old}");
+        assert!(nothing_forgotten(&s), "{old}");
+        assert_eq!(sign_ins(&seen), Vec::<String>::new(), "{old}");
+    }
+}
+
+#[test]
+fn an_ended_session_goes_on_at_the_address_another_device_typed() {
+    for (media, old, new) in RETYPED {
+        let typed = SeerrServerConfig::typed(new, &[]);
+        let net = Net::with(&[old, new]).session(Some(401));
+        let (s, seen, _) = open_at(media, net, typed, session(old), account);
+        assert_eq!(s.link_info().state, LinkState::SignedIn, "{old}");
+        assert_eq!(
+            sign_ins(&seen),
+            vec![format!("{new}/api/v1/auth/jellyfin")],
+            "{old}"
+        );
+        assert!(s.info().forget_session, "{old}");
+    }
+}
+
+#[test]
+fn a_profile_without_a_session_keeps_the_address_of_a_seerr_that_is_not_found() {
+    for (media, address) in [
+        (PLAIN, PLAIN_SEERR),
+        (PLAIN, OTHER_PORT),
+        (SECURE, HTTP_SEERR),
+        (SECURE, "https://wish.example.org"),
+    ] {
+        let config = Some(unknown_with_header(address));
+        let (s, seen, _) = open_at(media, Net::with(&[]), config, None, account);
+        assert_eq!(s.link_info().state, LinkState::NeedsAddress, "{address}");
+        assert!(nothing_forgotten(&s), "{address}");
+        assert_eq!(s.info().server_config, None, "{address}");
+        assert_eq!(sign_ins(&seen), Vec::<String>::new(), "{address}");
+    }
+}
+
+#[test]
+fn a_find_at_the_stored_address_keeps_the_headers_of_the_server() {
+    let config = unknown_with_header(PLAIN_SEERR);
+    let mut net = Net::with(&[PLAIN_SEERR]);
+    net.gate = Some("X-Gate");
+    let (s, _, _) = open_at(PLAIN, net, Some(config.clone()), None, account);
+    assert_eq!(s.link_info().state, LinkState::SignedIn);
+    let now = stored_now(&s).expect("handed back to store");
+    assert!(now.is_found());
+    assert_eq!((now.address, now.headers), (config.address, config.headers));
+}
+
+#[test]
+fn a_seerr_that_moved_is_offered_and_the_old_session_stays() {
+    let [old, none] = left_for(OTHER_PORT);
+    let typed = SeerrServerConfig::typed(OTHER_PORT, &[]);
+    for (config, stores) in [
+        (old, true),
+        (none, true),
+        (found(OTHER_PORT), true),
+        // The server has the new address already, or one a person typed: that one stays the server's.
+        (found(PLAIN_SEERR), false),
+        (typed, false),
+    ] {
+        let net = Net::with(&[PLAIN_SEERR]);
+        let (s, seen, session_at) = open_plain(net, config.clone(), session(OTHER_PORT));
+        offers(&s, PLAIN_SEERR);
+        assert_eq!(sign_ins(&seen), Vec::<String>::new(), "{config:?}");
+        assert!(session_at.iter().all(|u| u.starts_with(OTHER_PORT)));
+        // Taken: the new address is stored only now.
+        block_on(s.sign_in("", &[], account().unwrap()));
+        assert_eq!(s.link_info().state, LinkState::SignedIn, "{config:?}");
+        assert_eq!(
+            sign_ins(&seen),
+            vec![format!("{PLAIN_SEERR}/api/v1/auth/jellyfin")]
+        );
+        let expected = found(PLAIN_SEERR).filter(|_| stores);
+        assert_eq!(stored_now(&s), expected, "{config:?}");
+    }
+    // Without a session: the account is only sent where it was known before.
+    let net = Net::with(&[PLAIN_SEERR]);
+    let (s, seen, _) = open_plain(net, found(OTHER_PORT), None);
+    offers(&s, PLAIN_SEERR);
+    assert!(sign_ins(&seen).iter().all(|u| u.starts_with(OTHER_PORT)));
+}
+
+#[test]
+fn a_seerr_account_of_its_own_is_offered_the_new_address_too() {
+    let (s, seen) = vm(Net::with(&[PLAIN_SEERR]));
+    s.set_own_account(true);
+    block_on(s.start_linked(
+        SeerrMode::Auto,
+        Some(PLAIN),
+        false,
+        None,
+        session(OTHER_PORT),
+        || panic!("the password is not even read"),
+    ));
+    let link = s.link_info();
+    assert_eq!(link.state, LinkState::Manual);
+    assert_eq!(link.address.as_deref(), Some(PLAIN_SEERR));
+    assert!(nothing_forgotten(&s));
+    assert_eq!(sign_ins(&seen), Vec::<String>::new());
+}
+
+#[test]
+fn next_to_https_a_silent_session_goes_only_when_a_new_one_is_there() {
+    // From http to https Seerr moves by itself, where the account may sign in.
+    for (auto, signed_in) in [(true, true), (false, false)] {
+        let net = Net::with(&[HTTPS_SEERR]);
+        let credentials = move || account().filter(|_| auto);
+        let (s, _, _) = open_at(SECURE, net, None, session(HTTP_SEERR), credentials);
+        assert_eq!(s.connection().is_some(), signed_in);
+        assert_eq!(s.info().forget_session, signed_in);
+        assert_eq!(s.info().address.as_deref(), Some(HTTPS_SEERR));
+    }
+    // Without a sign-in nothing is stored: the old Seerr was only silent, and the server keeps its address and headers.
+    let old = unknown_with_header(PLAIN_SEERR);
+    let net = Net::with(&[HTTPS_SEERR]);
+    let stored = session(PLAIN_SEERR);
+    let (s, _, _) = open_at(SECURE, net, Some(old), stored, || None);
+    offers(&s, HTTPS_SEERR);
+    block_on(s.sign_in("", &[], account().unwrap()));
+    assert_eq!(stored_now(&s), found(HTTPS_SEERR));
+    // From one https address to another it is offered.
+    let (s, seen, _) = open_at(
+        SECURE,
+        Net::with(&[HTTPS_SEERR]),
+        None,
+        session("https://wish.example.org"),
+        account,
+    );
+    offers(&s, HTTPS_SEERR);
+    assert_eq!(sign_ins(&seen), Vec::<String>::new());
+}
+
+/// Next to a media server on http the search finds http addresses only.
+#[test]
+fn a_find_on_http_never_replaces_the_https_address_of_the_server() {
+    const WISH: &str = "https://wish.example.org";
+    let config = unknown_with_header(WISH);
+    // It answers, behind its gateway: the page asks for the password there. Then it is a person's choice.
+    let mut net = Net::with(&[WISH, PLAIN_SEERR]);
+    net.closed = Some("X-Gate");
+    // The search has no header for the Seerr next to the media server, which has no gateway.
+    net.open = Some(PLAIN_SEERR);
+    let (s, seen, _) = open_at(PLAIN, net, Some(config.clone()), None, account);
+    let link = s.link_info();
+    assert_eq!(link.state, LinkState::NeedsPassword);
+    assert_eq!(link.address.as_deref(), Some(WISH));
+    assert!(link.asks_password && nothing_forgotten(&s));
+    assert_eq!(sign_ins(&seen), Vec::<String>::new());
+    assert_eq!(stored_now(&s), None);
+    block_on(s.sign_in("", &[], account().unwrap()));
+    assert_eq!(s.link_info().state, LinkState::SignedIn);
+    assert_eq!(
+        sign_ins(&seen),
+        vec![format!("{WISH}/api/v1/auth/jellyfin")]
+    );
+    assert_eq!(
+        stored_now(&s),
+        SeerrServerConfig::typed(WISH, &config.headers)
+    );
+    // Silent: this profile goes on where Seerr was found, the server keeps its address.
+    let net = Net::with(&[PLAIN_SEERR]);
+    let (s, _, _) = open_at(PLAIN, net, Some(config.clone()), None, account);
+    assert_eq!(
+        s.connection().map(|a| a.address).as_deref(),
+        Some(PLAIN_SEERR)
+    );
+    assert_eq!(stored_now(&s), None);
+    assert!(nothing_forgotten(&s));
+    // With a session there the find is offered; signed in, the server keeps its address too.
+    for config in [Some(config), found(WISH)] {
+        let net = Net::with(&[PLAIN_SEERR]);
+        let (s, seen, _) = open_at(PLAIN, net, config, session(WISH), account);
+        offers(&s, PLAIN_SEERR);
+        assert_eq!(sign_ins(&seen), Vec::<String>::new());
+        block_on(s.sign_in("", &[], account().unwrap()));
+        assert_eq!(s.link_info().state, LinkState::SignedIn);
+        assert_eq!(stored_now(&s), None);
+    }
+}
+
+/// The header for the gateway stands in the ended session alone: Seerr on https is asked with it before the search takes the
+/// server to http.
+#[test]
+fn the_header_of_an_ended_session_keeps_the_password_from_http() {
+    let own = [OwnHeader::new("X-Gate", "made-up")];
+    let [config, _] = left_for(HTTPS_WISH);
+    let mut net = Net::with(&[HTTPS_WISH, PLAIN_SEERR]).session(Some(401));
+    net.closed = Some("X-Gate");
+    net.open = Some(PLAIN_SEERR);
+    let stored = Some(SeerrAccess::new(HTTPS_WISH, "connect.sid=alt", &own));
+    let (s, seen, _) = open_at(PLAIN, net, config, stored, account);
+    assert_eq!(sign_ins(&seen), Vec::<String>::new());
+    let link = s.link_info();
+    assert_eq!(link.state, LinkState::NeedsPassword);
+    assert_eq!(link.address.as_deref(), Some(HTTPS_WISH));
+    block_on(s.sign_in("", &[], account().unwrap()));
+    assert_eq!(s.link_info().state, LinkState::SignedIn);
+    assert_eq!(
+        sign_ins(&seen),
+        vec![format!("{HTTPS_WISH}/api/v1/auth/jellyfin")]
+    );
+    // The address is kept for every profile, without this person's header.
+    assert_eq!(stored_now(&s), SeerrServerConfig::typed(HTTPS_WISH, &[]));
+}
+
+#[test]
+fn a_moved_seerr_behind_a_gateway_is_offered_with_its_header() {
+    let header = [OwnHeader::new("X-Gate", "made-up")];
+    let typed = SeerrServerConfig::typed(OTHER_HOST, &header);
+    let mut net = Net::with(&[OTHER_HOST]);
+    net.closed = Some("X-Gate");
+    let (s, _, _) = open_at(PLAIN, net, typed, session(OTHER_PORT), account);
+    offers(&s, OTHER_HOST);
+    block_on(s.sign_in("", &[], account().unwrap()));
+    assert_eq!(s.link_info().state, LinkState::SignedIn);
+}
+
+#[test]
+fn a_typed_password_goes_only_where_the_page_says() {
+    let [old, _] = left_for(OTHER_PORT);
+    let typed = SeerrServerConfig::typed(OTHER_HOST, &[]);
+    for (media, at, config, stored, shown) in [
+        // Down, of unknown origin; found by an earlier search; typed by another profile.
+        (PLAIN, None, old, session(OTHER_PORT), OTHER_PORT),
+        (
+            PLAIN,
+            Some(PLAIN_SEERR),
+            found(PLAIN_SEERR),
+            None,
+            PLAIN_SEERR,
+        ),
+        (PLAIN, Some(OTHER_HOST), typed, None, OTHER_HOST),
+        // Left on http next to a media server on https.
+        (
+            SECURE,
+            None,
+            found(HTTP_SEERR),
+            session(HTTP_SEERR),
+            HTTP_SEERR,
+        ),
+    ] {
+        let net = Net::with(at.as_slice());
+        let (s, seen, _) = open_at(media, net, config, stored, || None);
+        let link = s.link_info();
+        assert!(link.asks_password && !link.asks_address, "{shown}");
+        assert_eq!(link.address.as_deref(), Some(shown));
+        block_on(s.sign_in("", &[], account().unwrap()));
+        assert_eq!(
+            sign_ins(&seen),
+            vec![format!("{shown}/api/v1/auth/jellyfin")]
+        );
+    }
+}
+
+#[test]
+fn next_to_an_engine_on_http_a_silent_session_gives_way_to_it() {
+    let (s, seen) = vm(Net::with(&[PLAIN, PLAIN_SEERR]));
+    s.set_engine(true);
+    block_on(s.start_linked(
+        SeerrMode::Auto,
+        Some(PLAIN),
+        false,
+        None,
+        session(OTHER_PORT),
+        account,
+    ));
+    assert_eq!(
+        sign_ins(&seen),
+        vec![format!("{PLAIN}/api/v1/auth/jellyfin")]
+    );
+    assert_eq!(s.connection().map(|a| a.address).as_deref(), Some(PLAIN));
+    assert!(s.info().forget_session);
+    // The Seerr next to it is not looked for.
+    let seen = seen.lock().unwrap();
+    assert!(!seen.iter().any(|(_, u)| u.starts_with(PLAIN_SEERR)));
 }
 
 // ---- Real local services ----
@@ -1007,4 +1375,107 @@ fn typed_with_http_a_public_address_goes_over_http() {
         None,
     );
     assert_eq!((arrived(&plain), state), (1, LinkState::SignedIn));
+}
+
+/// Opens the page at a Swiftly Engine.
+fn at_engine(
+    net: Net,
+    mode: SeerrMode,
+    config: Option<SeerrServerConfig>,
+    stored: Option<SeerrAccess>,
+) -> (SeerrSetupVm<Net, NoCookies>, Seen) {
+    let (s, seen) = vm(net);
+    s.set_engine(true);
+    block_on(s.start_linked(mode, Some(SECURE), false, config, stored, account));
+    (s, seen)
+}
+
+/// Everything that was asked is at `address`.
+fn only_asked(seen: &Seen, address: &str) {
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter()
+            .all(|(_, u)| u.starts_with(&format!("{address}/api/"))),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn an_engine_answers_requests_itself_and_nothing_is_looked_for() {
+    // A Seerr stands right next to it.
+    let (s, seen) = at_engine(
+        Net::with(&[SECURE, HTTPS_SEERR, HTTP_SEERR]),
+        SeerrMode::Auto,
+        None,
+        None,
+    );
+    only_asked(&seen, SECURE);
+    assert_eq!(
+        sign_ins(&seen),
+        vec![format!("{SECURE}/api/v1/auth/jellyfin")]
+    );
+    assert_eq!(s.link_info().state, LinkState::SignedIn);
+    assert_eq!(s.info().server_config, found(SECURE).map(|c| c.to_json()));
+}
+
+/// A Seerr account of its own is for a Seerr: the Engine answers with the media server account either way.
+#[test]
+fn an_engine_takes_the_account_whatever_was_used_at_a_seerr() {
+    let (s, seen) = vm(Net::with(&[SECURE, HTTPS_SEERR]));
+    s.set_engine(true);
+    s.set_own_account(true);
+    block_on(s.start_linked(SeerrMode::Auto, Some(SECURE), false, None, None, account));
+    assert_eq!(s.link_info().state, LinkState::SignedIn);
+    only_asked(&seen, SECURE);
+}
+
+#[test]
+fn a_seerr_the_search_found_gives_way_to_the_engine() {
+    // On https and on http, still good or not.
+    for (address, status) in [(HTTPS_SEERR, 200), (HTTP_SEERR, 200), (HTTPS_SEERR, 401)] {
+        let (s, seen) = at_engine(
+            Net::with(&[SECURE, HTTPS_SEERR, HTTP_SEERR]).session(Some(status)),
+            SeerrMode::Auto,
+            found(address),
+            session(address),
+        );
+        only_asked(&seen, SECURE);
+        let info = s.info();
+        assert!(info.forget_session && !info.moved);
+        assert_eq!(info.server_config, found(SECURE).map(|c| c.to_json()));
+        assert_eq!(s.connection().map(|a| a.address).as_deref(), Some(SECURE));
+    }
+}
+
+#[test]
+fn a_typed_seerr_stays_next_to_an_engine() {
+    let typed = SeerrServerConfig::typed(HTTPS_SEERR, &[]);
+    for status in [200, 401] {
+        let (s, seen) = at_engine(
+            Net::with(&[SECURE, HTTPS_SEERR]).session(Some(status)),
+            SeerrMode::Auto,
+            typed.clone(),
+            session(HTTPS_SEERR),
+        );
+        only_asked(&seen, HTTPS_SEERR);
+        let info = s.info();
+        assert!(!info.forget_session && !info.forget_server_config);
+        assert_eq!(
+            s.connection().map(|a| a.address).as_deref(),
+            Some(HTTPS_SEERR)
+        );
+    }
+}
+
+#[test]
+fn the_manual_mode_keeps_what_is_stored_next_to_an_engine() {
+    let (s, seen) = at_engine(
+        Net::with(&[SECURE, HTTPS_SEERR]),
+        SeerrMode::Manual,
+        found(HTTPS_SEERR),
+        session(HTTPS_SEERR),
+    );
+    only_asked(&seen, HTTPS_SEERR);
+    assert_eq!(s.connection(), session(HTTPS_SEERR));
 }

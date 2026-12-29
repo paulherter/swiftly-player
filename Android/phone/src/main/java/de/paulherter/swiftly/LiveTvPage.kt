@@ -287,7 +287,7 @@ private fun liveDetailShow(app: SwiftlyApplication, store: LiveStore, d: LiveCel
 internal fun LiveGuidePage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -> Unit) {
     val context = LocalContext.current
     val store = rememberLiveStore(app)
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(SwiftlyTokens.Colors.baseBlack.color)) {
         Subpage(PushedTitle(translated("Programm"), back), { 0f }) { headerDp ->
             if (store != null) {
                 KeepLiveOpen(store)
@@ -599,7 +599,7 @@ private fun NoData(title: androidx.compose.ui.text.TextStyle, small: androidx.co
 @Composable
 fun ChannelRowView(row: LiveChannelRow) {
     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp).semantics { contentDescription = row.label }, verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
         LogoTile(row.channel)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val body = Theme.listTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.Normal)
@@ -655,8 +655,8 @@ private fun LandscapeTopBar(store: LiveStore, scroll: androidx.compose.foundatio
         }
     } }
     Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = SIDE_INSET.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(translated("Live TV"), color = Theme.font, style = Theme.listTitle.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.22).sp), maxLines = 1, softWrap = false)
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(translated("Live TV"), color = Theme.font, style = Theme.listTitle.copy(fontSize = SwiftlyTokens.TypeScale.headingCategory.size.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.22).sp), maxLines = 1, softWrap = false)
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling()), horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
             store.groups.forEach { g -> GroupChip(store, g) }
         }
         val quick = de.paulherter.swiftly.design.motion<Float>(SwiftlyMotion.Role.Quick)
@@ -667,17 +667,17 @@ private fun LandscapeTopBar(store: LiveStore, scroll: androidx.compose.foundatio
             Row(Modifier.tapOn {
                 if (!today || window == null) store.jumpToNow()
                 else scope.launch { scroll.animateScrollTo(with(density) { ((nowMin - 18).coerceAtLeast(0) * DP_PER_MIN).dp.roundToPx() }, leap) }
-            }.height(32.dp).clip(CircleShape).background(Theme.font).padding(horizontal = 12.dp).semantics { contentDescription = translated("Jetzt") }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            }.height(32.dp).clip(CircleShape).background(Theme.font).padding(horizontal = SwiftlyTokens.Spacing.md.dp).semantics { contentDescription = translated("Jetzt") }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Symbol(Glyph.Clock, 15.dp, color = Theme.reason)
-                Text(translated("Jetzt"), color = Theme.reason, style = Theme.listTitle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
+                Text(translated("Jetzt"), color = Theme.reason, style = Theme.listTitle.copy(fontSize = SwiftlyTokens.TypeScale.labelGroup.size.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
             }
         }
         // The day button (design `dayb`): Lucide calendar plus the core's name of the open day; a tap opens the day sheet.
-        if (store.days.isNotEmpty() && window != null) Row(Modifier.tapOn(openDays).height(32.dp).clip(CircleShape).background(Theme.area).padding(horizontal = 12.dp),
+        if (store.days.isNotEmpty() && window != null) Row(Modifier.tapOn(openDays).height(32.dp).clip(CircleShape).background(Theme.area).padding(horizontal = SwiftlyTokens.Spacing.md.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Symbol(Glyph.Calendar, 15.dp, color = Theme.font)
             Text(store.shownDay?.title.orEmpty(), color = Theme.font,
-                style = Theme.listTitle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false)
+                style = Theme.listTitle.copy(fontSize = SwiftlyTokens.TypeScale.labelGroup.size.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false)
         }
     }
 }
@@ -715,9 +715,9 @@ private fun GuideGrid(store: LiveStore, scroll: androidx.compose.foundation.Scro
     val colWidth = (SIDE_INSET + CHANNEL_COL).dp
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().height(28.dp)) {
-            Box(Modifier.width(colWidth).fillMaxHeight().padding(start = SIDE_INSET.dp, end = 8.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.width(colWidth).fillMaxHeight().padding(start = SIDE_INSET.dp, end = SwiftlyTokens.Spacing.sm.dp), contentAlignment = Alignment.CenterStart) {
                 Text(store.shownDay?.title.orEmpty(), color = Theme.fontQuiet, maxLines = 1, softWrap = false,
-                    style = Theme.listTitle.copy(fontSize = 11.sp, fontWeight = FontWeight.Normal))
+                    style = Theme.listTitle.copy(fontSize = SwiftlyTokens.TypeScale.labelMeta.size.sp, fontWeight = FontWeight.Normal))
             }
             Box(Modifier.weight(1f).guideScroll(scroll)) {
                 Box(Modifier.width((minutes * DP_PER_MIN + SIDE_INSET).dp).height(28.dp)) {
@@ -742,7 +742,7 @@ private fun GuideGrid(store: LiveStore, scroll: androidx.compose.foundation.Scro
                 // The hold menu of the list (iOS `LiveGuideChannelLayer`).
                 val menu = ch?.let { channelMenu(store, it, tune, info, program, edit) }
                 Row(Modifier.fillMaxWidth().height(56.dp)) {
-                    Box(Modifier.width(colWidth).fillMaxSize().pressTextMenu(menu) { program(g.channelId) }.padding(start = SIDE_INSET.dp, end = 8.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.width(colWidth).fillMaxSize().pressTextMenu(menu) { program(g.channelId) }.padding(start = SIDE_INSET.dp, end = SwiftlyTokens.Spacing.sm.dp), contentAlignment = Alignment.CenterStart) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             ch?.let { LogoTile(it.channel, 40.dp, 28.dp) }
                             Text(ch?.channel?.number.orEmpty(), color = Theme.fontQuiet, style = Theme.listTitle.copy(fontSize = 12.sp, fontWeight = FontWeight.Normal), maxLines = 1, softWrap = false)
@@ -777,7 +777,7 @@ private fun GuideGrid(store: LiveStore, scroll: androidx.compose.foundation.Scro
                                         .graphicsLayer { translationX = (scroll.value - left.dp.toPx()).coerceIn(0f, maxShift.dp.toPx()) },
                                         verticalArrangement = Arrangement.Center) {
                                         Text(if (gap) translated("Keine Programmdaten") else cell.title, color = if (gap) Theme.fontQuiet else Theme.font,
-                                            style = Theme.listTitle.copy(fontSize = 13.sp, fontWeight = if (gap) FontWeight.Medium else FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            style = Theme.listTitle.copy(fontSize = SwiftlyTokens.TypeScale.labelTile.size.sp, fontWeight = if (gap) FontWeight.Medium else FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         if (time.isNotEmpty()) Text(time, color = Theme.fontVeryQuiet, modifier = Modifier.padding(top = 2.dp),
                                             style = Theme.listTitle.copy(fontSize = 12.sp, fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum"), maxLines = 1)
                                     }
@@ -790,7 +790,7 @@ private fun GuideGrid(store: LiveStore, scroll: androidx.compose.foundation.Scro
                                 }
                             }
                             // The now line.
-                            if (today) Box(Modifier.padding(start = (nowMin * DP_PER_MIN - 1).dp).width(2.dp).fillMaxSize().background(Theme.accent))
+                            if (today) NowLine(nowMin)
                         }
                     }
                 }
@@ -1108,6 +1108,10 @@ internal fun guideWordsFit(title: Int, second: Int?, room: Int, minCut: Int, cut
     else -> null
 }
 
+/** The now line of the landscape guide, centred on its minute. An offset, not a padding: in the window's first minute it starts left of the edge. */
+@Composable
+internal fun NowLine(nowMin: Int) = Box(Modifier.offset(x = (nowMin * DP_PER_MIN - 1).dp).width(2.dp).fillMaxHeight().background(Theme.accent))
+
 /** The tag on the ruler at the now line (design `gnowtag`, a "live" badge). The clock text comes from the core (`nowLabel`); "Live" only until it arrives. */
 @Composable
 private fun NowTag(label: String, modifier: Modifier) {
@@ -1115,7 +1119,7 @@ private fun NowTag(label: String, modifier: Modifier) {
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Box(Modifier.size(5.dp).clip(CircleShape).background(Theme.accent))
         Text(label.ifEmpty { translated("Live") }, color = Theme.accent, maxLines = 1, softWrap = false,
-            style = Theme.listTitle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
+            style = Theme.listTitle.copy(fontSize = SwiftlyTokens.TypeScale.labelTab.size.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
     }
 }
 
@@ -1211,10 +1215,10 @@ fun LazyGridScope.liveSearchBlock(store: LiveStore, tune: (String) -> Unit) {
         else {
             val hit = hits.airing[i - channels.size]
             val row = store.row(hit.channelId)
-            Column(Modifier.fillMaxWidth().pressRow { tune(hit.channelId) }.padding(vertical = 8.dp)) {
-                Text(hit.title, color = Theme.font, style = Theme.listTitle.copy(fontSize = 15.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.fillMaxWidth().pressRow { tune(hit.channelId) }.padding(vertical = SwiftlyTokens.Spacing.sm.dp)) {
+                Text(hit.title, color = Theme.font, style = Theme.listTitle.copy(fontSize = SwiftlyTokens.TypeScale.labelRowTitle.size.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(hit.metaText, color = Theme.fontQuiet,
-                    style = Theme.listTitle.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    style = Theme.listTitle.copy(fontSize = SwiftlyTokens.TypeScale.captionDefault.size.sp, fontWeight = FontWeight.Normal), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

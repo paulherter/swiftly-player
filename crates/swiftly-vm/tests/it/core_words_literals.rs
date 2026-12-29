@@ -82,6 +82,16 @@ const OTHER_VOCABULARY: &[(&str, &str, &str)] = &[
         "network",
         "image source name, not a `liveCause`",
     ),
+    (
+        "swiftly-licence/src/device.rs",
+        "engine",
+        "`platform` of a device in the licence protocol, not a playback word",
+    ),
+    (
+        "swiftly-licence/src/wire.rs",
+        "engine",
+        "`app` that asks in the licence protocol, not a playback word",
+    ),
 ];
 
 /// The words of the groups produced by `core_words.rs`.

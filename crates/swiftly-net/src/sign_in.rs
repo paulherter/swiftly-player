@@ -2,7 +2,7 @@
 
 use url::{Url, form_urlencoded};
 
-use crate::HttpRequest;
+use crate::{HttpRequest, Method};
 
 /// The names under which Jellyfin, Emby and Plex take the sign-in in an address (any case); `secret` belongs to Quick
 /// Connect, `pin` to a Plex profile.
@@ -47,6 +47,17 @@ const SHORTEST: usize = 8;
 /// The values one request signed in with, from its address and its headers. Never printed. The same rule as
 /// `AddressAccess.swift` of the Apple apps.
 pub(crate) struct SignIn(Vec<String>);
+
+/// Whether an address carries a sign-in in its query.
+pub fn carries_sign_in(url: &Url) -> bool {
+    !SignIn::of(&HttpRequest::new(Method::Get, url.clone())).is_empty()
+}
+
+/// Takes the sign-in of `first`, a request to the own server, out of the address of another one: what a redirect does, for an
+/// address the server names in its answer.
+pub fn without_sign_in(url: &mut Url, first: &HttpRequest) {
+    SignIn::of(first).leave_out(url);
+}
 
 /// `+` and a space are the same in a query; the values are compared with one of them.
 fn plain(value: &str) -> String {

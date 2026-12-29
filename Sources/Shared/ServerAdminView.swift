@@ -158,7 +158,7 @@ struct ServerAdminView: View {
             }
             if let text = page.notice {
                 Footer(Text(verbatim: text))
-                    .padding(.horizontal, Theme.margin(wide: wide))
+                    .footerSides()
                     .padding(.top, SwiftlyTokens.Spacing.md)
             }
         }
@@ -496,7 +496,7 @@ private struct ServerStreamView: View {
                     .foregroundStyle(Theme.font)
                     .lineLimit(1)
                     .padding(.horizontal, SwiftlyTokens.Spacing.xs)
-                    .background(Self.tint(badge.kind), in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.coverMini, style: .continuous))
+                    .background(Self.tint(badge.kind), in: RoundedRectangle(cornerRadius: SwiftlyCorner.coverMini, style: .continuous))
             }
         }
     }
@@ -652,7 +652,7 @@ struct ServerLogsView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             ScrollViewReader { proxy in
                 ScrollView {
                     content

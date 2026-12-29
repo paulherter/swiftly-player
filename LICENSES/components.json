@@ -10,7 +10,7 @@
    {
     "titel": "What is used",
     "absaetze": [
-     "Apple (iPhone, iPad, Mac, Apple TV): the app plays with AetherEngine 7.58.0 (GNU LGPL version 3 with the Apple Store / DRM exception of the project). AetherEngine is linked statically and unmodified. It uses FFmpeg n8.1.3 from FFmpegBuild 3.13.0, delivered as dynamic frameworks under LGPL-2.1-or-later and replaceable by your own build. It further uses libdovi (MIT) and LibTrueHD (MIT, with the Apache-2.0 truehd and oamd crates).",
+     "Apple (iPhone, iPad, Mac, Apple TV): the app plays with AetherEngine 7.58.0 (GNU LGPL version 3 with the Apple Store / DRM exception of the project). AetherEngine is linked statically and was modified by Swiftly Player on 2026-12-29. It uses FFmpeg n8.1.3 from FFmpegBuild 3.13.0, delivered as dynamic frameworks under LGPL-2.1-or-later and replaceable by your own build. It further uses libdovi (MIT) and LibTrueHD (MIT, with the Apache-2.0 truehd and oamd crates).",
      "Android and Android TV: the app plays with Media3 / ExoPlayer (Apache-2.0) and an FFmpeg 6.0.1 audio decoder extension built by Swiftly from the official release without patches, as separate shared libraries (LGPL-2.1-or-later).",
      "Windows: libmpv-2.dll from the zhongfly/mpv-winbuild release 2026-11-05-3138fc8eea, unmodified. Linux: the libmpv of your system, loaded dynamically."
     ]
@@ -18,7 +18,7 @@
    {
     "titel": "Source code",
     "absaetze": [
-     "AetherEngine: https://github.com/superuser404notfound/AetherEngine, tag 7.58.0 (revision 7ea27bff8d8fb4a457d6e0042b0537eb31253583). Swiftly uses it without changes.",
+     "AetherEngine: https://github.com/superuser404notfound/AetherEngine, tag 7.58.0 (revision 7ea27bff8d8fb4a457d6e0042b0537eb31253583). Swiftly uses a modified copy (H.264 in AVI is shown in display order); its complete source and the list of changes are in Packages/AetherEngine in https://github.com/paulherter/swiftly-player.",
      "FFmpegBuild: https://github.com/superuser404notfound/FFmpegBuild, tag 3.13.0 (revision 9282e592b81d9aa1d699dcc70d46cf6b4d66b55f). Its build.sh fetches FFmpeg n8.1.3 (https://github.com/FFmpeg/FFmpeg, tag n8.1.3) and applies the patches in its patches folder.",
      "libdovi: https://github.com/superuser404notfound/LibDovi, tag 2.1.0. LibTrueHD: https://github.com/superuser404notfound/LibTrueHD, tag 3.2.1, with the truehdd source at https://github.com/superuser404notfound/truehdd, commit 33bae1657ceb25b5fe0347f42c544c3414e2760e.",
      "Android: the FFmpeg 6.0.1 tarball https://ffmpeg.org/releases/ffmpeg-6.0.1.tar.xz, the script Werkzeuge/media3-ffmpeg-bauen.sh and the Media3 source (https://github.com/androidx/media, tag 1.9.4, module decoder_ffmpeg) are used; the script is in https://github.com/paulherter/swiftly-player.",
@@ -29,7 +29,7 @@
    {
     "titel": "Your rights and written offer",
     "absaetze": [
-     "You may replace the FFmpeg frameworks (Apple), the FFmpeg shared libraries (Android) and libmpv-2.dll (Windows) with your own builds of the same versions, and you may modify and redistribute these LGPL components under the terms of their licenses. For the Apple and Android apps this means repackaging and signing the app yourself from the published Swiftly source.",
+     "You may replace the FFmpeg frameworks (Apple), the FFmpeg shared libraries (Android) and libmpv-2.dll (Windows) with your own builds of the same versions, and you may modify and redistribute these LGPL components under the terms of their licenses. For the Apple and Android apps this means repackaging and signing the app yourself from the published Swiftly source. To exchange AetherEngine, change or replace the folder Packages/AetherEngine in that source (or name the original package https://github.com/superuser404notfound/AetherEngine, tag 7.58.0, in Packages/SwiftlyAether/Package.swift) and build the app with Xcode as described in Documentation/Building.md; it is compiled from source and linked with the app.",
      "On request we provide the complete corresponding source code of the LGPL components named above on a data medium. Send the request, with the version and platform you have, to info@swiftlyplayer.com."
     ]
    },
@@ -126,7 +126,7 @@
     "GPL-3.0.txt"
    ],
    "gruppe": "player",
-   "notiz": "Playback engine on Apple platforms, linked statically into the app unmodified. License: GNU LGPL version 3 with the Apple Store / DRM exception of the project (text in LGPL-3.0-AetherEngine-exception.txt). The exception covers AetherEngine only, not its dependencies. Source: the tag linked here; see the source section above."
+   "notiz": "Playback engine on Apple platforms, linked statically into the app, modified by Swiftly Player on 2026-12-29 (H.264 in AVI is shown in display order). License: GNU LGPL version 3 with the Apple Store / DRM exception of the project (text in LGPL-3.0-AetherEngine-exception.txt). The exception covers AetherEngine only, not its dependencies. Source: Packages/AetherEngine in https://github.com/paulherter/swiftly-player, based on the tag linked here; see the source section above."
   },
   {
    "id": "ffmpegbuild",
@@ -224,27 +224,9 @@
    "notiz": "Not bundled: the app uses the libmpv that your system provides. Its source code comes from your distribution."
   },
   {
-   "id": "lottie-ios",
-   "name": "Lottie (lottie-ios)",
-   "version": "4.6.1",
-   "spdx": "Apache-2.0",
-   "urheber": "Airbnb, Inc.",
-   "quelle": "https://github.com/airbnb/lottie-ios",
-   "plattformen": [
-    "ios",
-    "ipados",
-    "macos",
-    "tvos"
-   ],
-   "texte": [
-    "Apache-2.0.txt"
-   ],
-   "gruppe": "app"
-  },
-  {
    "id": "inter",
    "name": "Inter (typeface)",
-   "version": "Inter-SemiBold.ttf (18pt SemiBold); on Linux, Windows and Android also InterVariable.ttf",
+   "version": "Inter-SemiBold.ttf (18pt SemiBold, subtitles); on Apple, Linux and Windows also InterVariable.ttf",
    "spdx": "OFL-1.1",
    "urheber": "The Inter Project Authors",
    "quelle": "https://github.com/rsms/inter",
@@ -255,7 +237,8 @@
     "tvos",
     "linux",
     "windows",
-    "android"
+    "android",
+    "androidtv"
    ],
    "texte": [
     "OFL-1.1-Inter.txt"
@@ -274,7 +257,10 @@
     "ipados",
     "macos",
     "tvos",
-    "android"
+    "android",
+    "androidtv",
+    "linux",
+    "windows"
    ],
    "texte": [
     "OFL-1.1-Onest.txt"
@@ -283,7 +269,7 @@
   },
   {
    "id": "rust-core",
-   "name": "Rust libraries of the Swiftly core (about 600 crates)",
+   "name": "Rust libraries of the Swiftly core (about 500 crates)",
    "version": "as locked in Cargo.lock; full list in rust-crates.txt",
    "spdx": "MIT, Apache-2.0, MPL-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MIT-0 (per crate)",
    "urheber": "The authors of each crate (named in each crate's own license text)",
@@ -318,12 +304,78 @@
     "tvos",
     "android",
     "linux",
-    "windows"
+    "windows",
+    "androidtv"
    ],
    "texte": [
     "ISC-Lucide.txt"
    ],
    "gruppe": "app"
+  },
+  {
+   "id": "jellyfin-logo",
+   "name": "Jellyfin logo",
+   "version": "banner-dark.svg and icon-transparent.svg of jellyfin-ux 69a2b7b",
+   "spdx": "CC-BY-SA-4.0",
+   "urheber": "The Jellyfin contributors (listed in the project's CONTRIBUTORS.md)",
+   "quelle": "https://github.com/jellyfin/jellyfin-ux/tree/69a2b7b1237732a134dd501ff55b9404cf2d1601/branding/SVG",
+   "plattformen": [
+    "ios",
+    "ipados",
+    "macos",
+    "tvos",
+    "android",
+    "androidtv",
+    "windows",
+    "linux"
+   ],
+   "texte": [
+    "CC-BY-SA-4.0.txt"
+   ],
+   "gruppe": "app",
+   "notiz": "Part of the Jellyfin project (https://jellyfin.media). Used unmodified, only scaled, where it stands for a Jellyfin server; on Android converted to a vector drawable with the same shapes and colours, on Windows and Linux to a PNG. The converted files are under CC-BY-SA-4.0 too."
+  },
+  {
+   "id": "plex-logo",
+   "name": "Plex logo",
+   "version": "plex-logo (for dark backgrounds)",
+   "spdx": "Plex trademark guidelines",
+   "urheber": "Plex, Inc.",
+   "quelle": "https://www.plex.tv/about/privacy-legal/plex-trademarks-and-guidelines/",
+   "plattformen": [
+    "ios",
+    "ipados",
+    "macos",
+    "tvos",
+    "android",
+    "androidtv",
+    "windows",
+    "linux"
+   ],
+   "texte": [],
+   "gruppe": "app",
+   "notiz": "The Plex logo is a trademark of Plex and used under a license. It stands for a Plex server and shows that the app is compatible with Plex. Swiftly Player is independent and not affiliated with or endorsed by Plex."
+  },
+  {
+   "id": "emby-logo",
+   "name": "Emby logo",
+   "version": "EmbyLogo and the word mark",
+   "spdx": "Trademark of Emby LLC",
+   "urheber": "Emby LLC",
+   "quelle": "https://emby.media",
+   "plattformen": [
+    "ios",
+    "ipados",
+    "macos",
+    "tvos",
+    "android",
+    "androidtv",
+    "windows",
+    "linux"
+   ],
+   "texte": [],
+   "gruppe": "app",
+   "notiz": "Name and logo belong to Emby LLC and stand for an Emby server only. Swiftly Player is independent and not affiliated with or endorsed by Emby."
   },
   {
    "id": "figma-squircle",
@@ -1368,10 +1420,26 @@
   {
    "id": "coil",
    "name": "Coil",
-   "version": "3.0.4",
+   "version": "3.7.0",
    "spdx": "Apache-2.0",
    "urheber": "Coil Contributors",
    "quelle": "https://github.com/coil-kt/coil",
+   "plattformen": [
+    "android",
+    "androidtv"
+   ],
+   "texte": [
+    "Apache-2.0.txt"
+   ],
+   "gruppe": "app"
+  },
+  {
+   "id": "haze",
+   "name": "Haze",
+   "version": "2.2.0",
+   "spdx": "Apache-2.0",
+   "urheber": "Chris Banes and the Haze project contributors",
+   "quelle": "https://github.com/chrisbanes/haze",
    "plattformen": [
     "android",
     "androidtv"
@@ -1398,8 +1466,8 @@
   },
   {
    "id": "okhttp",
-   "name": "OkHttp and Okio (via coil-network-okhttp)",
-   "version": "as resolved by Gradle",
+   "name": "OkHttp and Okio (via coil-network-okhttp and media3-datasource-okhttp)",
+   "version": "OkHttp 4.12.1, Okio 3.18.2",
    "spdx": "Apache-2.0",
    "urheber": "Square, Inc.",
    "quelle": "https://square.github.io/okhttp/",
@@ -1410,16 +1478,15 @@
    "texte": [
     "Apache-2.0.txt"
    ],
-   "gruppe": "app",
-   "pruefen": "Version not fixed in the source files; read from the Gradle tree in part 2."
+   "gruppe": "app"
   },
   {
-   "id": "lottie-android",
-   "name": "Lottie for Android",
-   "version": "6.5.2",
+   "id": "guava",
+   "name": "Guava (via Media3)",
+   "version": "33.3.1-android",
    "spdx": "Apache-2.0",
-   "urheber": "Airbnb, Inc.",
-   "quelle": "https://github.com/airbnb/lottie-android",
+   "urheber": "The Guava Authors",
+   "quelle": "https://github.com/google/guava",
    "plattformen": [
     "android",
     "androidtv"
@@ -1430,9 +1497,27 @@
    "gruppe": "app"
   },
   {
+   "id": "jna",
+   "name": "Java Native Access (JNA) with libffi",
+   "version": "5.19.1",
+   "spdx": "Apache-2.0 AND MIT",
+   "urheber": "The JNA project authors; libffi: Anthony Green, Red Hat, Inc. and others",
+   "quelle": "https://github.com/java-native-access/jna",
+   "plattformen": [
+    "android",
+    "androidtv"
+   ],
+   "texte": [
+    "Apache-2.0.txt",
+    "MIT.txt"
+   ],
+   "gruppe": "app",
+   "notiz": "JNA is offered under Apache-2.0 or LGPL-2.1-or-later; Swiftly uses it under Apache-2.0. Its native library libjnidispatch contains libffi (MIT)."
+  },
+  {
    "id": "kotlin",
    "name": "Kotlin standard library and kotlinx.coroutines",
-   "version": "Kotlin 2.0.21; coroutines 1.10.2",
+   "version": "Kotlin 2.4.21; coroutines 1.10.2",
    "spdx": "Apache-2.0",
    "urheber": "JetBrains s.r.o. and Kotlin Programming Language contributors",
    "quelle": "https://kotlinlang.org",
@@ -1447,8 +1532,8 @@
   },
   {
    "id": "androidx",
-   "name": "AndroidX (core-ktx 1.16.0, lifecycle-runtime-ktx 2.9.2, activity-compose 1.10.1, tvprovider 1.0.0) and Jetpack Compose (BOM 2024.09.00: ui, foundation, material3)",
-   "version": "see the parentheses in the name",
+   "name": "AndroidX and Jetpack Compose (ui, foundation, material3)",
+   "version": "Compose 1.13.1, material3 1.5.0, core 1.19.1, activity 1.13.0, lifecycle 2.11.0, tvprovider 1.0.0",
    "spdx": "Apache-2.0",
    "urheber": "The Android Open Source Project",
    "quelle": "https://developer.android.com/jetpack/androidx",
@@ -1463,7 +1548,7 @@
   },
   {
    "id": "play-review",
-   "name": "Google Play In-App Review (review-ktx)",
+   "name": "Google Play In-App Review (review, review-ktx)",
    "version": "2.0.2",
    "spdx": "LicenseRef-Google-Play-Terms",
    "urheber": "Google LLC",
@@ -1474,16 +1559,45 @@
    ],
    "texte": [],
    "gruppe": "app",
-   "notiz": "Proprietary, under Google's terms for the Play Core SDK.",
-   "pruefen": "Check in part 2 whether it is in non-Play builds and what text to show."
+   "notiz": "Not free software: under Google's Play Core Software Development Kit Terms of Service (https://developer.android.com/guide/playcore/license)."
   },
   {
-   "id": "swift-java",
-   "name": "swift-java (swiftkit-core, JNI bridge) and the Swift runtime on Android",
-   "version": "swift-java 0.6.0; swiftkit-core without a fixed version in Gradle",
+   "id": "play-billing",
+   "name": "Google Play Billing Library",
+   "version": "9.1.0",
+   "spdx": "LicenseRef-Android-SDK-License",
+   "urheber": "Google LLC",
+   "quelle": "https://developer.android.com/google/play/billing",
+   "plattformen": [
+    "android",
+    "androidtv"
+   ],
+   "texte": [],
+   "gruppe": "app",
+   "notiz": "Only in the version from Google Play. Not free software: under Google's Android Software Development Kit License (https://developer.android.com/studio/terms.html)."
+  },
+  {
+   "id": "play-services",
+   "name": "Google Play services client libraries (base, basement, tasks, location, places-placereport)",
+   "version": "base 18.5.0, basement 18.9.0, tasks 18.2.0, location 19.0.0, places-placereport 17.0.0",
+   "spdx": "LicenseRef-Android-SDK-License",
+   "urheber": "Google LLC",
+   "quelle": "https://developers.google.com/android/guides/setup",
+   "plattformen": [
+    "android",
+    "androidtv"
+   ],
+   "texte": [],
+   "gruppe": "app",
+   "notiz": "Not free software: under Google's Android Software Development Kit License (https://developer.android.com/studio/terms.html). They come with the In-App Review and Billing libraries."
+  },
+  {
+   "id": "google-transport",
+   "name": "Google data transport and Firebase encoders (used by Play Billing)",
+   "version": "transport 3.1.8, encoders 17.0.0",
    "spdx": "Apache-2.0",
-   "urheber": "Apple Inc. and the Swift.org project authors",
-   "quelle": "https://github.com/swiftlang/swift-java",
+   "urheber": "Google LLC",
+   "quelle": "https://github.com/firebase/firebase-android-sdk",
    "plattformen": [
     "android",
     "androidtv"
@@ -1492,12 +1606,11 @@
     "Apache-2.0.txt"
    ],
    "gruppe": "app",
-   "notiz": "The Swift runtime and Foundation are Apache-2.0 with the Runtime Library Exception.",
-   "pruefen": "Package.resolved also lists swift-collections 1.6.0, swift-log 1.15.1, swift-system 1.8.1, swift-java-jni-core 0.5.1, swift-subprocess 0.4.0, swift-syntax 603.0.2, swift-argument-parser 1.8.2 (Apache-2.0); which of them reach the app: part 2."
+   "notiz": "Only in the version from Google Play."
   },
   {
    "id": "media3",
-   "name": "Android: Media3 / ExoPlayer (media3-exoplayer, media3-ui, media3-decoder; the only player engine on Android)",
+   "name": "Android: Media3 / ExoPlayer (media3-exoplayer, media3-ui, media3-decoder, media3-datasource-okhttp; the only player engine on Android)",
    "version": "1.9.4",
    "spdx": "Apache-2.0",
    "urheber": "The Android Open Source Project",
@@ -1536,16 +1649,12 @@
    "spdx": "LGPL-2.1-or-later",
    "urheber": "The GTK Team, The GNOME Project and the authors of the bundled libraries",
    "quelle": "https://www.gtk.org",
-   "plattformen": [
-    "windows",
-    "linux"
-   ],
+   "plattformen": [],
    "texte": [
     "LGPL-2.1-or-later.txt"
    ],
-   "gruppe": "app",
-   "notiz": "Every bundled library carries its own license, mostly LGPL-2.1+, MIT or BSD.",
-   "pruefen": "Windows bundles the DLLs of the gvsbuild release after removing unused ones; list them in part 2."
+   "gruppe": "frueher",
+   "notiz": "Every bundled library carries its own license, mostly LGPL-2.1+, MIT or BSD. Only in earlier versions for Windows and Linux."
   },
   {
    "id": "swift-runtime",
@@ -1554,18 +1663,12 @@
    "spdx": "Apache-2.0",
    "urheber": "Apple Inc. and the Swift.org project authors",
    "quelle": "https://www.swift.org",
-   "plattformen": [
-    "windows",
-    "linux",
-    "android",
-    "androidtv"
-   ],
+   "plattformen": [],
    "texte": [
     "Apache-2.0.txt"
    ],
-   "gruppe": "app",
-   "notiz": "With the Runtime Library Exception.",
-   "pruefen": "Foundation brings libxml2 (MIT), libcurl (curl license) and ICU (Unicode-3.0); list in part 2."
+   "gruppe": "frueher",
+   "notiz": "With the Runtime Library Exception. Only in earlier versions for Windows and Linux."
   },
   {
    "id": "rlottie",
@@ -1574,16 +1677,12 @@
    "spdx": "MIT",
    "urheber": "Samsung Electronics Co., Ltd. and the rlottie authors",
    "quelle": "https://github.com/Samsung/rlottie",
-   "plattformen": [
-    "windows",
-    "linux"
-   ],
+   "plattformen": [],
    "texte": [
     "MIT.txt"
    ],
-   "gruppe": "app",
-   "notiz": "Some parts (for example freetype excerpts, pixman) carry other licenses upstream.",
-   "pruefen": "Check in part 2."
+   "gruppe": "frueher",
+   "notiz": "Some parts (for example freetype excerpts, pixman) carry other licenses upstream. Only in earlier versions for Windows and Linux."
   },
   {
    "id": "epoxy",
@@ -1592,15 +1691,12 @@
    "spdx": "MIT",
    "urheber": "The Khronos Group Inc., Intel Corporation and the libepoxy authors",
    "quelle": "https://github.com/anholt/libepoxy",
-   "plattformen": [
-    "linux",
-    "windows"
-   ],
+   "plattformen": [],
    "texte": [
     "MIT.txt"
    ],
-   "gruppe": "app",
-   "pruefen": "Check in part 2 whether it ships on Windows."
+   "gruppe": "frueher",
+   "notiz": "Only in earlier versions for Windows and Linux."
   }
  ]
 }

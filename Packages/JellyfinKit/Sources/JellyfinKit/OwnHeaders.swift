@@ -183,7 +183,10 @@ public enum OwnHeaders {
     /// Write a known list into a request, for Seerr, whose headers hang on the
     /// account and are not in the table.
     public static func apply(_ headers: [OwnHeader], on petition: inout URLRequest) {
-        for k in cleaned(headers) { petition.setValue(k.value, forHTTPHeaderField: k.name) }
+        for k in cleaned(headers) {
+            AddressAccess.ownHeader(k.name, k.value)
+            petition.setValue(k.value, forHTTPHeaderField: k.name)
+        }
     }
 
     // MARK: Forgetting

@@ -105,18 +105,31 @@ fun posterGap(wide: Boolean): Dp = Theme.tileSpacing
 /** Room under the top row on a page without a title line: the first row of the page starts this far below the field. */
 val PadTitlelessBottom = 16.dp
 
+/** The sidebar's rows, top to bottom (iOS `Sidebar.padBar`, the same on Mac, Windows and Linux). */
+internal fun sidebarRows(liveOn: Boolean, downloads: Boolean, requests: Boolean): List<Region> = buildList {
+    add(Region.Start); add(Region.Movies); add(Region.Series)
+    if (liveOn) add(Region.LiveTv)
+    if (downloads) add(Region.Downloads)
+    if (requests) add(Region.Requests)
+}
+
 /**
- * **The sidebar** (iOS `Sidebar.padBar`): Start, Movies, Series, Live TV where the server has it, Requests while Seerr is connected (an area like the others);
- * under them the bookmarks. Search and the profile stand in the page's top row. What plays elsewhere and the open groups keep their badge at the foot.
+ * Whether the window has its own way to Downloads. Wide: the sidebar's row, there while the switch is on and the account may load ([mayLoad],
+ * `Settings.downloadButtonShow`); Live TV has a row of its own and takes nothing away. Narrow: the bar's tab hangs on the switch alone, and Live TV takes
+ * its slot. What was loaded before stays reachable from the profile either way.
+ */
+internal fun downloadsHasEntry(wide: Boolean, switchedOn: Boolean, mayLoad: Boolean, liveOn: Boolean): Boolean =
+    if (wide) mayLoad else switchedOn && !liveOn
+
+/**
+ * **The sidebar** (iOS `Sidebar.padBar`): Start, Movies, Series, Live TV where the server has it, Downloads while they are switched on and the account may
+ * load, Requests while Seerr is connected (an area like the others); under them the bookmarks. Search and the profile stand in the page's top row.
+ * What plays elsewhere and the open groups keep their badge at the foot.
  */
 @Composable
 fun PadSidebar(app: SwiftlyApplication, section: Region, away: Boolean, marked: String?, liveOn: Boolean, select: (Region) -> Unit, open: (Destination) -> Unit,
                modifier: Modifier = Modifier) {
-    val rows = buildList {
-        add(Region.Start); add(Region.Movies); add(Region.Series)
-        if (liveOn) add(Region.LiveTv)
-        if (app.seerrConnected.value) add(Region.Requests)
-    }
+    val rows = sidebarRows(liveOn, app.settings.downloadButtonShow, app.seerrConnected.value)
     val items = rows.map { b ->
         val on = b == section && !away
         SwiftlyTabItem(id = b.name, title = translated(b.title),
@@ -126,7 +139,7 @@ fun PadSidebar(app: SwiftlyApplication, section: Region, away: Boolean, marked: 
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + PadTopRowGap + Theme.headerTop
     SwiftlyTabBar(
         SwiftlyTabBarMode.Sidebar, listOf(SwiftlyTabSection(items = items)),
-        selected = if (away || marked != null || section == Region.Search || section == Region.Downloads || section == Region.Watchlist) null else section.name,
+        selected = if (away || marked != null || section !in rows) null else section.name,
         modifier = modifier, look = SwiftlyTabLook(accent = Theme.accent, ground = Theme.reason), topInset = top,
         below = if (app.settings.watchlist) { { PadBookmarks(app, marked, open) } } else null,
         select = { id -> select(Region.valueOf(id)) },

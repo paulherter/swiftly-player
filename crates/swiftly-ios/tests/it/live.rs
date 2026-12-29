@@ -48,8 +48,8 @@ impl Drop for Fixture {
 
 // The goldens are written on Linux (CI runs Linux and macOS). The vector rasteriser rounds a few icon edge pixels
 // differently per OS, so on macOS a difference above 2 levels may touch at most 0.05 % of the pixels and none may exceed
-// 16 levels; other systems keep the 12 level tolerance (same rule as the desktop form goldens).
-const TOLERANCE: u8 = if cfg!(target_os = "macos") { 16 } else { 12 };
+// 16 levels; other systems allow 2 levels (same rule as the desktop form goldens).
+const TOLERANCE: u8 = if cfg!(target_os = "macos") { 16 } else { 2 };
 const MAC_PIXEL_SHARE: f64 = 0.0005;
 
 fn golden(name: &str, img: &RgbaImage) {
@@ -73,7 +73,7 @@ fn golden(name: &str, img: &RgbaImage) {
         "golden {name}: max diff {max}, differing {:.4} %",
         share * 100.0
     );
-    if let (true, Some(dir)) = (max > TOLERANCE, std::env::var_os("GOLDEN_ACTUAL_DIR")) {
+    if let (true, Some(dir)) = (max > 0, std::env::var_os("GOLDEN_ACTUAL_DIR")) {
         let _ = img.write_png(&PathBuf::from(dir).join(format!("{name}.png")));
     }
     let share_ok = !cfg!(target_os = "macos") || max <= 2 || share <= MAC_PIXEL_SHARE;

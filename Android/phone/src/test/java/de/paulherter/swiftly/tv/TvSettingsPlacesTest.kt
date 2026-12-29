@@ -46,6 +46,12 @@ class TvSettingsPlacesTest {
         assertEquals(2, tvSettingsGroups(page(PageId.SERVER_SYNC, "x", section("", null, "serverInfo")), advanced).size)
     }
 
+    /** The core's page always says "Keine": the row names what this device keeps for the server. */
+    @Test fun theHeaderRowNamesTheDevicesOwnNumber() {
+        assertEquals("2", ownHeadersShown(2, "Keine"))
+        assertEquals("Keine", ownHeadersShown(0, "Keine"))
+    }
+
     @Test fun everyRowButTheHomeOnesHasASymbol() {
         assertEquals(null, tvRowGlyph(PageId.HOME, row("neuGetrennt", "square.split.2x1")))
         assertEquals(Glyph.Gauge, tvRowGlyph(PageId.PLAYBACK, row("quality", "slider.horizontal.3")))

@@ -12,6 +12,7 @@ final class PartsTargetsTests: XCTestCase {
         XCTAssertEqual(minTarget, 44)
         XCTAssertGreaterThanOrEqual(SwiftlyPageTabs.hitHeight, minTarget)
         XCTAssertGreaterThanOrEqual(SwiftlyChipStyle.hitHeight, minTarget)
+        XCTAssertGreaterThanOrEqual(SwiftlyPlayerTheme.pillXTarget, minTarget)
         // The menu passes `row - 14` (30 on a 44 row); the segment still ends up 44 with its padding.
         for requested: CGFloat in [20, 30, SwiftlyTokens.Size.segment - 2 * SwiftlyPartsTheme.segmentInset] {
             XCTAssertGreaterThanOrEqual(SwiftlySegmented<String>.tapHeight(requested) + 2 * SwiftlySegmented<String>.inset, minTarget)
@@ -40,6 +41,16 @@ final class PartsTargetsTests: XCTestCase {
         let view = SwiftlyChip(label, selected: false, device: .phone) {}
             .environment(\.dynamicTypeSize, size)
         return NSHostingView(rootView: view).fittingSize
+    }
+
+    /// F-592: the X takes its own column beside the words, so its target does not lie over them.
+    @MainActor func testTheSkipPillsXHasItsOwnColumn() {
+        func width(_ dismiss: (() -> Void)?) -> CGFloat {
+            let pill = SwiftlyPlayerSkipPill(label: "Intro", startsIn: nil, icon: { name, _ in Image(systemName: name) },
+                                             action: {}, dismiss: dismiss)
+            return NSHostingView(rootView: pill).fittingSize.width
+        }
+        XCTAssertEqual(width({}) - width(nil), SwiftlyPlayerTheme.pillXTarget - SwiftlyTokens.Size.playerPillTrail, accuracy: 1)
     }
 
     @MainActor func testChipsStayOneLineAtEverySize() {

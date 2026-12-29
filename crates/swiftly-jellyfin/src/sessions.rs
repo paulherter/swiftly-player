@@ -3,6 +3,8 @@
 //! :1145-1190, RemoteControl.swift:461) and the messages that arrive on `/socket`
 //! (RemoteControl.swift:389-455).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use swiftly_model::Item;
@@ -10,6 +12,15 @@ use swiftly_net::{ErrorKind, Method, TransportReason};
 use url::Url;
 
 use crate::client::{JellyfinClient, Query};
+
+/// Swiftly Connect on this device: whether the capabilities report offers the session to the other devices. One switch for the
+/// process, because every report (connect, poll answer, start of a film) has to say the same.
+static SWIFTLY_CONNECT: AtomicBool = AtomicBool::new(true);
+
+/// Sets Swiftly Connect for every following [`JellyfinClient::report_capabilities`]; the host calls it before the first report.
+pub fn set_swiftly_connect(on: bool) {
+    SWIFTLY_CONNECT.store(on, Ordering::SeqCst);
+}
 
 /// Ticks per second.
 const TICKS: f64 = 10_000_000.0;
@@ -306,12 +317,12 @@ impl<T: swiftly_net::HttpTransport> JellyfinClient<T> {
     }
 
     /// `POST Sessions/Capabilities/Full`: without it the session shows up in the dashboard
-    /// but cannot be controlled (RemoteControl.swift:461).
+    /// but cannot be controlled (RemoteControl.swift:461). With Swiftly Connect off it says so itself: no other device offers it.
     pub async fn report_capabilities(&self) -> Result<(), ErrorKind> {
         let body = Self::json_body(&json!({
             "PlayableMediaTypes": ["Video", "Audio"], // l10n:keep (Jellyfin/Plex protocol value)
             "SupportedCommands": SUPPORTED_COMMANDS,
-            "SupportsMediaControl": true,
+            "SupportsMediaControl": SWIFTLY_CONNECT.load(Ordering::SeqCst),
             "SupportsPersistentIdentifier": true,
         }))?;
         let req = self.request(

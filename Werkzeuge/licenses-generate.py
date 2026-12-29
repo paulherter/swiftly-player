@@ -48,7 +48,7 @@ def generate(doc):
         for p in since["absaetze"]:
             z.append(p + "\n")
     groups = [("player", "Player"), ("app", "Application, fonts and Rust core"),
-               ("frueher", "Earlier versions: VLCKit and libVLC"),
+               ("frueher", "Earlier versions"),
                ("frueher-in-vlckit", "Earlier versions: libraries built into VLCKit (Apple)")]
     for g, title in groups:
         rows = [b for b in doc["bausteine"] if b["gruppe"] == g]

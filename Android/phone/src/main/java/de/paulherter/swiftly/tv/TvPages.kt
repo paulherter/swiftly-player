@@ -107,7 +107,7 @@ fun firstFocus(ready: Boolean = true): FocusRequester {
         // Apple TV: choosing Filme or Serien in the tab bar leaves the focus in the tab bar (`TvTabHold`).
         if (heldByTab || TvTabHold.active) return@LaunchedEffect
         androidx.compose.runtime.withFrameNanos { }
-        if (runCatching { f.requestFocus(); true }.getOrDefault(false)) return@LaunchedEffect
+        if (f.findsTarget()) return@LaunchedEffect
         delay(2 * TvTheme.focusDeadline); runCatching { f.requestFocus() }
     }
     return f
@@ -152,7 +152,7 @@ fun TvTitleTile(k: GridTile, open: (Destination) -> Unit, modifier: Modifier = M
     // The progress on every portrait tile (tvOS `LibraryView`: `progress: playedPercentage`).
     TvTile(k.poster, k.title, if (withUnderRow) underRow else null, progress = k.progress, mark = k.mark, markCount = k.markCount,
            lengthy = menu?.let { m -> { m(de.paulherter.swiftly.TileMenuRequest(k.id, k.title, k.type, k.poster, false, k.subline,
-               watchKnown = true, watched = k.mark == "gesehen")) } },
+               resumeSeconds = k.positionSeconds, runtimeSeconds = k.runtimeSeconds, watchKnown = true, watched = k.mark == "gesehen")) } },
            modifier = modifier, focusChanged = focusChanged) { open(Destination(k.id, k.title, k.type)) }
 }
 
@@ -175,6 +175,8 @@ fun TvGrid(tiles: List<GridTile>, loadMore: () -> Unit = {}, focus: FocusRequest
              refilling: Boolean = false, spot: TvGridSpot? = null,
              /** Passed in where the page scrolls the grid itself (the letter strip). */
              lattice: androidx.compose.foundation.lazy.grid.LazyGridState = rememberLazyGridState(),
+             /** The next page did not come: "Erneut versuchen" stands below the last row and asks through [loadMore]. */
+             moreFailed: Boolean = false,
              header: @Composable () -> Unit, more: LazyGridScope.() -> Unit = {}) {
     // **Back means back to where one was** (tvOS: `lastAtTitle`). The grid keeps its scroll
     // position via `rememberLazyGridState` (saveable, `TvMain` restores the page), but `focus` was
@@ -190,20 +192,27 @@ fun TvGrid(tiles: List<GridTile>, loadMore: () -> Unit = {}, focus: FocusRequest
     // made in composition, before the old tile is disposed and focus drops: the same tile, else the one at its place
     // (`idAfterReload`); `wanted` then attaches a requester to it and the effect asks for focus as soon as it is attached.
     val track = remember { object { var held = false; var heldId: String? = null; var ids = emptyList<String>() } }
-    val ids = tiles.map { it.id }
-    val plan = remember(ids) { (if (track.held) idAfterReload(track.heldId, track.ids, ids) else null).also { track.ids = ids } }
+    val ids = tiles.map { it.rowKey }
+    // The focus on "Erneut versuchen": the button goes with the page it brought, the focus moves on to that page's first tile.
+    var moreHeld by remember { mutableStateOf(false) }
+    val moreShown = tiles.isNotEmpty() && (moreFailed || (moreHeld && (paged?.fetching == true || paged?.reloading == true)))
+    val plan = remember(ids, moreShown) {
+        val old = track.ids
+        (if (track.held) (if (ids != old) idAfterReload(track.heldId, old, ids) else null)
+         else if (moreHeld) tvAfterMore(old, ids, moreShown) else null).also { track.ids = ids }
+    }
     var wanted by remember { mutableStateOf<String?>(null) }
     val wantedFocus = remember { FocusRequester() }
-    LaunchedEffect(ids) {
+    LaunchedEffect(ids, moreShown) {
         val id = plan ?: return@LaunchedEffect
         wanted = id
         for (frame in 0 until 30) {
             withFrameNanos { }
             if (track.held && track.heldId == id) break
-            if (runCatching { wantedFocus.requestFocus() }.isSuccess) break
+            if (wantedFocus.findsTarget()) break
         }
     }
-    val focusIndex = comeBack?.let { id -> tiles.indexOfFirst { it.id == id } }?.takeIf { it >= 0 } ?: 0
+    val focusIndex = comeBack?.let { id -> tiles.indexOfFirst { it.rowKey == id } }?.takeIf { it >= 0 } ?: 0
     // The tile Left from the letter rail lands on: the one focused last when it is in view, else the first in view
     // (the requester must sit on a composed tile, or Left is swallowed).
     val landing by remember(tiles) {
@@ -240,21 +249,51 @@ fun TvGrid(tiles: List<GridTile>, loadMore: () -> Unit = {}, focus: FocusRequest
                 layout(placeable.width, placeable.height - trim) { placeable.place(0, 0) }
             }) { header() }
         }
-        items(tiles.size, key = { tiles[it].id }) { i ->
+        // The core's `rowKey`, as on the phone: a playlist may hold a title twice, and a key used twice closes the app.
+        items(tiles.size, key = { tiles[it].rowKey }) { i ->
             val k = tiles[i]
             // **No year under the title in Library/Watchlist** (`withUnderRow: false` on tvOS).
             TvTitleTile(k, open, (if (i == landing && focus != null) Modifier.focusRequester(focus) else Modifier)
-                                     .then(if (k.id == wanted) Modifier.focusRequester(wantedFocus) else Modifier)
+                                     .then(if (k.rowKey == wanted) Modifier.focusRequester(wantedFocus) else Modifier)
                                      .then(if (spot != null && i == spot.target) Modifier.focusRequester(spot.requester) else Modifier)
                                      .graphicsLayer { alpha = arrived.value * held.value },
                         withUnderRow = withUnderRow,
                         focusChanged = {
                             track.held = it
-                            if (it) { recent = k.id; track.heldId = k.id; spot?.focused = i } else if (spot?.focused == i) spot?.focused = null
+                            if (it) { recent = k.rowKey; track.heldId = k.rowKey; spot?.focused = i } else if (spot?.focused == i) spot?.focused = null
                         })
         }
         more()
+        // A failed "load more" is not an end: without this the grid simply stopped, as if there were no more titles.
+        if (moreShown) item(key = "nachladen", span = { GridItemSpan(maxLineSpan) }) {
+            Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
+                TvButton(translated("Erneut versuchen"), focusChanged = { moreHeld = it }, perform = loadMore)
+            }
+        }
     }
+    }
+}
+
+/** The first tile of the page that was added below [old]; null when none was. */
+internal fun tvFirstNew(old: List<String>, new: List<String>): String? = if (old.isEmpty()) null else new.getOrNull(old.size)
+
+/** Where the focus on "Erneut versuchen" goes: to the first new tile, or to the last one when the button goes without bringing any. */
+internal fun tvAfterMore(old: List<String>, new: List<String>, shown: Boolean): String? = tvFirstNew(old, new) ?: if (shown) null else new.lastOrNull()
+
+/** Where the focus starts in a list of its own (collections, playlists): on the row it left, else on the first. */
+internal fun tvListStart(keys: List<String>, left: String?): Int = keys.indexOf(left).coerceAtLeast(0)
+
+/** Remembers that the next page of a list did not come, for the lists whose state does not say it (tvOS `loadMoreFailed`). */
+internal class TvMorePages(private val list: de.paulherter.swiftly.PagedTiles) {
+    private var failedAt by mutableStateOf<Int?>(null)
+    /** Stays true while it is asked again, so the button keeps its focus. */
+    val failed: Boolean get() = list.stillMorePresent && failedAt == list.items.size
+    suspend fun ask(load: suspend () -> Unit) {
+        // A page that is already on its way answers for itself.
+        if (list.fetching || list.reloading) { load(); return }
+        val before = list.items.size
+        load()
+        failedAt = before.takeIf { list.items.size == before }
     }
 }
 
@@ -336,7 +375,7 @@ fun TvDisruption(app: SwiftlyApplication, cause: String?, address: String? = nul
                 retrying: Boolean = false, retry: (() -> Unit)? = null) {
     // The cause comes from the page's own state (`cause`: `homeFailure` or `failureWord`); a Seerr page (own `address`) keeps the plain wording.
     val failure = if (address == null) cause else null
-    val (heading, sentence) = de.paulherter.swiftly.homeTrouble(address ?: app.serverAddress(), failure)
+    val (heading, sentence) = de.paulherter.swiftly.homeTrouble(address ?: app.serverAddress(), failure, if (address == null) app.activeServer() else null)
     val why = de.paulherter.swiftly.PageFailure.of(failure)
     if (why == de.paulherter.swiftly.PageFailure.Refused) androidx.compose.runtime.LaunchedEffect(failure) { app.revokedFromPage() }
     TvEmpty(heading, sentence,
@@ -354,11 +393,12 @@ fun TvDisruption(app: SwiftlyApplication, cause: String?, address: String? = nul
 @Composable
 fun TvDisturbNotice(app: SwiftlyApplication, loads: Boolean, modifier: Modifier = Modifier, retry: () -> Unit) {
     val pulse = if (loads) LoadingPulse() else null
+    val (heading, sentence) = de.paulherter.swiftly.homeTrouble(app.serverAddress(), null, app.activeServer())
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(TvSpec.noticeGap)) {
         Symbol(Glyph.ServerRoute, TvSpec.noticeSymbol, Modifier.graphicsLayer { alpha = pulse?.value ?: 1f }, color = Theme.fontVeryQuiet)
         Column {
-            Text(translated("Server ist abgetaucht"), style = TvTheme.rail, color = Theme.fontText)
-            Text(translated("%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?", app.serverAddress()), style = TvTheme.body,
+            Text(heading, style = TvTheme.rail, color = Theme.fontText)
+            Text(sentence, style = TvTheme.body,
                  color = Theme.fontQuiet, modifier = Modifier.padding(top = TvSpec.noticeGap).widthIn(max = TvSpec.messageWidth))
             TvButton(translated("Erneut versuchen"), modifier = Modifier.padding(top = TvSpec.noticeGap), released = !loads, perform = retry)
         }
@@ -407,14 +447,16 @@ fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: 
     fun jump(letter: String, focusToo: Boolean) = jumps.start(run) {
         state.jumpTarget(app.rk, letter)?.let { tvGridTo(lattice, it, ride); if (focusToo) spot.take(it) }
     }
-    LaunchedEffect(lattice, shadeFrom) {
-        snapshotFlow { lattice.firstVisibleItemIndex > 0 || lattice.firstVisibleItemScrollOffset > shadeFrom }
-            .collect { TvLibraryScroll.scrolled = it }
+    TvShadesTabs(if (art == "movies") TvSection.Movies else TvSection.Series) {
+        lattice.firstVisibleItemIndex > 0 || lattice.firstVisibleItemScrollOffset > shadeFrom
     }
-    DisposableEffect(Unit) { onDispose { TvLibraryScroll.scrolled = false } }
+    // Back from a collection or a playlist the focus stands on it again (tvOS `lastAtTitle`); another choice starts at the top.
+    var lastList by rememberSaveable { mutableStateOf<String?>(null) }
+    val listBack = remember(state.choice) { lastList }
     Box(Modifier.fillMaxSize()) {
         TvGrid(if (collections) emptyList() else state.items, { run.launch { state.loadMore(app.rk) } }, focus, open, paged = state,
-                 loads = state.loads && !collections, withUnderRow = false, lattice = lattice, refilling = state.refilling, spot = spot, header = {
+                 loads = state.loads && !collections, withUnderRow = false, lattice = lattice, refilling = state.refilling, spot = spot,
+                 moreFailed = !collections && state.stillMorePresent && state.loadMoreFailed, header = {
             Column(Modifier.padding(top = TvTheme.contentTop)) {
                 // **A fixed height with and without capsules** (tvOS: `.frame(height: chipHeight)`): "Sammlungen"
                 // has no filter and sort, and the row would shift on switching.
@@ -427,6 +469,7 @@ fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: 
                                          state.offering.map { Choice(it.value, state.label(it.value)) },
                                          state.choice, categories = state.categories, fromFirst = true) { new ->
                             if (new != state.choice) {
+                                lastList = null
                                 state.select(new)
                                 run.launch { state.load(app.rk) }
                             }
@@ -472,19 +515,14 @@ fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: 
                 }
             }
         }, more = {
+            val start = tvListStart((if (state.playlistsSelected) state.playlistList else state.collectionList).map { it.rowKey }, listBack)
             if (state.playlistsSelected) itemsIndexed(state.playlistList, key = { _, s -> "liste" + s.rowKey }) { i, s ->
-                TvPlaylistTile(s, if (i == 0) Modifier.focusRequester(focus) else Modifier) {
+                TvPlaylistTile(s, if (i == start) Modifier.focusRequester(focus) else Modifier, focusChanged = { if (it) lastList = s.rowKey }) {
                     open(playlistTarget(s.id, s.name, art))
                 }
             } else if (collections) itemsIndexed(state.collectionList, key = { _, s -> "sammlung" + s.rowKey }) { i, s ->
-                TvCollectionTile(app, s, art, if (i == 0) Modifier.focusRequester(focus) else Modifier) {
+                TvCollectionTile(app, s, art, if (i == start) Modifier.focusRequester(focus) else Modifier, focusChanged = { if (it) lastList = s.rowKey }) {
                     open(collectionTarget(s.id, s.name, art))
-                }
-            }
-            // A failed "load more" is not an end: without this the grid simply stopped, as if there were no more titles.
-            else if (state.stillMorePresent && state.loadMoreFailed && state.items.isNotEmpty()) item(key = "nachladen", span = { GridItemSpan(maxLineSpan) }) {
-                Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
-                    TvButton(translated("Erneut versuchen"), perform = { state.loadMore(app.rk) })
                 }
             }
         })
@@ -534,14 +572,16 @@ internal fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choi
                              fromFirst: Boolean = false,
                              /** The trigger's own requester, so a row below can send Up to it. */
                              capsule: FocusRequester = remember { FocusRequester() }, select: (String) -> Unit) {
-    var opened by remember { mutableStateOf(false) }
+    val menu = rememberTvMenuFade(TV_SELECT_MS)
+    val opened = menu.opened
     // `exit = Cancel` also blocks programmatic `requestFocus` to the outside; `sharing` opens the
     // exit exactly for the way back to the capsule.
     val sharing = remember { booleanArrayOf(false) }
     fun close() {
+        if (!menu.opened) return
         sharing[0] = true
         runCatching { capsule.requestFocus() }
-        opened = false
+        menu.close()
     }
     val margin = with(LocalDensity.current) { TvTheme.edgePage.roundToPx() }
     val padding = with(LocalDensity.current) { TvTheme.panelGap.roundToPx() }
@@ -553,15 +593,16 @@ internal fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choi
         room = it.findRootCoordinates().size.height - bounds.bottom.toInt()
     }) {
         DisposableEffect(capsule) { onDispose { TvBarDown.unregister(capsule) } }
-        val toggle = { if (opened) close() else { sharing[0] = false; onOpened(); opened = true } }
+        val toggle = { if (menu.opened) close() else { sharing[0] = false; onOpened(); menu.open() } }
         if (seasonTitle) TvSeasonTitle(text, Modifier.focusRequester(capsule), active = opened, canFocus = canFocus || opened, perform = toggle)
         else TvCapsule(text, Modifier.focusRequester(capsule), symbol = symbol, active = opened, perform = toggle)
-        if (opened) {
+        if (menu.present) {
+            // While it fades out, Back is swallowed: it must not leave the page.
             BackHandler(onBack = { close() })
             val first = remember { FocusRequester() }
             // Opens on the current choice (the first row when none is chosen or several are ticked).
             val start = if (ticked == null && !fromFirst) entries.indexOfFirst { it.value == selected }.coerceAtLeast(0) else 0
-            LaunchedEffect(Unit) { delay(TvTheme.focusDeadline); runCatching { first.requestFocus() } }
+            LaunchedEffect(opened) { if (opened) { delay(TvTheme.focusDeadline); runCatching { first.requestFocus() } } }
             val status = remember(margin, padding) {
                 object : PopupPositionProvider {
                     override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize,
@@ -577,15 +618,12 @@ internal fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choi
             // **`focusable = true`: the panel is a window of its own** and only then receives keys. With
             // `false`, focus was on its first row but every direction key went to the window below: focus
             // jumped into the grid and nothing in the panel was selectable. Back closes it via
-            // `onDismissRequest`.
+            // `onDismissRequest`. Fading out it takes no key any more: they belong to the page again.
             Popup(popupPositionProvider = status, onDismissRequest = { close() },
-                  properties = PopupProperties(focusable = true)) {
-                val shown = remember { androidx.compose.animation.core.Animatable(0f) }
-                val fade = tvTween<Float>(TV_SELECT_MS)
-                LaunchedEffect(Unit) { shown.animateTo(1f, fade) }
-                CompositionLocalProvider(LocalWithinPanel provides true) {
+                  properties = PopupProperties(focusable = opened)) {
+                CompositionLocalProvider(LocalWithinPanel provides true, de.paulherter.swiftly.design.LocalFocusHold provides !opened) {
                     val most = with(LocalDensity.current) { room.toDp() } - TvTheme.panelGap - TvTheme.edgeTop
-                    Column(Modifier.graphicsLayer { alpha = shown.value }.width(if (circles) TvTheme.panelWidth else TvTheme.panelMenuWidth).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.raised)
+                    Column(Modifier.graphicsLayer { alpha = menu.alpha.value }.width(if (circles) TvTheme.panelWidth else TvTheme.panelMenuWidth).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.raised)
                             .border(0.5.dp, Theme.margin, smoothRoundedShape(TvTheme.cornerArea))
                             .heightIn(max = most.coerceAtLeast(TvTheme.rowsHeight * 3)).verticalScroll(rememberScrollState()).padding(TvTheme.panelInset)
                             // The panel's window gives its first row the focus when it gets it itself, sometimes only after the request
@@ -600,7 +638,7 @@ internal fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choi
                             TvMenuRow(e.text, check = if (circles) null else an, symbol = if (!circles) null else if (an) Glyph.CheckmarkCircleFilled else Glyph.Ring, selected = an && !circles,
                                     modifier = (if (i == start) Modifier.focusRequester(first) else Modifier)
                                         .semantics { this.selected = an }) {
-                                if (e.value !in inactive) {
+                                if (menu.opened && e.value !in inactive) {
                                     close()
                                     select(e.value)
                                 }
@@ -625,28 +663,58 @@ internal fun TvPanelCategory(over: String) {
          modifier = Modifier.padding(start = TvTheme.rowInner, end = TvTheme.rowInner, top = 12.dp, bottom = 4.dp))
 }
 
-/** How long a selection panel takes to appear (tvOS motion role `select`). */
+/** How long a selection panel takes to appear and to go (tvOS motion role `select`). */
 internal const val TV_SELECT_MS = 200
+
+/** A menu at its trigger: [opened] while it takes the keys, [present] while it is drawn, so also while it fades out. */
+@Stable
+internal class TvMenuFade {
+    var opened by mutableStateOf(false); private set
+    var present by mutableStateOf(false); private set
+    val alpha = androidx.compose.animation.core.Animatable(0f)
+    fun open() { opened = true; present = true }
+    fun close() { opened = false }
+    fun gone() { if (!opened) present = false }
+}
+
+/** Fades the menu in and out in [ms]; opened again on its way out it comes back from where it is. */
+@Composable
+internal fun rememberTvMenuFade(ms: Int): TvMenuFade {
+    val menu = remember { TvMenuFade() }
+    val fade = tvTween<Float>(ms)
+    LaunchedEffect(menu.opened) {
+        if (!menu.present) return@LaunchedEffect
+        menu.alpha.animateTo(if (menu.opened) 1f else 0f, fade)
+        menu.gone()
+    }
+    return menu
+}
 
 /** Mirrors `WatchlistView` on tvOS: a section of its own, because the TV has no downloads. */
 @Composable
-fun TvWatchlist(app: SwiftlyApplication, open: (Destination) -> Unit) {
+fun TvWatchlist(app: SwiftlyApplication, open: (Destination) -> Unit,
+                /** The section itself, under the tabs; false for the page of the same name. */
+                underTabs: Boolean = false) {
     val state = app.watchlist
     val run = rememberCoroutineScope()
     val genres = remember { selectionRead(KernRules.savedGenres()) }
     LaunchedEffect(state.genre, state.sorting) { state.load(app.rk) }
     de.paulherter.swiftly.WatchStateChange(app) { state.load(app.rk) }
     val focus = firstFocus(!state.loads)
-    TvGrid(state.items, { run.launch { state.loadMore(app.rk) } }, focus, open, paged = state, loads = state.loads, withUnderRow = false, header = {
+    val lattice = rememberLazyGridState()
+    // The shade under the tabs from the same distance as on Filme and Serien (tvOS `shadesTabs`: 90 pt).
+    val shadeFrom = with(LocalDensity.current) { tvDp(90f).roundToPx() }
+    TvShadesTabs(if (underTabs) TvSection.Watchlist else null) { lattice.firstVisibleItemIndex > 0 || lattice.firstVisibleItemScrollOffset > shadeFrom }
+    TvGrid(state.items, { run.launch { state.loadMore(app.rk) } }, focus, open, paged = state, loads = state.loads, withUnderRow = false, lattice = lattice, header = {
         Column(Modifier.padding(top = TvTheme.contentTop)) {
             // Built as on Filme and Serien (tvOS `WatchlistView.chipRail`): the kind as a capsule with its menu, the rule,
             // then sorting with its glyph, left; only the count on the right.
             Row(Modifier.height(TvTheme.chipHeight), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvTheme.chipRowGap)) {
                 TvCapsuleWithPanel(genres.firstOrNull { it.value == state.genre }?.text ?: genres.firstOrNull()?.text.orEmpty(), null,
-                                   genres.map { Choice(it.value, it.text) }, state.genre, circles = true) { state.genreSet(it) }
+                                   genres.map { Choice(it.value, it.text) }, state.genre, circles = true, fromFirst = true) { state.genreSet(it) }
                 TvChipDivider()
                 TvCapsuleWithPanel(Choices.text(Choices.sortings, state.sorting), Glyph.Sort,
-                                   Choices.sortings, state.sorting, circles = true) { state.sortingSet(it) }
+                                   Choices.sortings, state.sorting, circles = true, fromFirst = true) { state.sortingSet(it) }
                 Spacer(Modifier.weight(1f).widthIn(min = 20.dp))
                 if (state.total > 0) Text(translated("%lld Titel", state.total), style = TvTheme.small, color = Theme.fontVeryQuiet)
             }

@@ -34,7 +34,7 @@ mod livetv_tables;
 mod livetv_tests;
 mod mem;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -252,6 +252,8 @@ struct Inner {
     db: Mutex<Db>,
     mem: Mutex<Mem>,
     generations: Mutex<HashMap<Scope, (u64, u64)>>,
+    /// Scopes nothing is written to ([`EntityCache::close_scope`]).
+    closed: Mutex<HashSet<String>>,
     bytes: AtomicU64,
     recoveries: AtomicU64,
     listeners: Mutex<Vec<Listener>>,
@@ -412,6 +414,7 @@ impl EntityCache {
                 db: Mutex::new(Db { conn: Some(conn) }),
                 mem: Mutex::new(Mem::new(memory_budget)),
                 generations: Mutex::new(HashMap::new()),
+                closed: Mutex::new(HashSet::new()),
                 bytes: AtomicU64::new(bytes),
                 recoveries: AtomicU64::new(recovered),
                 listeners: Mutex::new(Vec::new()),
@@ -532,8 +535,10 @@ impl EntityCache {
 
     /// A ticket for a fetch that is about to start in `scope`.
     pub fn ticket(&self, scope: &Scope) -> Ticket {
-        let g = lock(&self.inner.generations);
-        let (generation, epoch) = g.get(scope).copied().unwrap_or((0, 0));
+        // Noted also when nothing is stored yet: a drop by name has to find it.
+        let (generation, epoch) = *lock(&self.inner.generations)
+            .entry(scope.clone())
+            .or_insert((0, 0));
         Ticket {
             scope: scope.clone(),
             generation,
@@ -545,10 +550,34 @@ impl EntityCache {
     fn check(&self, ticket: &Ticket) -> Result<bool, CacheError> {
         let g = lock(&self.inner.generations);
         let (generation, epoch) = g.get(&ticket.scope).copied().unwrap_or((0, 0));
-        if generation != ticket.generation {
+        drop(g);
+        if generation != ticket.generation || self.is_closed(&ticket.scope.0) {
             return Err(CacheError::StaleTicket);
         }
         Ok(epoch == ticket.epoch)
+    }
+
+    /// After a write: the scope may have been dropped between the check and the write. Then the write goes again.
+    fn still(&self, ticket: &Ticket) -> Result<(), CacheError> {
+        self.check(ticket)
+            .map(drop)
+            .inspect_err(|_| self.clear(&ticket.scope))
+    }
+
+    fn is_closed(&self, scope: &str) -> bool {
+        lock(&self.inner.closed).contains(scope)
+    }
+
+    /// Drops the scope, and nothing is written to it any more until [`open_scope`](Self::open_scope): also not by a fetch
+    /// that only starts now (a page that still stands loads again while its account signs out).
+    pub fn close_scope(&self, scope: &Scope) {
+        lock(&self.inner.closed).insert(scope.0.clone());
+        self.drop_scope(scope);
+    }
+
+    /// The scope is in use again (a new sign-in).
+    pub fn open_scope(&self, scope: &Scope) {
+        lock(&self.inner.closed).remove(&scope.0);
     }
 
     // ------------------------------------------------------------ entities
@@ -597,6 +626,7 @@ impl EntityCache {
                 );
             }
         }
+        self.still(ticket)?;
         self.evict_if_needed();
         Ok(())
     }
@@ -717,6 +747,7 @@ impl EntityCache {
             Ok(before.unwrap_or(0))
         })?;
         self.adjust_bytes(blob.len() as i64 - before);
+        self.still(ticket)?;
         self.evict_if_needed();
         let mut diff = old.as_ref().map_or_else(
             || ListDiff {
@@ -833,6 +864,11 @@ impl EntityCache {
             e.0 += 1;
             e.1 += 1;
         }
+        self.clear(scope);
+        self.notify(&CacheChange::ScopeDropped(scope.clone()));
+    }
+
+    fn clear(&self, scope: &Scope) {
         let _ = self.with_db(|c| {
             let tx =
                 rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
@@ -846,15 +882,19 @@ impl EntityCache {
             Ok(())
         });
         lock(&self.inner.mem).drop_scope(&scope.0);
-        self.notify(&CacheChange::ScopeDropped(scope.clone()));
     }
 
     /// [`drop_scope`](Self::drop_scope) for every scope whose name begins with `prefix`; how many there were. The file's
     /// write-ahead log is emptied as well, so nothing of them stays in it.
     pub fn drop_scopes_from(&self, prefix: &str) -> usize {
+        self.drop_scopes(&self.scopes_from(prefix))
+    }
+
+    /// The scopes whose name begins with `prefix`: with something stored, or with a fetch that took a ticket.
+    pub fn scopes_from(&self, prefix: &str) -> Vec<Scope> {
         // Through the primary keys, which begin with the scope: nothing else is read.
         let end = format!("{prefix}\u{10FFFF}");
-        let scopes: Vec<String> = self
+        let stored: Vec<String> = self
             .with_db(|c| {
                 c.prepare(
                     "SELECT DISTINCT scope FROM entity WHERE scope>=?1 AND scope<?2
@@ -865,13 +905,40 @@ impl EntityCache {
                 .collect()
             })
             .unwrap_or_default();
-        for scope in &scopes {
-            self.drop_scope(&Scope(scope.clone()));
+        let mut all: HashSet<Scope> = stored.into_iter().map(Scope).collect();
+        let generations = lock(&self.inner.generations);
+        all.extend(
+            generations
+                .keys()
+                .filter(|scope| scope.0.starts_with(prefix))
+                .cloned(),
+        );
+        all.into_iter().collect()
+    }
+
+    /// Drops these scopes; how many had something stored. A fetch that is under way in one of them stores nothing afterwards,
+    /// also when nothing of it was stored yet.
+    pub fn drop_scopes(&self, scopes: &[Scope]) -> usize {
+        let had = scopes.iter().filter(|s| self.has_rows(s)).count();
+        for scope in scopes {
+            self.drop_scope(scope);
         }
-        if !scopes.is_empty() {
+        if had > 0 {
             self.empty_log();
         }
-        scopes.len()
+        had
+    }
+
+    fn has_rows(&self, scope: &Scope) -> bool {
+        self.with_db(|c| {
+            c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM entity WHERE scope=?1) OR EXISTS(SELECT 1 FROM list WHERE scope=?1)
+                 OR EXISTS(SELECT 1 FROM blob WHERE scope=?1)",
+                params![scope.0],
+                |r| r.get(0),
+            )
+        })
+        .unwrap_or(false)
     }
 
     /// Writes the write-ahead log into the file and empties it.
@@ -973,6 +1040,10 @@ impl swiftly_library::Store for SqliteStore {
     fn write(&self, name: &str, data: &[u8]) {
         let now = self.cache.now();
         let _ = self.cache.with_db(|c| {
+            // Asked under the lock: a scope closes before its rows go.
+            if self.cache.is_closed(&self.scope) {
+                return Ok(0);
+            }
             c.execute(
                 "INSERT OR REPLACE INTO blob(scope,name,data,saved) VALUES(?1,?2,?3,?4)",
                 params![self.scope, name, data, now],

@@ -121,7 +121,7 @@ struct LibraryView: View {
             } else {
                 ScrollViewReader { reader in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Theme.capsuleRailPadding) {
+                    VStack(alignment: .leading, spacing: collection == nil && library == nil ? Theme.listChipGap : Theme.capsuleRailPadding) {
                         if let collection {
                             // The name comes from the server and is not translated, like the genre page title.
                             RailTitle(name: collection.name)
@@ -149,13 +149,12 @@ struct LibraryView: View {
                             }
                         }
                     }
-                    // The capsule row starts at `Theme.contentTop`, where the title starts on the home
-                    // page, minus the top safe area where the scroll area begins.
+                    // The capsule row starts at `Theme.listTop`, minus the top safe area where the scroll area begins.
                     // The collection page carries its name above and so starts like the genre page.
                     .padding(.top, collection != nil
                              ? Theme.headerOffsetDetail + 40 - Theme.edgeTop
                              : library == nil
-                             ? Theme.contentTop - Theme.edgeTop
+                             ? Theme.listTop - Theme.edgeTop
                              : Theme.edgeTop)
                     .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs)
                     // The system's focus fast-scroll bar is no scroll indicator at all: it belongs to the scroll view and
@@ -256,7 +255,7 @@ struct LibraryView: View {
                            selected: panelContent.selected,
                            category: panelCategory,
                            start: panelStart)
-                .transition(.opacity)
+                .transition(.tvPanel)
         }
         .animation(Theme.motion(SwiftlyMotion.select), value: openPanel)
         // The page disables itself, but the top bar is not its own: `MainView` must disable it,
@@ -526,7 +525,7 @@ struct LibraryView: View {
     @ViewBuilder
     private var empty: some View {
         if state.disrupted {
-            let words = state.trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"))
+            let words = state.trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"), at: model.session?.serverURL)
             SwiftlyStatusPage(
                 .offline, symbol: "externaldrive.badge.xmark",
                 title: words.title,
@@ -774,7 +773,7 @@ struct CollectionMosaic: View {
             }
         }
         .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: SwiftlyTVLook.poster, style: .continuous))
         .task(id: collection.id) {
             let found = await model.collectionPosters(collection, art: art)
             withAnimation(Theme.reveal) { title = Array((found ?? []).prefix(4)) }

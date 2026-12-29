@@ -52,6 +52,7 @@ pub fn parse_answer(bytes: &[u8]) -> Result<HttpResponse, ErrorKind> {
         headers,
         body: bytes[at.min(bytes.len())..].to_vec(),
         url,
+        elsewhere: false,
     })
 }
 

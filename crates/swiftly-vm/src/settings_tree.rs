@@ -12,7 +12,6 @@ use swiftly_jellyfin::ServerKind;
 use swiftly_l10n::{Arg, Translator};
 use swiftly_rules::playback_levels::MOBILE_LIMIT_FOLLOWS_WIFI;
 use swiftly_rules::playback_selection::{BITRATE_LEVELS, audio_language_selection};
-use swiftly_settings::options::BufferLevel;
 use swiftly_settings::{KeyValueStore, Settings, keys};
 use swiftly_support::subtitle::{BoxOpacity, Colour, Outline, Position, Size, SubtitleLook};
 
@@ -22,7 +21,7 @@ use self::derived::{
 use crate::downloads_vm::{decimal_separator, size_text};
 use crate::seerr_setup::{SeerrSetupInfo, SetupPhase};
 pub use crate::settings_vm::ChoiceOption;
-use crate::settings_vm::{Capabilities, Platform, SettingsContext};
+use crate::settings_vm::{Capabilities, Platform, SettingsContext, buffer_options};
 
 /// Every page of the tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -590,6 +589,7 @@ pub fn icon_of(key: &str) -> Option<&'static str> {
         "sammlungenQuer" => "rectangle.landscape.rotate",
         "downloadsAn" => "arrow.down.circle",
         "liveAktiv" => "tv",
+        "swiftlyConnect" => "laptopcomputer",
         "nurUeberWLAN" => "wifi",
         "naechsteFolgeLaden" => "play.square.stack",
         "downloadsSpeicher" => "internaldrive",
@@ -1712,11 +1712,14 @@ impl<S: KeyValueStore> Builder<'_, S> {
             self.s.get(&keys::FOLGENBILD_IN_LISTEN),
         );
         lists.push(episode_image);
-        lists.push(self.switch(
+        let mut landscape = self.switch(
             "sammlungenQuer",
             "Sammlungen im Querformat",
             self.s.get(&keys::SAMMLUNGEN_QUER),
-        ));
+        );
+        // The collections of a TV are always portrait posters.
+        landscape.shows_on = ShowsOn::NOT_TV;
+        lists.push(landscape);
         self.page(
             PageId::Tiles,
             if self.i.layout == ProfileLayout::New {
@@ -1741,6 +1744,13 @@ impl<S: KeyValueStore> Builder<'_, S> {
         if c.capabilities.downloads && c.platform != Platform::Tv {
             let d = self.switch("downloadsAn", "Downloads", self.s.get(&keys::DOWNLOADS_AN));
             rows.push(d);
+        }
+        if c.capabilities.settings_sync {
+            rows.push(self.switch(
+                "swiftlyConnect",
+                "Swiftly Connect",
+                self.s.get(&keys::SWIFTLY_CONNECT),
+            ));
         }
         crate::settings_vm::sort_features(&mut rows, |r| &r.key);
         self.section("Funktionen", rows)
@@ -1904,25 +1914,12 @@ impl<S: KeyValueStore> Builder<'_, S> {
         let mut network = Vec::new();
         if c.buffer_level_honoured {
             let level = self.s.buffer_level();
-            network.push(
-                self.choice(
-                    "pufferstufe",
-                    "Netzwerk",
-                    BufferLevel::ALL
-                        .iter()
-                        .map(|l| {
-                            Self::opt(
-                                l.raw(),
-                                match l {
-                                    BufferLevel::Normal => self.t.t_package("Normal"),
-                                    BufferLevel::Bad => self.t.t("Schlecht"),
-                                },
-                            )
-                        })
-                        .collect(),
-                    level.raw(),
-                ),
-            );
+            network.push(self.choice(
+                "pufferstufe",
+                "Netzwerk",
+                buffer_options(self.t, c.very_bad_buffer_offered, level),
+                level.raw(),
+            ));
         }
         let mut extras = Vec::new();
         let mut discord = self.switch(

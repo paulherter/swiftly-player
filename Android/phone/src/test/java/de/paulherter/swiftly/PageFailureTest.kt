@@ -35,6 +35,22 @@ class PageFailureTest {
         }
     }
 
+    /** A server that says it is starting: the core's words, only in the place of "Server ist abgetaucht". */
+    @Test fun aStartingServerIsNotGone() {
+        val words = de.paulherter.swiftly.rustcore.ServerStartWords("startet", "gleich")
+        val engine = "http://nas:8097"
+        val says = { it: String -> if (it == engine) words else null }
+        for (cause in listOf("offline", "server", null)) {
+            assertEquals("startet" to "gleich", homeTrouble("nas", cause, engine, starting = says))
+            // Another server on the same machine, and a page that names another server.
+            assertEquals(translated("Server ist abgetaucht"), homeTrouble("nas", cause, "http://nas:8096", starting = says).first)
+            assertEquals(translated("Server ist abgetaucht"), homeTrouble("nas", cause, starting = says).first)
+        }
+        assertEquals(translated("Anmeldung abgelehnt"), homeTrouble("nas", "abgelehnt", engine, starting = { words }).first)
+        assertEquals(translated("Antwort unlesbar"), homeTrouble("nas", "unlesbar", engine, starting = { words }).first)
+        assertNull("no server has said so", de.paulherter.swiftly.rustcore.serverStartWords(engine))
+    }
+
     /** A 403 answers a good sign-in (a child outside its hours): our own sentence for the reason and a retry, never "Neu anmelden". */
     @Test fun a403SaysWhyInOurWordsAndOnlyRetries() {
         assertEquals("verwehrt", pageFailureWord("verwehrt: Http { status: 403 }"))

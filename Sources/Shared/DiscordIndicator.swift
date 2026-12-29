@@ -33,6 +33,12 @@ final class DiscordIndicator {
     private var recent: DiscordDisplay?
     private var ran = false
 
+    /// The signed-in server; it knows the public picture of a title. Plex has no such list and keeps the app's icon.
+    weak var server: JellyfinClient?
+    /// The title whose cover was asked for last, and the cover once it is there.
+    private var asked: String?
+    private var cover: String?
+
     private init() {}
 
     /// Called by the path via ``PlaybackHub``.
@@ -42,7 +48,9 @@ final class DiscordIndicator {
     /// to `PlaybackHub.report`, a signature that iPhone, iPad, TV and Mac call
     /// together. For a boolean that sits in the same store anyway, that would be four
     /// changes to other people's files for nothing.
-    func report(title: String, subline: String?, spot: Double, duration: Double,
+    ///
+    /// `coverOf` is the title whose poster is shown: the film, for an episode its series.
+    func report(title: String, subline: String?, coverOf: String, spot: Double, duration: Double,
                 running: Bool) {
         guard UserDefaults.standard.bool(forKey: "discordAnzeigen") else {
             tidyAway()
@@ -72,12 +80,13 @@ final class DiscordIndicator {
         // anything false.
         let now = Date()
         let addition = running ? nil : "\(PlayTime.text(spot)) / \(PlayTime.text(duration))"
-        let row = [subline, addition].compactMap { $0 }.joined(separator: " · ")
+        let row = [subline, running ? nil : String(localized: "Pause"), addition].compactMap { $0 }.joined(separator: " · ")
         let display = DiscordDisplay(
             title: title,
             subline: row.isEmpty ? nil : row,
             from: running ? now.addingTimeInterval(-spot) : nil,
-            until: running ? now.addingTimeInterval(duration - spot) : nil)
+            until: running ? now.addingTimeInterval(duration - spot) : nil,
+            cover: findCover(of: coverOf))
 
         // **Send only on a real change.**
         //
@@ -90,6 +99,20 @@ final class DiscordIndicator {
         recent = display
         ran = true
         Task { await bridge.showItem(display) }
+    }
+
+    /// The cover of a title that is shown; asked for once, the next tick after the answer sends it.
+    private func findCover(of id: String) -> String? {
+        guard asked != id else { return cover }
+        asked = id
+        cover = nil
+        guard let server else { return nil }
+        Task { [weak self] in
+            let found = try? await server.publicCover(of: id)
+            guard let self, self.asked == id else { return }
+            self.cover = found
+        }
+        return nil
     }
 
     /// Show nothing anymore: when switched off, on leaving the player, on quit.

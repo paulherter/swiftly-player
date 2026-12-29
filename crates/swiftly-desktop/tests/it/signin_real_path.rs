@@ -16,6 +16,7 @@ use swiftly_desktop::live::Core;
 use swiftly_desktop::suite::Suite;
 use swiftly_jellyfin::ServerKind;
 use swiftly_layout::Size;
+use swiftly_ui::window_rows::{self, metric};
 use swiftly_ui::{Cx, Env, Idiom};
 
 const STEP: f64 = 1000.0 / 60.0;
@@ -675,9 +676,9 @@ fn the_two_add_rows_lead_to_the_used_server_and_to_the_picker() {
     assert_eq!(a.core.accounts_list().len(), 1);
 }
 
-/// Both pages stand in the right column of the profile, its list stays beside them, as on the Mac: the way back at the column's
-/// left, the X at the window's right. The arrow of the first page leads to the profile, the X to where the profile was opened
-/// from, a row of the list to its own page. "Wer kommt
+/// Both pages stand in the settings window, its areas stay beside them, as on the Mac: the way back at the page's left, the X
+/// in the window's corner. The arrow of the first page leads to "Konto", the X to where the settings were opened from, an
+/// area to its own page. "Wer kommt
 /// dazu?" is not the first page: as on the Mac, the shared core has the choice of a server before it.
 #[test]
 fn the_add_pages_stand_beside_the_profiles_list_and_their_x_closes_it() {
@@ -700,20 +701,29 @@ fn the_add_pages_stand_beside_the_profiles_list_and_their_x_closes_it() {
         a.until(control);
         a.run(900.0);
         assert!(!a.s.sidebar_shown(), "{row}: no sidebar beside it");
-        // In the Mac's own points: these pages lie outside its 0.88 scale, the window's frames are inside it. The list is 420
-        // wide with a hairline after it, the discs' middle is 48 into the column, 50.5 from the window's end and 54 down.
-        let own = |v: f32| v / swiftly_desktop::desk::BASE_FACTOR;
-        let near = |f: [f32; 4], x: f32| {
-            (f[0] + f[2] * 0.5 - x).abs() < 1.0 && (f[1] + f[3] * 0.5 - own(54.0)).abs() < 1.0
-        };
+        // Both discs stand in the middle of the window's head, the way back at the page's start, the X at its end.
+        let page = window_rows::page_rect(Size::new(1280.0, 800.0));
+        let middle = |f: [f32; 4]| (f[0] + f[2] * 0.5, f[1] + f[3] * 0.5 - page.y);
         let back = a.s.top_frame_of("back").unwrap();
-        assert!(near(back, own(420.5 + 48.0)), "{row}: back at {back:?}");
+        let (x, y) = middle(back);
+        assert!(
+            (y - metric::HEADER / 2.0).abs() < 1.0 && (x - page.x - 32.0).abs() < 1.0,
+            "{row}: back at {back:?}"
+        );
         let close = a.s.top_frame_of("place:close").unwrap();
-        assert!(near(close, 1280.0 - own(50.5)), "{row}: X at {close:?}");
-        let list = a.s.top_frame_of("go:tiles").expect("the list stays");
-        assert!(list[0] + list[2] <= own(420.0), "{row}: {list:?}");
+        let (x, y) = middle(close);
+        let end = page.max_x() - metric::HEADER_TRAIL - metric::ROUND.0 / 2.0;
+        assert!(
+            (y - metric::HEADER / 2.0).abs() < 1.0 && (x - end).abs() < 1.0,
+            "{row}: X at {close:?}"
+        );
+        let list = a.s.top_frame_of("go:tiles").expect("the areas stay");
+        assert!(list[0] + list[2] <= page.x, "{row}: {list:?}");
         let there = a.s.top_frame_of(control).unwrap();
-        assert!(there[0] >= own(420.5), "{row}: {there:?} is in the column");
+        assert!(
+            there[0] >= page.x && there[0] + there[2] <= page.max_x(),
+            "{row}: {there:?} is in the page"
+        );
 
         a.tap("back");
         if row == "go:account-add" {

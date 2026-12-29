@@ -16,6 +16,7 @@ struct PlaybackSettingsView: View {
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
     @Environment(\.padColumnRoot) private var padColumnRoot
+    @Environment(\.settingsWindow) private var settingsWindow
     @State private var openList: ListKind?
     /// Which list is **shown**; stays after closing.
     ///
@@ -40,9 +41,9 @@ struct PlaybackSettingsView: View {
             // (`gruppengrund`) because pure black under a card made the whole travel
             // distance at once; since the background is #101010 the jump is a fifth of that
             // and needs no exception.
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             // Title beside the arrow, not below it; see `SettingsView`.
-            ScrollView { content.padding(.top, -Theme.firstGroupTrim) }
+            ScrollView { content.modifier(FirstGroupTrim()) }
                 .scrollIndicators(.hidden)
                 .fadingUnderSubpageHeader(title: String(localized: "Wiedergabe")) { back() }
             sheet
@@ -57,7 +58,8 @@ struct PlaybackSettingsView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Not in the iPad profile's right column: that is one phone-like column already (element-18 „Wiedergabe“).
-            if wide && !padColumnRoot {
+            // Nor in the Mac's settings, whose groups are one column.
+            if wide && !padColumnRoot && !settingsWindow {
                 // **Zero, since the groups are cards.** Each card already carries `Theme.rand` on
                 // left and right; with 56 in between there were 112 pt between two cards, and
                 // they are too narrow for that. The cards carry the spacing themselves now.
@@ -129,6 +131,7 @@ struct PlaybackSettingsView: View {
         if let row = treeChoice(key) {
             SwiftlyRow(.navigation, symbol: symbol, title: Text(verbatim: row.title), value: row.shown,
                      dimmed: !row.enabled, action: row.enabled ? { openIt(kind) } : nil)
+                .inWindow(.menu(entries(key).map(\.choice)))
         }
     }
 
@@ -248,8 +251,9 @@ struct PlaybackSettingsView: View {
     }
 
     /// The options are the core's (labels and order), validated there when picked.
-    private var sheetEntries: [SelectionEntry] {
-        guard let key = sheetKey else { return [] }
+    private var sheetEntries: [SelectionEntry] { sheetKey.map(entries) ?? [] }
+
+    private func entries(_ key: String) -> [SelectionEntry] {
         if let row = treeChoice(key) {
             return row.options.map { option in
                 SelectionEntry(id: key + option.value, text: option.label, selected: option.value == row.selected) {
@@ -277,6 +281,9 @@ struct SelectionEntry: Identifiable {
     let text: String
     let selected: Bool
     let perform: () -> Void
+
+    /// The same entry in the menu of a row (the Mac's settings window).
+    var choice: SwiftlyRowChoice { SwiftlyRowChoice(id: id, text: text, selected: selected, perform: perform) }
 }
 
 

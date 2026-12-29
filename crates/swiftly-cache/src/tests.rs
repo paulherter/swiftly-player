@@ -330,6 +330,60 @@ fn blob_store_is_the_library_store_and_keeps_the_preview_offline() {
     assert!(s.read("home-acc1.json").is_none());
 }
 
+/// A page that still stands loads again while its account signs out: that fetch starts after the drop, with a ticket of its own.
+#[test]
+fn a_closed_scope_takes_nothing_until_it_opens() {
+    let c = mem();
+    let before = c.ticket(&scope());
+    c.put_entities(&before, "item", &[item("a")]).expect("put");
+    let blobs = c.blob_store(&scope());
+    blobs.write("home", b"{}");
+    c.close_scope(&scope());
+    for t in [before, c.ticket(&scope())] {
+        let entity = c.put_entities(&t, "item", &[item("a")]);
+        assert_eq!(entity, Err(CacheError::StaleTicket));
+        let list = c.put_list(&t, "k", &ids(&["a"]), Some(1));
+        assert_eq!(list, Err(CacheError::StaleTicket));
+    }
+    blobs.write("home", b"{}");
+    assert!(blobs.read("home").is_none());
+    assert!(c.get_entity(&scope(), "item", "a").is_none());
+    assert!(c.get_list(&scope(), "k").is_none());
+
+    let other = Scope::new("https://jf.test", "u2");
+    c.put_entities(&c.ticket(&other), "item", &[item("a")])
+        .expect("another person");
+    c.open_scope(&scope());
+    c.put_entities(&c.ticket(&scope()), "item", &[item("a")])
+        .expect("signed in again");
+}
+
+/// Also a connection nothing was stored of yet loses its answer on the way; what is kept goes on.
+#[test]
+fn scopes_dropped_by_name_void_their_fetches_and_the_kept_ones_go_on() {
+    let c = mem();
+    let [gone, new, kept, else_] = ["s:gone", "s:new", "s:kept", "other"].map(|n| Scope(n.into()));
+    let t = [&gone, &new, &kept, &else_].map(|s| c.ticket(s));
+    for n in [0, 2, 3] {
+        c.put_entities(&t[n], "item", &[item("a")]).expect("put");
+    }
+    let mut names = c.scopes_from("s:");
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(names, [gone.clone(), kept.clone(), new.clone()]);
+    names.retain(|s| *s != kept);
+    // Begun after the names were read: it is nobody's leftover.
+    let young = Scope("s:young".into());
+    let first = c.ticket(&young);
+    assert_eq!(c.drop_scopes(&names), 1);
+    c.put_entities(&first, "item", &[item("a")]).expect("young");
+    let put = |n: usize| c.put_entities(&t[n], "item", &[item("b")]);
+    assert_eq!(put(0), Err(CacheError::StaleTicket));
+    assert_eq!(put(1), Err(CacheError::StaleTicket));
+    assert_eq!((put(2), put(3)), (Ok(()), Ok(())));
+    assert!(c.get_entity(&gone, "item", "a").is_none());
+    assert!(c.get_entity(&kept, "item", "a").is_some());
+}
+
 #[test]
 fn quiet_list_change_marks_stale_but_tells_nobody() {
     let c = mem();

@@ -42,6 +42,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.launch
 import androidx.compose.ui.draw.drawWithContent
+import de.paulherter.swiftly.tv.findsTarget
 import de.paulherter.swiftly.tv.tvGlass
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
@@ -138,7 +139,7 @@ private fun SheetRowFrame(modifier: Modifier, height: androidx.compose.ui.unit.D
     }
     de.paulherter.swiftly.tv.FocusArea(modifier.fillMaxWidth().semantics { role = Role.Button; selected = on }, magnifier = 1f, perform = action) { focused ->
         Box(Modifier.fillMaxWidth().height(height).clip(shape)
-                .background(if (focused) androidx.compose.ui.graphics.Color.White
+                .background(if (focused) de.paulherter.swiftly.tv.TvTheme.focusWhite
                             else if (on) SwiftlyPending.playerSheetFillQuiet.color else androidx.compose.ui.graphics.Color.Transparent)
                 .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
                 .drawWithContent {
@@ -354,7 +355,7 @@ internal fun PlayerSettingsSheet(menus: PlayerMenus, canReport: Boolean, session
                     }
                     if (level == PlayerMenuLevel.Picture && zoomChosen) {
                         BasicText(translated("Zoomen füllt oben und unten, rechts und links bleibt Rand."),
-                            Modifier.padding(horizontal = SheetLook.rowPad).padding(top = 8.dp),
+                            Modifier.padding(horizontal = SheetLook.rowPad).padding(top = SwiftlyTokens.Spacing.sm.dp),
                             style = partFont(SwiftlyPending.playerSheetHint).copy(color = SwiftlyPending.playerSheetDim.color))
                     }
                 }
@@ -425,7 +426,7 @@ internal fun PlayerTracksSheet(page: PlayerMenuTracksPage, press: (PlayerMenuAct
         val target = if (back in 0..2) toolTargets[back] else chosenTarget
         repeat(10) {
             kotlinx.coroutines.delay(if (it == 0) 16 else 50)
-            if (runCatching { target.requestFocus() }.isSuccess) { session?.tvTool = -1; return@LaunchedEffect }
+            if (target.findsTarget()) { session?.tvTool = -1; return@LaunchedEffect }
         }
     }
     val startList = tracksStart(page)
@@ -476,7 +477,7 @@ private fun TrackColumn(tab: PlayerMenuTrackTabPage, press: (PlayerMenuAction) -
         Spacer(Modifier.height(SheetLook.captionGap))
         if (tab.rows.isEmpty()) {
             Row(Modifier.fillMaxWidth().height(SheetLook.row).padding(horizontal = SheetLook.rowPad), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
                 Box(Modifier.width(SheetLook.check), contentAlignment = Alignment.Center) { Loader(size = 16.dp, strength = 2.dp) }
                 BasicText(translated("Spuren werden geladen …"), style = partFont(SwiftlyPending.playerSheetRowText).copy(color = SwiftlyPending.playerSheetDim.color))
             }
@@ -497,8 +498,8 @@ private fun SheetToolTv(symbol: String, label: String, target: androidx.compose.
         Row(Modifier.height(de.paulherter.swiftly.tv.TvPlayerPillMetric.height).clip(shape)
                 .then(if (focused) Modifier.background(de.paulherter.swiftly.tv.TvTheme.focusWhite)
                       else Modifier.tvGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Knopf, shape))
-                .padding(start = 12.dp, end = 14.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                .padding(start = SwiftlyTokens.Spacing.md.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
             CompositionLocalProvider(LocalContentColor provides tint) { AppIcons(symbol, 14f) }
             BasicText(label, style = de.paulherter.swiftly.tv.TvTheme.tile.copy(color = tint), maxLines = 1)
         }

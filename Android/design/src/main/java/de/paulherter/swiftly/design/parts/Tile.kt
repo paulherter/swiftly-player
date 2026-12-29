@@ -276,6 +276,9 @@ object SwiftlyTileTheme {
 /** Whether tiles draw their progress line (Profile > Appearance). The app sets it once at the root. */
 val LocalSwiftlyTileShowsProgress = compositionLocalOf { true }
 
+/** A small mark in front of a tile's quiet line (Music: "on this device"); null, the default, changes nothing. */
+val LocalSwiftlyTileLineMark = compositionLocalOf<(@Composable () -> Unit)?> { null }
+
 // MARK: Tile
 
 /**
@@ -639,7 +642,17 @@ fun SwiftlyTileCaption(
             Box(Modifier.fillMaxWidth().then(if (titleH != null) Modifier.height(titleH.dp) else Modifier), contentAlignment = box) {
                 BasicText(title, style = titleStyle, maxLines = titleLines, overflow = TextOverflow.Ellipsis)
             }
-            if (subtitle != null) {
+            val lineMark = LocalSwiftlyTileLineMark.current
+            if (lineMark != null) {
+                val subH = SwiftlyTileCaptionRules.lineHeight(subToken, fixedLines)
+                Row(
+                    Modifier.fillMaxWidth().then(if (subH != null) Modifier.height(subH.dp) else Modifier),
+                    Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start), Alignment.CenterVertically,
+                ) {
+                    lineMark()
+                    if (subtitle != null) BasicText(subtitle, style = subStyle, maxLines = subtitleLines, overflow = TextOverflow.Ellipsis)
+                }
+            } else if (subtitle != null) {
                 val subH = SwiftlyTileCaptionRules.lineHeight(subToken, fixedLines)
                 Box(Modifier.fillMaxWidth().then(if (subH != null) Modifier.height(subH.dp) else Modifier), contentAlignment = box) {
                     BasicText(subtitle, style = subStyle, maxLines = subtitleLines, overflow = TextOverflow.Ellipsis)

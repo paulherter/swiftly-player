@@ -3,9 +3,11 @@
 //! `POST /__push/next-up?episode=3` moves the series' next episode (Home's "Next Up") and sends `UserDataChanged`;
 //! `POST /__push/film` adds one film to the film library and sends `LibraryChanged`; `POST /__push/film-remove?n=2` takes the
 //! library film `ra2` away again and sends `LibraryChanged` (`ItemsRemoved`); `POST /__push/reset` undoes all of it
-//! silently. Only what the real shapes serve reads these (`next_up_episode`, `extra_films`).
+//! silently; `POST /__push/cut?secs=5` closes every socket and takes no new one for that long. Only what the real shapes serve reads these (`next_up_episode`, `extra_films`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::fixture_server::Reply;
 
@@ -13,6 +15,15 @@ static NEXT_UP: AtomicUsize = AtomicUsize::new(2);
 static FILMS: AtomicUsize = AtomicUsize::new(0);
 /// Bit i set: the library film `ra<i>` was removed by the second client.
 static REMOVED: AtomicUsize = AtomicUsize::new(0);
+
+/// Until when no socket is taken (a link that is down).
+static CUT_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether the live link is down right now.
+pub(crate) fn link_is_cut() -> bool {
+    let until = *CUT_UNTIL.lock().unwrap_or_else(PoisonError::into_inner);
+    until.is_some_and(|at| Instant::now() < at)
+}
 
 /// The episode "Next Up" offers (2 until a second client moves it).
 pub(crate) fn next_up_episode() -> usize {
@@ -65,6 +76,16 @@ pub(crate) fn answer(method: &str, path: &str, query: &str) -> Option<Reply> {
             crate::fixture_syncplay::send_all(&format!(
                 r#"{{"MessageType":"LibraryChanged","Data":{{"ItemsAdded":[],"ItemsUpdated":[],"ItemsRemoved":["ra{n}"]}}}}"#
             ))
+        }
+        "cut" => {
+            let secs = query
+                .split('&')
+                .find_map(|p| p.strip_prefix("secs="))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            *CUT_UNTIL.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(Instant::now() + Duration::from_secs(secs));
+            crate::fixture_syncplay::close_all()
         }
         "reset" => {
             NEXT_UP.store(2, Ordering::SeqCst);

@@ -98,14 +98,9 @@ public struct SwiftlyAvatar: View {
             if let picture {
                 picture.resizable().scaledToFill().clipShape(Circle())
             } else if let image {
-                AsyncImage(url: image) { phase in
-                    if let fetched = phase.image {
-                        // Arrives later: faded in, never popped.
-                        fetched.resizable().scaledToFill()
-                            .transition(.opacity.animation(SwiftlyMotion.animation(.standard, reduceMotion: reduceMotion)))
-                    }
-                }
-                .clipShape(Circle())
+                // Arrives later: faded in, never popped.
+                SwiftlyFace(url: image, arrival: AnyTransition.opacity.animation(SwiftlyMotion.animation(.standard, reduceMotion: reduceMotion)))
+                    .clipShape(Circle())
             }
         }
         .frame(width: size, height: size)
@@ -117,6 +112,7 @@ public struct SwiftlyAvatar: View {
 /// The switcher. Pure layout; the page owns what a tap does.
 public struct SwiftlySwitcher: View {
     @Environment(\.swiftlyTypeface) private var typeface
+    @Environment(\.swiftlyRowSize) private var placeSize
     @Environment(\.swiftlyRowInGroup) private var inGroup
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var widthClass
@@ -136,6 +132,8 @@ public struct SwiftlySwitcher: View {
     private let flies: Bool
     private let settle: CGSize?
     private let caption: LocalizedStringKey?
+    private let big: Bool
+    private let oneLine: Bool
     private let avatarFrame: ((String, CGRect) -> Void)?
 
     /// - Parameters:
@@ -149,13 +147,15 @@ public struct SwiftlySwitcher: View {
     ///   - settle: `.stage` only: where the chosen tile (picture and name) glides to, as an offset from where it stands
     ///     (the cold start's "to the middle"); without it the tile settles by `pickSettleTravel`.
     ///   - caption: `.stage` only: one quiet line under the chosen name ("Lade …"), faded in once someone is chosen.
+    ///   - big: `.stage` only: a wide window (iPad, Mac): larger pictures, up to four side by side, more in lines of three.
+    ///   - oneLine: `.screen` only: everybody side by side; the caller scrolls the line when it is wider than the screen.
     ///   - avatarFrame: `.stage` and `.screen`: reports each person's picture frame in global coordinates, for that flight.
     public init(_ mode: SwiftlySwitcherMode, people: [SwiftlySwitcherPerson], servers: [SwiftlySwitcherServer] = [],
                 other: (title: LocalizedStringKey, glyph: Image, action: () -> Void)? = nil,
                 checkGlyph: Image = Image(systemName: "checkmark"),
                 accent: Color = SwiftlyTokens.Colors.accentSelection.color,
                 line: Color = SwiftlyTokens.Colors.borderHairline.color,
-                chosen: String? = nil, flies: Bool = false, settle: CGSize? = nil, caption: LocalizedStringKey? = nil,
+                chosen: String? = nil, flies: Bool = false, settle: CGSize? = nil, caption: LocalizedStringKey? = nil, big: Bool = false, oneLine: Bool = false,
                 avatarFrame: ((String, CGRect) -> Void)? = nil,
                 pick: @escaping (String) -> Void, pickServer: @escaping (String) -> Void = { _ in }) {
         self.mode = mode
@@ -169,6 +169,8 @@ public struct SwiftlySwitcher: View {
         self.flies = flies
         self.settle = settle
         self.caption = caption
+        self.big = big
+        self.oneLine = oneLine
         self.avatarFrame = avatarFrame
         self.pick = pick
         self.pickServer = pickServer
@@ -228,16 +230,24 @@ public struct SwiftlySwitcher: View {
 
     // MARK: Stage
 
-    private var stageAvatar: CGFloat { SwiftlyTokens.Size.avatarStage }
+    private var stageAvatar: CGFloat { Self.stageAvatar(big: big) }
+
+    /// The stage's picture, a fifth larger in a wide window.
+    public static func stageAvatar(big: Bool) -> CGFloat { SwiftlyTokens.Size.avatarStage * (big ? 1.2 : 1) }
+
+    /// How many people stand in one line of the stage.
+    public static func stageColumns(people count: Int, big: Bool) -> Int { big ? (count <= 4 ? max(count, 1) : 3) : 2 }
 
     private var stage: some View {
         let ring = SwiftlyTokens.State.focusRing
-        let tile = stageAvatar + ring * 4
+        // A wide window leaves a long name more room than its picture.
+        let tile = stageAvatar + (big ? SwiftlyTokens.Spacing.valueGap : ring * 4)
+        let columns = Self.stageColumns(people: people.count, big: big)
         // Two a line; an odd last person sits centred under the pair, like Apple TV, never alone at the left.
-        let rows = stride(from: 0, to: people.count, by: 2).map { Array(people[$0..<min($0 + 2, people.count)]) }
+        let rows = stride(from: 0, to: people.count, by: columns).map { Array(people[$0..<min($0 + columns, people.count)]) }
         return VStack(spacing: SwiftlyTokens.Spacing.xl) {
             ForEach(rows, id: \.first?.id) { row in
-                HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.cardGap) {
+                HStack(alignment: .top, spacing: big ? SwiftlyTokens.Spacing.md : SwiftlyTokens.Spacing.cardGap) {
                     ForEach(row) { person in
                         let picked = chosen == person.id
                         Button { pick(person.id) } label: {
@@ -291,8 +301,7 @@ public struct SwiftlySwitcher: View {
         #if os(iOS)
         widthClass == .regular ? (SwiftlyTokens.Size.avatarStage * 1.4).rounded() : SwiftlyTokens.Size.profileFace
         #elseif os(tvOS)
-        // The wide screen's picture, one TV step up.
-        SwiftlyPartsTheme.tvStepped((SwiftlyTokens.Size.avatarStage * 1.4).rounded())
+        SwiftlyTVLook.person
         #else
         SwiftlyTokens.Size.profileFace
         #endif
@@ -328,14 +337,16 @@ public struct SwiftlySwitcher: View {
         // would start it at the left edge; an adaptive one filled the width from the left, so one person stood far left).
         let tiles: [ScreenTile] = people.map { .person($0) } + (other == nil ? [] : [.other])
         #if os(tvOS)
-        let columns = max(1, min(tiles.count, 5))  // the TV's width holds five side by side
+        let columns = max(1, oneLine ? tiles.count : min(tiles.count, 5))  // the TV's width holds five side by side
+        let gap = SwiftlyTVLook.personGap, field = SwiftlyTVLook.personField
         #else
         let columns = max(1, min(tiles.count, 3))
+        let gap = SwiftlyTokens.Spacing.lg, field = avatar + SwiftlyTokens.Spacing.md
         #endif
         let rows = stride(from: 0, to: tiles.count, by: columns).map { Array(tiles[$0..<min($0 + columns, tiles.count)]) }
         return VStack(spacing: SwiftlyTokens.Spacing.blockGap) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(alignment: .top, spacing: SwiftlyPartsTheme.tvStepped(SwiftlyTokens.Spacing.lg)) {
+                HStack(alignment: .top, spacing: gap) {
                     ForEach(row) { tile in
                         Group {
                             switch tile {
@@ -343,7 +354,7 @@ public struct SwiftlySwitcher: View {
                             case .other: otherTile(avatar: avatar)
                             }
                         }
-                        .frame(width: avatar + SwiftlyPartsTheme.tvStepped(SwiftlyTokens.Spacing.md))
+                        .frame(width: field)
                     }
                 }
             }
@@ -403,13 +414,17 @@ public struct SwiftlySwitcher: View {
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(SwiftlySwitcherPress())
+            // The TV's focus has to show on this one too.
+            .buttonStyle(SwiftlySwitcherPress(kind: Self.screenPress))
         }
     }
 
     // MARK: List
 
-    private var rowAvatar: CGFloat { SwiftlyTokens.Size.switcherAvatar }
+    /// In the Mac's settings window the people stand in that window's own rows.
+    private var inWindow: Bool { placeSize == .window }
+    private var rowAvatar: CGFloat { inWindow ? SwiftlyWindowMetric.personPicture : SwiftlyTokens.Size.switcherAvatar }
+    private var rowInset: CGFloat { inWindow ? SwiftlyWindowMetric.rowInset : SwiftlyTokens.Spacing.rowPadH }
 
     private var list: some View {
         VStack(spacing: 0) {
@@ -443,8 +458,8 @@ public struct SwiftlySwitcher: View {
             .opacity(dimmed ? Double(SwiftlyTokens.State.disabledOpacity) : 1)
             .overlay(alignment: .top) {
                 if inGroup || !first {
-                    Rectangle().fill(line).frame(height: SwiftlyPartsTheme.rowHairline)
-                        .padding(.leading, SwiftlyTokens.Spacing.rowPadH + rowAvatar + SwiftlyTokens.Spacing.md)
+                    Rectangle().fill(inWindow ? SwiftlyWindowMetric.line.color : line).frame(height: SwiftlyPartsTheme.rowHairline)
+                        .padding(.leading, rowInset + rowAvatar + SwiftlyTokens.Spacing.md)
                         .accessibilityHidden(true)
                 }
             }
@@ -452,10 +467,11 @@ public struct SwiftlySwitcher: View {
 
     private func personFace(_ person: SwiftlySwitcherPerson) -> some View {
         rowFace {
-            SwiftlyAvatar(name: person.name, image: person.image, picture: person.picture, size: rowAvatar)
+            SwiftlyAvatar(name: person.name, image: person.image, picture: person.picture, size: rowAvatar,
+                          ring: inWindow ? SwiftlyWindowMetric.fill.color : nil)   // the disc is as dark as the window's group
         } text: {
             Text(verbatim: person.name)
-                .partText(person.active ? SwiftlyTokens.TypeScale.labelRowTitle : SwiftlyTokens.TypeScale.labelRow)
+                .partText(inWindow ? SwiftlyWindowMetric.rowTitle : person.active ? SwiftlyTokens.TypeScale.labelRowTitle : SwiftlyTokens.TypeScale.labelRow)
                 .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
                 .lineLimit(1)
             if let under = person.under {
@@ -514,9 +530,9 @@ public struct SwiftlySwitcher: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             end()
         }
-        .padding(.horizontal, SwiftlyTokens.Spacing.rowPadH)
+        .padding(.horizontal, rowInset)
         .padding(.vertical, SwiftlyTokens.Spacing.sm)
-        .frame(minHeight: SwiftlyTokens.Size.rowSettings)
+        .frame(minHeight: inWindow ? SwiftlyWindowMetric.personRow : SwiftlyTokens.Size.rowSettings)
         .contentShape(Rectangle())
     }
 }
@@ -560,7 +576,15 @@ private struct SwiftlySwitcherPress: ButtonStyle {
                 .scaleEffect(kind == .scale ? SwiftlyMotion.pressScale(SwiftlyTokens.State.pressedScale, pressed: pressed,
                                                                         reduceMotion: reduceMotion) : 1)
                 .animation(kind == .scale ? SwiftlyMotion.animation(.press, exit: !pressed) : nil, value: pressed)
+                #if os(tvOS)
+                .scaleEffect(grown ? SwiftlyTVLook.personFocus : 1)
+                // As one picture: layer by layer the first letter shows through the resting face.
+                .compositingGroup()
+                .opacity(kind == .scale && !focused ? SwiftlyTVLook.personRest : 1)
+                .animation(SwiftlyMotion.resolve(SwiftlyMotion.standard, reduceMotion: reduceMotion), value: focused)
+                #else
                 .scaleEffect(grown ? SwiftlyTileTheme.focusScale : 1)
+                #endif
                 .animation(SwiftlyMotion.resolve(SwiftlyMotion.standard, reduceMotion: reduceMotion), value: grown)
                 #if !os(tvOS)
                 .onHover { hovering = $0 }

@@ -16,6 +16,8 @@ use swiftly_ui::{Cx, Env, Node, Ui};
 
 /// The strip's height in logical pixels (the system's caption is 32 on Windows 11, 30 in Breeze at its default size).
 pub const HEIGHT: f32 = 30.0;
+/// The room under the strip that its own layer may paint: a button's tooltip hangs there, over the pages.
+const TIP_ROOM: f32 = 40.0;
 /// The width of one Windows 11 button cell.
 const WIN_CELL: f32 = 46.0;
 /// The width of one round-button cell (Breeze, Adwaita) and the circle inside it.
@@ -235,6 +237,24 @@ fn glyph_name(p: &Parts, b: Button) -> (&'static str, f32) {
     (name, size * k)
 }
 
+/// The button's name for a screen reader and its tooltip.
+fn name(p: &Parts, b: Button) -> &'static str {
+    match b {
+        Button::Minimize => swiftly_l10n::tr("Minimieren"),
+        Button::Maximize if p.maximized => swiftly_l10n::tr("Wiederherstellen"),
+        Button::Maximize => swiftly_l10n::tr("Maximieren"),
+        Button::Close => swiftly_l10n::tr("Schließen"),
+    }
+}
+
+fn key(b: Button) -> &'static str {
+    match b {
+        Button::Minimize => "win.min",
+        Button::Maximize => "win.max",
+        Button::Close => "win.close",
+    }
+}
+
 fn view(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons) -> Node {
     let _ = (env, cx);
     let cells: Vec<Node> = ORDER
@@ -255,11 +275,18 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons) -> Node
                     Alignment::CENTER,
                 )
             };
-            Node::zstack(Alignment::CENTER, vec![disc, glyph]).frame(
-                Some(p.look.cell()),
-                Some(HEIGHT),
-                Alignment::CENTER,
-            )
+            let node = swiftly_ui::a11y::A11yNode::new(
+                "",
+                swiftly_ui::a11y::Role::Button,
+                self::name(p, b),
+            );
+            Node::zstack(Alignment::CENTER, vec![disc, glyph])
+                .frame(Some(p.look.cell()), Some(HEIGHT), Alignment::CENTER)
+                .a11y(node)
+                .tooltip(self::name(p, b))
+                // The strip's own hit test does the click; the tap says that a screen reader can press the button.
+                .on_tap_silent(key(b))
+                .key(key(b))
         })
         .collect();
     let row = Node::hstack(Align::Center, Some(0.0), cells);
@@ -268,9 +295,10 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons) -> Node
         Some(0.0),
         vec![Node::spacer(), row, Node::fixed(p.look.edge(), 0.0)],
     );
-    strip
+    let strip = strip
         .frame(Some(p.width), Some(HEIGHT), Alignment::CENTER)
-        .background(Node::rect(p.tint, 0.0), Alignment::CENTER)
+        .background(Node::rect(p.tint, 0.0), Alignment::CENTER);
+    crate::home::fill_frame(strip, Alignment::TOP_LEADING)
 }
 
 /// The strip: state, hit test and picture.
@@ -290,7 +318,7 @@ impl WindowStrip {
     /// A strip `width` logical pixels wide at `scale` device pixels per logical pixel.
     pub fn new(look: Look, width: f32, scale: f32, cx: Cx) -> WindowStrip {
         let env = Env::new(
-            swiftly_layout::Size::new(width, HEIGHT),
+            swiftly_layout::Size::new(width, HEIGHT + TIP_ROOM),
             scale,
             swiftly_ui::Idiom::Desktop,
         );
@@ -325,7 +353,7 @@ impl WindowStrip {
         self.scale = scale;
         self.parts.width = width;
         let mut env = Env::new(
-            swiftly_layout::Size::new(width, HEIGHT),
+            swiftly_layout::Size::new(width, HEIGHT + TIP_ROOM),
             scale,
             swiftly_ui::Idiom::Desktop,
         );
@@ -360,12 +388,15 @@ impl WindowStrip {
     }
 
     /// The pointer is at `px` (device pixels in the strip).
-    pub fn pointer(&mut self, px: (f32, f32)) {
+    pub fn pointer(&mut self, px: (f32, f32), now: f64) {
         self.parts.hover = self.at(px);
+        self.ui
+            .pointer_move(px.0 / self.scale, px.1 / self.scale, now);
     }
 
     /// The pointer left the strip.
-    pub fn leave(&mut self) {
+    pub fn leave(&mut self, now: f64) {
+        self.ui.pointer_leave(now);
         self.parts.hover = None;
         if self.press.is_none() {
             self.parts.pressed = None;
@@ -375,6 +406,7 @@ impl WindowStrip {
     /// The primary button went down in the strip at `px`. Returns the window action it asks for at once.
     pub fn press(&mut self, px: (f32, f32), now: f64) -> Option<WinAction> {
         self.parts.hover = self.at(px);
+        self.ui.dismiss_tooltip();
         match self.parts.hover {
             Some(b) => {
                 self.press = Some(b);
@@ -442,9 +474,14 @@ impl WindowStrip {
         self.ui.needs_frame()
     }
 
-    /// The accessibility nodes of the three buttons.
+    /// The accessibility nodes of the three buttons, in logical window pixels.
     pub fn a11y_nodes(&self) -> Vec<swiftly_ui::a11y::A11yNode> {
-        Vec::new()
+        self.ui.a11y_nodes()
+    }
+
+    /// The tooltip the pointer's rest has earned at `now` (tests).
+    pub fn tooltip(&self, now: f64) -> Option<String> {
+        self.ui.visible_tooltip(now).map(|(text, _)| text)
     }
 }
 
@@ -523,6 +560,83 @@ mod tests {
             resize_edge(3.0, 590.0, 1000.0, 600.0),
             Some(Edge::SouthWest)
         );
+    }
+
+    /// F-597: a screen reader finds the three buttons by name, where they stand, and can press them.
+    #[test]
+    fn the_buttons_have_names_places_and_can_be_pressed() {
+        for look in [Look::Windows, Look::Breeze, Look::Adwaita] {
+            let mut s = WindowStrip::new(look, 1000.0, 1.0, Cx::deterministic());
+            let _ = s.frame(0.0, 1.0);
+            let names = |s: &WindowStrip| -> Vec<String> {
+                s.a11y_nodes().into_iter().map(|n| n.label).collect()
+            };
+            assert_eq!(names(&s), ["Minimieren", "Maximieren", "Schließen"]);
+            for (n, b) in s.a11y_nodes().iter().zip(ORDER) {
+                assert_eq!(n.role, swiftly_ui::a11y::Role::Button);
+                assert!(n.activatable, "{}", n.label);
+                assert_eq!(n.bounds, Some(cell_rect(look, 1000.0, b)), "{}", n.label);
+            }
+            s.set_window_state(true, true);
+            let _ = s.frame(16.0, 1.0);
+            assert_eq!(names(&s), ["Minimieren", "Wiederherstellen", "Schließen"]);
+        }
+    }
+
+    /// F-597: the pointer's rest on a button shows its name under the strip; leaving or a press takes it away.
+    #[test]
+    fn a_rest_on_a_button_shows_its_name() {
+        let mut s = strip();
+        let bare = s.frame(0.0, 1.0).quads().len();
+        let mut now = 0.0;
+        for (x, tip) in [
+            (870.0, "Minimieren"),
+            (930.0, "Maximieren"),
+            (990.0, "Schließen"),
+        ] {
+            s.pointer((x, 10.0), now);
+            assert_eq!(s.tooltip(now + 100.0), None, "not at once");
+            assert!(s.needs_frame(), "it is waited for");
+            assert_eq!(s.tooltip(now + 600.0).as_deref(), Some(tip));
+            now += 600.0;
+            s.leave(now);
+            assert_eq!(s.tooltip(now + 700.0), None);
+        }
+        s.pointer((930.0, 10.0), now);
+        let list = s.frame(now + 700.0, 1.0);
+        assert!(list.quads().len() > bare);
+        let under =
+            |q: &swiftly_render::DrawQuad| q.rect.y + q.rect.h > HEIGHT && q.clip[3] > HEIGHT;
+        assert!(list.quads().iter().any(under), "it hangs under the strip");
+        s.press((930.0, 10.0), now + 710.0);
+        assert_eq!(s.tooltip(now + 1500.0), None, "a press hides it");
+    }
+
+    /// The room for the tooltip only paints: a press under the strip is no press on a button, the names stay inside a narrow
+    /// window, and at twice the scale the picture and the hit test agree.
+    #[test]
+    fn the_room_under_the_strip_takes_no_press_and_the_name_stays_in_a_narrow_window() {
+        for (width, scale) in [(1000.0, 1.0), (300.0, 1.0), (300.0, 2.0)] {
+            let mut s = WindowStrip::new(Look::Windows, 900.0, 1.0, Cx::deterministic());
+            s.resize(width, scale, true);
+            let _ = s.frame(0.0, scale);
+            let under = ((width - 10.0) * scale, (HEIGHT + 5.0) * scale);
+            s.pointer(under, 10.0);
+            assert_eq!((s.hovered(), s.tooltip(2000.0)), (None, None));
+            s.press(under, 2010.0);
+            assert_eq!(s.release(under), None);
+
+            s.pointer(((width - 10.0) * scale, 10.0 * scale), 3000.0);
+            assert_eq!(s.tooltip(4000.0).as_deref(), Some("Schließen"));
+            let list = s.frame(4000.0, scale);
+            let tip =
+                |q: &&swiftly_render::DrawQuad| q.rect.y > 0.0 && q.rect.y + q.rect.h > HEIGHT;
+            let panel = list.quads().iter().rfind(|q| tip(q) && q.rect.w > 30.0);
+            let r = panel.expect("the panel of the name").rect;
+            assert!(r.x >= 0.0 && r.x + r.w <= width, "{width}: {r:?}");
+            assert!(r.y + r.h <= HEIGHT + TIP_ROOM, "{r:?}");
+            assert_eq!(WindowStrip::height_px(scale), (HEIGHT * scale) as u32);
+        }
     }
 
     #[test]

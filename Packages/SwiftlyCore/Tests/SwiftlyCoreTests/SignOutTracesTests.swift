@@ -34,6 +34,7 @@ struct SignOutTracesTests {
         let jar = Jar()
         var staying: SignOutTraces.Staying?
         var headersWritable = true
+        static let wall = FileManager.default.temporaryDirectory.appendingPathComponent("swiftly-signout-wall.png")
         var pictures: [(URL, [URL])] = []
         let service: String
 
@@ -49,6 +50,7 @@ struct SignOutTracesTests {
                 try secrets.set(name: seerrSessionSlot(server: server, user: user), value: String(decoding: JSONEncoder().encode(access), as: UTF8.self))
                 try secrets.set(name: seerrPasswordSlot(server: server, user: user), value: "made-up")
                 defaults.set(1.0, forKey: seerrSessionTimeSlot(server: server, user: user))
+                defaults.set(true, forKey: "seerrOwnAccount|\(server)|\(user.lowercased())")
                 defaults.set("auto", forKey: "seerrModus" + one.serverSuffix)
                 defaults.set(["a"], forKey: "startReihenfolge" + one.serverSuffix)
                 protected.set(Data(#"{"address":"https://seerr.test"}"#.utf8), "seerrServer" + one.serverSuffix)
@@ -57,11 +59,13 @@ struct SignOutTracesTests {
             try secrets.set(name: "konten", value: "the accounts")
         }
 
+        @MainActor var start: StartPictures { StartPictures(defaults: defaults, wall: Self.wall) }
+
         /// A launch of the app: nothing but the stores is carried over.
         @MainActor func traces() -> SignOutTraces {
             SignOutTraces(
                 defaults: defaults, secrets: secrets, names: KeychainSeerrNames(service: service, dataProtection: false, gate: gate),
-                protected: protected, cookies: jar, staying: { self.staying },
+                protected: protected, cookies: jar, start: start, staying: { self.staying },
                 forgetHeaders: { server, others in
                     guard self.headersWritable else { return false }
                     OwnHeaders.forget(server, others: others)
@@ -81,12 +85,14 @@ struct SignOutTracesTests {
         deinit {
             for server in ["https://home.signout.test", "https://away.signout.test"] { OwnHeaders.setDown([], for: URL(string: server)!) }
             TestDefaults.remove(for: SignOutTracesTests.self)
+            try? FileManager.default.removeItem(at: Self.wall)
         }
     }
 
     private func slots(_ one: JellyfinKit.Session) -> Set<String> {
         [seerrSessionSlot(server: one.serverIdentity, user: one.userName), seerrPasswordSlot(server: one.serverIdentity, user: one.userName),
-         seerrSessionTimeSlot(server: one.serverIdentity, user: one.userName)]
+         seerrSessionTimeSlot(server: one.serverIdentity, user: one.userName),
+         "seerrOwnAccount|\(one.serverIdentity)|\(one.userName.lowercased())"]
     }
 
     @Test func oneOfTwoTakesOnlyTheirOwnSession() throws {
@@ -129,6 +135,20 @@ struct SignOutTracesTests {
         #expect(device.traces().unfinished.isEmpty)
     }
 
+    /// Both sides have the same change time. Who lost the Seerr settings with the sign-out is noted, so the sync brings them back.
+    @Test func whoLostTheSeerrSettingsIsNoted() throws {
+        let device = try Device(service, [anna, ben, cleo])
+        for one in [anna, ben, cleo] { device.defaults.set(5000.0, forKey: SignOutTraces.serverTimeKey(one.accountKey)) }
+        func times() -> [Double] { [anna, ben, cleo].map { device.defaults.double(forKey: SignOutTraces.serverTimeKey($0.accountKey)) } }
+        let traces = device.traces()
+        traces.clearSeerr(LeavingAccount(ben), last: false)
+        #expect(times() == [5000, 5000, 5000], "the server's settings are still here")
+        device.protected.set(Data("{}".utf8), "seerrServerParked" + ben.serverSuffix + "|" + ben.accountKey)
+        // The second time at the server's answer.
+        for _ in 0..<2 { traces.clearSeerr(LeavingAccount(anna), last: true) }
+        #expect(times() == [-5000, -5000, 5000])
+    }
+
     @Test func anAppThatEndsBeforeTheAnswerFinishesAtTheNextLaunch() throws {
         let device = try Device(service, [anna, cleo])
         device.staying = .init(accounts: [cleo], refused: [])
@@ -151,6 +171,22 @@ struct SignOutTracesTests {
         #expect(!device.headers(home))
         #expect(device.headers(away))
         #expect(device.traces().unfinished.isEmpty)
+    }
+
+    /// Without a word from the server: `finish` comes later, or never.
+    @Test func thePicturesOfStartGoAtOnce() throws {
+        let device = try Device(service, [anna, ben])
+        let picture = URL(string: "https://home.signout.test/Items/a/Images/Primary?tag=1&ApiKey=made-up")!
+        device.start.keep([picture], of: anna)
+        device.start.keepWall(Data("wall".utf8), seen: StartPictures.forgotten)
+        // Ben goes: the pictures are Anna's, only the wall may show his.
+        device.traces().clearStart(signedIn: [anna])
+        #expect(device.start.owner == anna.accountKey)
+        #expect(device.start.wall == nil)
+        device.start.keepWall(Data("wall".utf8), seen: StartPictures.forgotten)
+        device.traces().clearStart(signedIn: [ben])
+        #expect(device.defaults.object(forKey: StartPictures.key) == nil)
+        #expect(device.start.wall == nil)
     }
 
     @Test func whoSignsInMeanwhileKeepsEverything() throws {

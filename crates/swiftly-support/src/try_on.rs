@@ -175,6 +175,11 @@ impl LookTryOn {
         Some(self.saved.clone())
     }
 
+    /// Gifts picked up in the other app on this device; none is ever taken away.
+    pub fn receive_gifts(&mut self, gifts: &[Look]) {
+        self.owned.extend(gifts.iter().map(|g| g.id.to_owned()));
+    }
+
     /// Back to a fresh install.
     pub fn reset(&mut self) {
         *self = Self::default();

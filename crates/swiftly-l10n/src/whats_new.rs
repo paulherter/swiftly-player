@@ -3,21 +3,25 @@
 
 use serde::Deserialize;
 
-/// A text in both languages of the app.
+/// A text in the languages of the app.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct WhatsNewText {
     /// English.
     pub en: String,
     /// German.
     pub de: String,
+    /// Russian; the files before 1.2.0 have none.
+    pub ru: Option<String>,
 }
 
 impl WhatsNewText {
-    /// German for a German device, English for everyone else (the app's fallback; the files
-    /// carry no Russian).
+    /// German for a German device, Russian for a Russian one where the file has it, English for everyone else
+    /// (the app's fallback).
     pub fn localized(&self, language: &str) -> &str {
         if language.starts_with("de") {
             &self.de
+        } else if language.starts_with("ru") {
+            self.ru.as_deref().unwrap_or(&self.en)
         } else {
             &self.en
         }
@@ -136,6 +140,12 @@ const BUNDLED: &[(&str, &str)] = &[
             "../../../Packages/JellyfinKit/Sources/JellyfinKit/Resources/whatsnew/1.1.1.json"
         ),
     ),
+    (
+        "1.2.0",
+        include_str!(
+            "../../../Packages/JellyfinKit/Sources/JellyfinKit/Resources/whatsnew/1.2.0.json"
+        ),
+    ),
 ];
 
 /// The raw file shipped for `version` (`WhatsNewEntry.bundledData`), or `None`.
@@ -205,6 +215,15 @@ mod tests {
         assert_eq!(e.title.localized("de-DE"), "Ein Halloween-Look, geschenkt");
         assert_eq!(e.title.localized("ru"), "A Halloween look, on the house");
         assert!(e.items[1].detail.is_none());
+    }
+
+    #[test]
+    fn a_russian_device_reads_russian_where_the_file_has_it() {
+        let t: WhatsNewText =
+            serde_json::from_str(r#"{"en":"New","de":"Neu","ru":"Новое"}"#).expect("text");
+        assert_eq!(t.localized("ru-RU"), "Новое");
+        assert_eq!(t.localized("de-DE"), "Neu");
+        assert_eq!(t.localized("fr"), "New");
     }
 
     #[test]
@@ -293,6 +312,42 @@ mod tests {
         assert_eq!(
             decide(Some("1.1.0"), true, "1.1.1", true),
             WhatsNewDecision::Show
+        );
+    }
+
+    #[test]
+    fn the_1_2_0_file_ships_and_reads_clean() {
+        let e = bundled("1.2.0").expect("1.2.0 ships");
+        assert_eq!(e.version, "1.2.0");
+        assert_eq!(e.variant, WhatsNewVariant::Standard);
+        assert!(e.module.is_none());
+        assert_eq!(
+            (e.primary.label.as_str(), e.primary.action.as_str()),
+            ("continue", "dismiss")
+        );
+        assert!((3..=5).contains(&e.items.len()));
+        let mut texts = vec![&e.title];
+        for i in &e.items {
+            texts.push(&i.title);
+            texts.extend(i.detail.as_ref());
+        }
+        for t in texts {
+            for s in [&t.en, &t.de].into_iter().chain(&t.ru) {
+                assert!(!s.trim().is_empty() && !s.contains('!'), "{s}");
+                assert!(s.chars().count() <= 48, "line too long: {s}");
+            }
+        }
+        // From the last releases it shows; once the version is noted (seen, or a beta of 1.2.0) it does not.
+        for last in ["1.1.1", "1.1.1.1", "1.0.9"] {
+            assert_eq!(
+                decide(Some(last), true, "1.2.0", true),
+                WhatsNewDecision::Show,
+                "{last}"
+            );
+        }
+        assert_eq!(
+            decide(Some("1.2.0"), true, "1.2.0", true),
+            WhatsNewDecision::Nothing
         );
     }
 

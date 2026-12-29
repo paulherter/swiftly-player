@@ -309,7 +309,7 @@ impl OwedBuild {
         self.built_at = now;
     }
 
-    /// When to step a `busy` player (it plays, or something of it still moves on) without a draw (ms). The player counts
+    /// When to step a `busy` player (one is open, playing or paused) without a draw (ms). The player counts
     /// when the interface is built, and a minimised window builds nothing: no progress went to the server, the media keys
     /// did nothing and the next episode never came (F-420). A window that draws builds far more often and never gets here.
     pub fn unseen_at(&self, busy: bool) -> Option<f64> {
@@ -1172,7 +1172,7 @@ mod owed_build_tests {
         assert_eq!(o.wake_at(), Some(300.0 + VIDEO_UI_PERIOD_MS));
     }
 
-    /// F-420: a minimised window never draws; its player is stepped twice a second, a paused one rests.
+    /// F-420: a minimised window never draws; its player is stepped twice a second, without one nothing is due.
     #[test]
     fn a_player_nobody_sees_still_moves_on() {
         let mut o = OwedBuild::default();

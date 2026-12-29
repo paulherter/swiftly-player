@@ -724,12 +724,13 @@ fn request_json(w: &World, r: &Req, with_media: bool) -> String {
     };
     let modified = r.modified_by.map_or("null".to_string(), user_json);
     format!(
-        r#"{{"id":{},"status":{},"type":"{art}","is4k":{},"createdAt":"2026-11-{:02}T10:00:00.000Z","updatedAt":"2026-11-{:02}T11:00:00.000Z","requestedBy":{},"modifiedBy":{modified},"seasons":[{seasons}]{media}}}"#,
+        r#"{{"id":{},"status":{},"type":"{art}","is4k":{},"createdAt":"2026-11-{:02}T10:00:00.000Z","updatedAt":"{}T11:00:00.000Z","requestedBy":{},"modifiedBy":{modified},"seasons":[{seasons}]{media}}}"#,
         r.id,
         r.status,
         r.is4k,
         (r.id % 13) + 1,
-        (r.id % 13) + 1,
+        // Always of the last two weeks, or a finished one would be no news ("ist da").
+        day_from_today((r.id % 13) - 12),
         user_json(r.user)
     )
 }

@@ -21,6 +21,12 @@ pub const PAGES_SIZE: usize = 60;
 /// The most entries one request of a reload asks for.
 const PIECE: usize = 300;
 
+/// The most further pages one load or load more brings along by itself (`goes_on`); the next one goes on from there.
+const GO_ON_MAX: usize = 40;
+
+/// The least time between two whole reads of a long list because the server's library changed, in seconds.
+pub const WHOLE_PAUSE: f64 = 60.0;
+
 /// The most titles one load more may ask for when a letter jump needs far more than a page.
 pub const JUMP_MAX: usize = 50_000;
 
@@ -41,6 +47,9 @@ pub struct Page {
     pub items: Vec<Item>,
     /// The server's total.
     pub total: i64,
+    /// How many entries the server delivered for it, with the hidden ones (series without episodes). The next page
+    /// starts behind these (F-598).
+    pub delivered: usize,
 }
 
 /// A fetch the driver has to do.
@@ -147,6 +156,13 @@ pub struct LibraryState {
     loaded_for: Option<String>,
     /// The list was sifted by a rule that no longer holds: the next answer replaces it, even with the same total.
     replace: bool,
+    /// The server's library changed and the list was not read to its end since (`whole_read_due`).
+    owed: bool,
+    /// The running load reads the list as far as it is shown, whatever its first piece says. Stays set when the load is
+    /// overtaken, so the next one does it.
+    whole: bool,
+    /// When the last such read of a list longer than one piece began.
+    whole_since: Option<f64>,
     fill: Option<Fill>,
     more: Option<Option<String>>,
     /// The run a plain load more was asked in; only an answer of that run counts (see `more_page_arrived`).
@@ -159,6 +175,14 @@ pub struct LibraryState {
     /// again in several pieces and only replaced once all are there.
     asked: usize,
     pieces: Vec<Item>,
+    /// How many entries the server delivered for `pieces`.
+    pieces_raw: usize,
+    /// What the running load or load more brought so far (see `goes_on`): titles shown, entries delivered, and how many
+    /// pages it went on by itself. `arrived`: a page was just taken over and `goes_on` has not looked at it yet.
+    gained: usize,
+    read: usize,
+    went_on: usize,
+    arrived: bool,
     /// The end of the list was on screen while a sifted list is read again: the load brings the next page along.
     fill_further: bool,
 }
@@ -204,6 +228,9 @@ impl LibraryState {
             plain_raw: 0,
             loaded_for: None,
             replace: false,
+            owed: false,
+            whole: false,
+            whole_since: None,
             fill: None,
             more: None,
             more_run: 0,
@@ -211,6 +238,11 @@ impl LibraryState {
             more_replaced: false,
             asked: 0,
             pieces: Vec::new(),
+            pieces_raw: 0,
+            gained: 0,
+            read: 0,
+            went_on: 0,
+            arrived: false,
             fill_further: false,
         };
         if let Some(name) = remember_name {
@@ -401,6 +433,54 @@ impl LibraryState {
         self.replace = true;
     }
 
+    /// Titles were added, changed or removed on the server, perhaps far behind the first piece of the list.
+    pub fn library_changed(&mut self) {
+        self.owed = true;
+    }
+
+    /// A change of the library still waits for a whole read.
+    pub fn owes_whole_read(&self) -> bool {
+        self.owed
+    }
+
+    /// Call before `begin_load`: decides whether that load reads the whole list because the library changed. A list that
+    /// one answer covers anyway always does, a longer one at most every [`WHOLE_PAUSE`] seconds. Returns the seconds until
+    /// a whole read is due when this load has to do without.
+    pub fn whole_read_due(&mut self, source: &ShelfSource, now: f64) -> Option<f64> {
+        if !self.owed {
+            return None;
+        }
+        let long = self.stands_for(source) && !self.sifts(source) && self.shown_raw() > PIECE;
+        if long {
+            // A clock that was set back must not hold the list for longer than the pause.
+            let left = self
+                .whole_since
+                .map_or(0.0, |since| (since + WHOLE_PAUSE - now).min(WHOLE_PAUSE));
+            if left > 0.0 && !self.whole {
+                return Some(left);
+            }
+            self.whole_since = Some(now);
+        }
+        self.owed = false;
+        self.whole = true;
+        None
+    }
+
+    /// The pieces of a whole read are coming in: the same load once more would only begin again at the first.
+    pub fn reads_pieces(&self, source: &ShelfSource) -> bool {
+        self.running && self.pieces_raw > 0 && self.stands_for(source)
+    }
+
+    /// What is shown was loaded for this source, order and filter.
+    pub fn stands_for(&self, source: &ShelfSource) -> bool {
+        self.loaded_for.as_deref() == Some(self.key_of(source).as_str())
+    }
+
+    /// The load failed: what it should have found is still to be read.
+    fn whole_read_failed(&mut self) {
+        self.owed |= std::mem::take(&mut self.whole);
+    }
+
     /// Starts a load (`load(_:from:)`, :174-231). `views_empty` is `model.views.isEmpty`.
     pub fn begin_load(
         &mut self,
@@ -411,6 +491,8 @@ impl LibraryState {
         self.run += 1;
         let run = self.run;
         self.pieces.clear();
+        self.pieces_raw = 0;
+        self.arrived = false;
         self.fill_further = false;
         // Empty right after an account switch, so placeholders show until the new account fades in.
         if self.outdated(account_switch) {
@@ -476,41 +558,124 @@ impl LibraryState {
         if run != self.run {
             return None;
         }
+        self.arrived = false;
         if let Some(page) = answer {
             let of = self.key_of(source);
             let same = self.loaded_for.as_deref() == Some(of.as_str());
-            let full = page.items.len() >= self.asked;
+            let full = page.delivered >= self.asked;
+            let raw = std::mem::take(&mut self.pieces_raw) + page.delivered;
             let mut fresh = std::mem::take(&mut self.pieces);
             fresh.extend(page.items);
-            if same && page.total == self.total && !self.replace {
+            let stands = same && page.total == self.total && !self.replace;
+            if stands && raw >= self.shown_raw() {
+                // The answer reaches as far as the list was read: it is the list.
+                self.items = ListRules::without_double(&fresh);
+                self.plain_raw = raw;
+            } else if stands
+                && !self.whole
+                && raw == fresh.len()
+                && self.shown_raw() == self.items.len()
+            {
                 self.items = ListRules::refresh(&fresh, &self.items, self.total, page.total);
-                self.plain_raw = self.plain_raw.max(fresh.len());
+            } else if stands
+                && !self.whole
+                && let Some(items) = self.with_front(&fresh)
+            {
+                // Entries are hidden, but the answer shows the titles the list starts with: only those are renewed.
+                // What changed further down comes with the next whole read (`whole_read_due`).
+                // Reading a long list to its end for every change on the server would take one request per `PIECE`.
+                self.items = items;
             } else {
-                // Another total moved every title behind the change, so nothing old can stay. The list is replaced
-                // once the answer reaches as far as it is shown; until then it stands as it is.
+                // Another total moved every title behind the change, so nothing old can stay; and where entries are
+                // hidden, the places in the answer and in the list do not match. The list is replaced once the answer
+                // reaches as far as it is shown; until then it stands as it is.
                 let shown = self
                     .shown_raw()
                     .min(usize::try_from(page.total).unwrap_or(0));
-                if same && full && fresh.len() < shown {
-                    let since = fresh.len();
+                // A server that delivers less than was asked must not cut the list of a whole read short.
+                let goes_on = full || (self.whole && page.delivered > 0);
+                if same && goes_on && raw < shown {
+                    let since = raw;
                     self.asked = PIECE.min(shown - since);
                     self.pieces = fresh;
+                    self.pieces_raw = raw;
                     return Some(self.page_command(run, since, self.asked));
                 }
                 self.items = ListRules::without_double(&fresh);
                 self.more_replaced = true;
                 self.replace = false;
-                self.plain_raw = fresh.len();
+                self.plain_raw = raw;
             }
+            self.whole = false;
             self.loaded_for = Some(of);
             self.total = page.total;
-        } else if !cancelled {
-            // If something is already shown it stays.
-            self.disrupted = self.items.is_empty();
+            self.looks_anew();
+        } else {
+            self.whole_read_failed();
+            if !cancelled {
+                // If something is already shown it stays.
+                self.disrupted = self.items.is_empty();
+            }
         }
-        self.loads = false;
+        // A next page that is still on its way for an empty list may bring its first titles.
+        self.loads = self.items.is_empty() && self.more.is_some();
         self.running = false;
         None
+    }
+
+    /// The list with `fresh` in place of its first titles, if those are the same titles in the same order.
+    fn with_front(&self, fresh: &[Item]) -> Option<Vec<Item>> {
+        let mut items = ListRules::without_double(fresh);
+        let (front, rest) = self.items.split_at_checked(items.len())?;
+        if !front.iter().zip(&items).all(|(old, new)| old.id == new.id) {
+            return None;
+        }
+        items.extend_from_slice(rest);
+        Some(items)
+    }
+
+    /// The count to show beside the list: the server's, which includes hidden entries, until a plain list is read to its
+    /// end; then what is really there.
+    pub fn shown_total(&self, source: &ShelfSource) -> i64 {
+        if self.sifts(source) || self.still_more_present() {
+            self.total
+        } else {
+            len64(self.items.len())
+        }
+    }
+
+    /// Counts for `goes_on` from the list as it stands. A next page on its way counts for itself.
+    fn looks_anew(&mut self) {
+        if self.more.is_none() {
+            self.gained = self.items.len();
+            self.read = self.plain_raw;
+            self.went_on = 0;
+            self.arrived = true;
+        }
+    }
+
+    /// **The next page without anyone asking for it** (F-598): after a page of a plain list was taken over, when hidden or
+    /// repeated entries left too little of it to show. No new tile then appears that could ask, and an empty list has none
+    /// at all. One page after the other until enough is there or the server has no more, at most `GO_ON_MAX` for one load
+    /// or load more once a title is there: an empty list with more to come would say "empty" and never ask again. It ends
+    /// all the same, every page moves on and an empty one is the last. Pass the result to [`LibraryState::more_page_arrived`] and ask again. (A sifted list does the same in
+    /// [`LibraryState::fill_page`].)
+    pub fn goes_on(&mut self, account_switch: u64, source: &ShelfSource) -> Option<LibraryCommand> {
+        if !std::mem::take(&mut self.arrived)
+            || self.sifts(source)
+            || self.loaded_for.as_deref() != Some(self.key_of(source).as_str())
+            || self.gained >= (PAGES_SIZE / 2).min(self.read)
+            || (self.went_on >= GO_ON_MAX && !self.items.is_empty())
+        {
+            return None;
+        }
+        let (gained, read, went_on) = (self.gained, self.read, self.went_on + 1);
+        // A long hidden stretch is crossed in larger steps.
+        let count = if went_on <= 2 { PAGES_SIZE } else { PIECE };
+        let command = self.begin_load_more(account_switch, source, count)?;
+        (self.gained, self.read, self.went_on) = (gained, read, went_on);
+        self.loads = self.items.is_empty();
+        Some(command)
     }
 
     /// The title filter for "All" arrived (`filteredLoad`, :244-266). Returns the first fetch of
@@ -526,6 +691,7 @@ impl LibraryState {
             return None;
         }
         let Some(new_filter) = fetched else {
+            self.whole_read_failed();
             if !cancelled {
                 self.disrupted = self.items.is_empty();
             }
@@ -599,6 +765,7 @@ impl LibraryState {
         }
         self.plain_raw = self.shown_raw();
         self.more_since = self.plain_raw;
+        (self.gained, self.read, self.went_on) = (0, 0, 0);
         self.more_replaced = false;
         Some(self.page_command(self.run, self.plain_raw, count))
     }
@@ -617,9 +784,13 @@ impl LibraryState {
             return;
         };
         self.loads_post = false;
+        self.arrived = false;
+        // Only a list without a title is still loading here (`goes_on`); a load that runs beside it says so itself.
+        self.loads = self.running && self.items.is_empty();
         let Some(page) = page else {
             if !cancelled {
                 self.load_more_failed = true;
+                self.disrupted |= self.items.is_empty() && !self.running;
             }
             return;
         };
@@ -627,16 +798,24 @@ impl LibraryState {
         // After a reload the list may end or start somewhere else: the page would leave a gap.
         let shifted = self.more_replaced && page.total != self.total;
         if self.loaded_for != before || self.more_since != self.plain_raw || shifted {
+            if self.loaded_for == before && !self.running {
+                self.looks_anew();
+            }
             return;
         }
+        let had = self.items.len();
         self.items = ListRules::append(&page.items, &self.items);
+        self.loads &= self.items.is_empty();
+        self.gained += self.items.len() - had;
+        self.read += page.delivered;
+        self.arrived = true;
         self.total = page.total;
         // The server's own offset moves by what it delivered; an empty page ends the list instead of
         // asking for the same page again for ever.
-        self.plain_raw = if page.items.is_empty() {
+        self.plain_raw = if page.delivered == 0 {
             usize::try_from(page.total.max(0)).unwrap_or(usize::MAX)
         } else {
-            self.plain_raw + page.items.len()
+            self.plain_raw + page.delivered
         };
     }
 
@@ -655,10 +834,10 @@ impl LibraryState {
             None => self.fill_finished(fill, None, cancelled),
             Some(page) => {
                 fill.new.extend(fill.filter.sift(&page.items));
-                fill.offset += page.items.len();
+                fill.offset += page.delivered;
                 fill.raw = page.total;
                 fill.count = PAGES_SIZE;
-                let open = !page.items.is_empty() && len64(fill.offset) < fill.raw;
+                let open = page.delivered > 0 && len64(fill.offset) < fill.raw;
                 let enough = fill.new.len() >= PAGES_SIZE / 2;
                 let further = enough && std::mem::take(&mut self.fill_further);
                 let go_on = open && (!enough || further);
@@ -678,10 +857,12 @@ impl LibraryState {
             Purpose::Load { of } => {
                 if fill.run == self.run {
                     if ok.is_none() {
+                        self.whole_read_failed();
                         if !cancelled {
                             self.disrupted = self.items.is_empty();
                         }
                     } else {
+                        self.whole = false;
                         self.total = fill.filter.total;
                         self.filter_ref = Some(fill.filter);
                         self.items = fill.new;
@@ -729,6 +910,7 @@ mod tests {
         Some(Page {
             items: many(from, n),
             total,
+            delivered: n,
         })
     }
     fn lib() -> ShelfSource {
@@ -889,6 +1071,324 @@ mod tests {
         s.more_page_loaded(page(0, 0, 100), false);
         assert!(!s.still_more_present());
         assert!(s.begin_load_more(0, &lib(), PAGES_SIZE).is_none());
+    }
+
+    /// What a server of `total` titles answers, of which the entries `hidden` names are not shown.
+    fn sifted(
+        command: &LibraryCommand,
+        total: usize,
+        hidden: &dyn Fn(usize) -> bool,
+    ) -> Option<Page> {
+        let (_, since, count) = fetch(&Some(command.clone()));
+        let end = total.min(since + count);
+        Some(Page {
+            items: (since..end)
+                .filter(|n| !hidden(*n))
+                .map(|n| t(&format!("i{n}")))
+                .collect(),
+            total: total as i64,
+            delivered: end.saturating_sub(since),
+        })
+    }
+    /// Answers every page the list goes on to by itself, as the driver does; returns how many.
+    fn go_on(s: &mut LibraryState, total: usize, hidden: &dyn Fn(usize) -> bool) -> usize {
+        let mut pages = 0;
+        while let Some(next) = s.goes_on(0, &lib()) {
+            pages += 1;
+            assert!(
+                s.items.is_empty() == s.loads,
+                "an empty list says loading, not empty"
+            );
+            s.more_page_loaded(sifted(&next, total, hidden), false);
+        }
+        pages
+    }
+    fn load_sifted(s: &mut LibraryState, total: usize, hidden: &dyn Fn(usize) -> bool) -> usize {
+        let start = s.begin_load(0, false, Some(&lib()));
+        let mut next = start.command;
+        while let Some(command) = next {
+            let page = sifted(&command, total, hidden);
+            next = s.page_loaded(start.run, &lib(), page, false);
+        }
+        go_on(s, total, hidden)
+    }
+    fn more_sifted(s: &mut LibraryState, total: usize, hidden: &dyn Fn(usize) -> bool) -> usize {
+        let command = s.begin_load_more(0, &lib(), PAGES_SIZE).expect("more");
+        s.more_page_loaded(sifted(&command, total, hidden), false);
+        go_on(s, total, hidden)
+    }
+    fn shown(s: &LibraryState) -> Vec<String> {
+        s.items.iter().map(|i| i.id.clone()).collect()
+    }
+    fn expected(total: usize, hidden: &dyn Fn(usize) -> bool) -> Vec<String> {
+        (0..total)
+            .filter(|n| !hidden(*n))
+            .map(|n| format!("i{n}"))
+            .collect()
+    }
+
+    /// F-598: 200 series, numbers 31 to 90 without an episode. The list ended after 30.
+    #[test]
+    fn hidden_titles_in_the_middle_do_not_end_the_list() {
+        let hidden = |n: usize| (30..90).contains(&n);
+        let mut s = state();
+        load_sifted(&mut s, 200, &hidden);
+        assert_eq!(s.items.len(), 30);
+        while s.still_more_present() {
+            more_sifted(&mut s, 200, &hidden);
+        }
+        assert_eq!(shown(&s), expected(200, &hidden));
+        assert_eq!(s.items.len(), 140);
+        // Read again: as far as it was, nothing twice, nothing gone.
+        load_sifted(&mut s, 200, &hidden);
+        assert_eq!(s.items.len(), 140);
+        assert!(!s.still_more_present() && !s.loads);
+    }
+
+    /// F-598: the first 60 are hidden. The page stayed empty, and without a tile nothing asked for more.
+    #[test]
+    fn a_hidden_first_page_brings_the_next_one_along() {
+        let hidden = |n: usize| n < 60;
+        let mut s = state();
+        assert_eq!(load_sifted(&mut s, 200, &hidden), 1);
+        assert_eq!(s.items.len(), 60);
+        assert!(!s.loads && s.still_more_present());
+    }
+
+    #[test]
+    fn a_list_of_hidden_titles_only_ends_empty() {
+        let mut s = state();
+        assert_eq!(load_sifted(&mut s, 200, &|_| true), 3);
+        assert!(s.items.is_empty() && !s.loads && !s.disrupted);
+        assert!(!s.still_more_present());
+        assert!(s.goes_on(0, &lib()).is_none());
+    }
+
+    #[test]
+    fn going_on_has_a_limit_and_the_next_load_more_continues_there() {
+        let hidden = |n: usize| n >= 60;
+        let mut s = state();
+        assert_eq!(load_sifted(&mut s, 100_000, &hidden), 0);
+        assert_eq!(more_sifted(&mut s, 100_000, &hidden), GO_ON_MAX);
+        assert!(s.still_more_present() && !s.load_more_failed);
+        let read = s.plain_raw;
+        let next = s.begin_load_more(0, &lib(), PAGES_SIZE);
+        assert_eq!(fetch(&next).1, read);
+    }
+
+    /// The limit does not hold for an empty list: "empty" is only said at the server's end.
+    #[test]
+    fn a_long_hidden_front_is_crossed_beyond_the_limit() {
+        let mut s = state();
+        assert!(load_sifted(&mut s, 20_000, &|_| true) > GO_ON_MAX);
+        assert!(s.items.is_empty() && !s.loads && !s.still_more_present());
+        let mut s = state();
+        load_sifted(&mut s, 20_000, &|n| n < 19_990);
+        assert_eq!(s.items.len(), 10);
+    }
+
+    /// Every change on the server reads the list again: with one hidden series that took a request per 300 entries.
+    #[test]
+    fn a_reload_of_a_long_list_with_hidden_titles_asks_once() {
+        let hidden = |n: usize| n % 50 == 7;
+        let mut s = state();
+        load_sifted(&mut s, 3_000, &hidden);
+        while s.still_more_present() {
+            more_sifted(&mut s, 3_000, &hidden);
+        }
+        let all = expected(3_000, &hidden);
+        assert_eq!(shown(&s), all);
+        let reload = |s: &mut LibraryState, hidden: &dyn Fn(usize) -> bool| {
+            let start = s.begin_load(0, false, Some(&lib()));
+            let (mut next, mut asked) = (start.command, 0);
+            while let Some(command) = next {
+                asked += 1;
+                let mut page = sifted(&command, 3_000, hidden).unwrap();
+                for item in &mut page.items {
+                    item.name = "new".into();
+                }
+                next = s.page_loaded(start.run, &lib(), Some(page), false);
+            }
+            asked + go_on(s, 3_000, hidden)
+        };
+        assert_eq!(reload(&mut s, &hidden), 1);
+        assert_eq!(shown(&s), all);
+        assert_eq!(s.items[0].name, "new", "the front is renewed");
+        assert_ne!(s.items[all.len() - 1].name, "new", "the rest stands");
+        assert!(!s.still_more_present());
+        // Number 7 got its first episode: now the places differ and the whole list is read, once.
+        let after = |n: usize| hidden(n) && n != 7;
+        assert_eq!(reload(&mut s, &after), 10);
+        assert_eq!(shown(&s), expected(3_000, &after));
+        assert_eq!(reload(&mut s, &after), 1);
+    }
+
+    /// One load as the driver does it: how many requests it took, and when a whole read is due if it did without.
+    fn read_again(
+        s: &mut LibraryState,
+        now: f64,
+        total: usize,
+        hidden: &dyn Fn(usize) -> bool,
+    ) -> (usize, Option<f64>) {
+        let left = s.whole_read_due(&lib(), now);
+        let start = s.begin_load(0, false, Some(&lib()));
+        let (mut next, mut asked) = (start.command, 0);
+        while let Some(command) = next {
+            asked += 1;
+            next = s.page_loaded(start.run, &lib(), sifted(&command, total, hidden), false);
+        }
+        (asked + go_on(s, total, hidden), left)
+    }
+    fn read_to_the_end(total: usize, hidden: &dyn Fn(usize) -> bool) -> LibraryState {
+        let mut s = state();
+        load_sifted(&mut s, total, hidden);
+        while s.still_more_present() {
+            more_sifted(&mut s, total, hidden);
+        }
+        s
+    }
+
+    /// F-598: number 1007 gets its first episode or loses its last one; the server's count stays the same.
+    #[test]
+    fn a_change_far_down_shows_after_the_library_changed() {
+        let (without, with) = (|n: usize| n == 1007 || n == 5, |n: usize| n == 5);
+        let mut s = read_to_the_end(1_500, &without);
+        // "Watched" changed: the front is enough.
+        assert_eq!(read_again(&mut s, 0.0, 1_500, &with), (1, None));
+        assert_eq!(shown(&s), expected(1_500, &without));
+        s.library_changed();
+        assert_eq!(read_again(&mut s, 0.0, 1_500, &with), (5, None));
+        assert_eq!(shown(&s), expected(1_500, &with));
+        s.library_changed();
+        assert_eq!(read_again(&mut s, WHOLE_PAUSE, 1_500, &without), (5, None));
+        assert_eq!(shown(&s), expected(1_500, &without));
+        assert!(!s.owes_whole_read());
+    }
+
+    #[test]
+    fn many_changes_read_a_long_list_once_a_minute() {
+        let (without, with) = (|n: usize| n == 1007, |_: usize| false);
+        let mut s = read_to_the_end(1_500, &without);
+        s.library_changed();
+        assert_eq!(read_again(&mut s, 100.0, 1_500, &without).0, 5);
+        for n in 1..20 {
+            s.library_changed();
+            let now = 100.0 + 3.0 * f64::from(n);
+            let (asked, left) = read_again(&mut s, now, 1_500, &with);
+            assert_eq!((asked, left), (1, Some(160.0 - now)));
+        }
+        // Made up for once the minute is over, without another message.
+        assert!(s.owes_whole_read());
+        assert_eq!(read_again(&mut s, 160.0, 1_500, &with), (5, None));
+        assert_eq!(shown(&s), expected(1_500, &with));
+        assert_eq!(read_again(&mut s, 161.0, 1_500, &with), (1, None));
+        // One answer covers a short list: it never waits.
+        let mut s = read_to_the_end(200, &|n| n == 150);
+        for now in [0.0, 3.0] {
+            s.library_changed();
+            assert_eq!(read_again(&mut s, now, 200, &with), (1, None));
+        }
+        assert_eq!(shown(&s), expected(200, &with));
+    }
+
+    #[test]
+    fn a_whole_read_that_broke_off_is_still_owed() {
+        let (without, with) = (|n: usize| n == 1007, |_: usize| false);
+        let mut s = read_to_the_end(1_500, &without);
+        s.library_changed();
+        assert_eq!(s.whole_read_due(&lib(), 0.0), None);
+        let start = s.begin_load(0, false, Some(&lib()));
+        assert!(!s.reads_pieces(&lib()));
+        let first = sifted(&start.command.unwrap(), 1_500, &with);
+        assert!(s.page_loaded(start.run, &lib(), first, false).is_some());
+        assert!(s.reads_pieces(&lib()), "the same load again would lose it");
+        assert!(s.page_loaded(start.run, &lib(), None, false).is_none());
+        assert_eq!(shown(&s), expected(1_500, &without));
+        assert!(s.owes_whole_read() && !s.reads_pieces(&lib()));
+        assert_eq!(read_again(&mut s, 5.0, 1_500, &with), (1, Some(55.0)));
+        // Overtaken by another load: that one reads everything.
+        assert_eq!(s.whole_read_due(&lib(), 60.0), None);
+        s.begin_load(0, false, Some(&lib()));
+        assert_eq!(read_again(&mut s, 61.0, 1_500, &with), (5, None));
+        assert_eq!(shown(&s), expected(1_500, &with));
+    }
+
+    /// A server that never delivers more than 100 entries at once: a whole read goes on until everything is there.
+    #[test]
+    fn a_whole_read_takes_short_answers() {
+        let mut s = read_to_the_end(700, &|_| false);
+        s.library_changed();
+        s.whole_read_due(&lib(), 0.0);
+        let start = s.begin_load(0, false, Some(&lib()));
+        let mut next = start.command;
+        while let Some(command) = next {
+            let (_, since, count) = fetch(&Some(command));
+            let count = count.min(100).min(700 - since);
+            next = s.page_loaded(start.run, &lib(), page(since, count, 700), false);
+        }
+        assert_eq!(shown(&s), expected(700, &|_| false));
+    }
+
+    #[test]
+    fn a_failure_ends_going_on() {
+        let mut s = state();
+        let start = s.begin_load(0, false, Some(&lib()));
+        let first = sifted(&start.command.unwrap(), 200, &|n| n < 60);
+        s.page_loaded(start.run, &lib(), first, false);
+        assert!(s.goes_on(0, &lib()).is_some() && s.loads);
+        s.more_page_loaded(None, false);
+        assert!(s.disrupted && !s.loads, "an empty list says why");
+        assert!(s.goes_on(0, &lib()).is_none());
+    }
+
+    /// A load of the same list that begins while the empty list goes on keeps the page on its way.
+    #[test]
+    fn a_reload_while_the_list_goes_on_loses_nothing() {
+        let hidden = |n: usize| n < 60;
+        let mut s = state();
+        let start = s.begin_load(0, false, Some(&lib()));
+        let first = sifted(&start.command.unwrap(), 200, &hidden);
+        s.page_loaded(start.run, &lib(), first, false);
+        let on_its_way = s.goes_on(0, &lib()).expect("the next page");
+        load_sifted(&mut s, 200, &hidden);
+        assert!(s.loads, "the first titles are still on their way");
+        s.more_page_loaded(sifted(&on_its_way, 200, &hidden), false);
+        go_on(&mut s, 200, &hidden);
+        assert_eq!(s.items.len(), 60);
+        assert!(!s.loads);
+    }
+
+    /// A series far up got its first episode: the places of the titles behind it move, none may be lost.
+    #[test]
+    fn a_long_list_read_again_after_a_series_appeared_keeps_every_title() {
+        let before = |n: usize| n == 10;
+        let mut s = state();
+        load_sifted(&mut s, 700, &before);
+        for _ in 0..6 {
+            more_sifted(&mut s, 700, &before);
+        }
+        assert_eq!(s.items.len(), 419);
+        load_sifted(&mut s, 700, &|_| false);
+        assert_eq!(shown(&s), expected(420, &|_| false));
+    }
+
+    #[test]
+    fn a_sifted_list_counts_what_the_server_delivered() {
+        let src = ShelfSource::new(None, None, false, &["a", "b"]);
+        let mut s = state();
+        let start = s.begin_load(0, false, Some(&src));
+        let filter = TitleFilter::from_identifiers(&many(0, 200));
+        let mut next = s
+            .title_filter_loaded(start.run, &src, Some(filter), false)
+            .expect("the first page");
+        while let FillStep::Fetch(command) =
+            s.fill_page(start.run, sifted(&next, 200, &|n| n < 60), false)
+        {
+            next = command;
+        }
+        assert_eq!(s.items.len(), 60);
+        let more = s.begin_load_more(0, &src, PAGES_SIZE);
+        assert_eq!(fetch(&more).1, 120);
     }
 
     #[test]

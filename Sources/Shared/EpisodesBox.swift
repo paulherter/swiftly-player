@@ -163,7 +163,7 @@ struct EpisodesBox: View {
                 Spacer(minLength: 0)
             }
             .padding(SwiftlyTokens.Spacing.sm)
-            .background(now || on ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.control, style: .continuous))
+            .background(now || on ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: SwiftlyCorner.control, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(Theme.PressButton())

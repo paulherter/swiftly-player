@@ -138,6 +138,39 @@ pub fn update_notes_headline(notes: String) -> Option<String> {
     logic::notes_headline(&notes)
 }
 
+/// The request for the newest releases, for the Mac app that does not come from the App Store.
+#[uniffi::export]
+pub fn update_mac_request(version: String) -> NetRequest {
+    NetRequest {
+        url: logic::RELEASES_URL.to_owned(),
+        ..update_request(version)
+    }
+}
+
+/// The answer to [`update_mac_request`]: the highest version that carries a disk image, `None` when nothing is newer.
+#[uniffi::export]
+pub fn update_mac_parse(
+    status: u16,
+    body: Vec<u8>,
+    here_version: String,
+    here_build: i64,
+) -> Result<Option<UpdateRelease>, UpdateError> {
+    Ok(logic::parse_releases(
+        status,
+        &body,
+        &here_version,
+        here_build,
+        logic::DesktopPackage::Mac,
+    )?
+    .map(Into::into))
+}
+
+/// The page of one release.
+#[uniffi::export]
+pub fn update_release_page(version: String) -> String {
+    logic::release_page_url(&version)
+}
+
 /// The page a person reads the changes on.
 #[uniffi::export]
 pub fn update_releases_page() -> String {
@@ -196,6 +229,27 @@ mod tests {
         assert!(r.url.ends_with("/releases/latest"));
         assert_eq!(r.headers[0].value, "Swiftly/1.2.3");
         assert_eq!(r.timeout_ms, Some(20_000));
+    }
+
+    #[test]
+    fn the_mac_app_only_hears_of_releases_with_a_disk_image() {
+        let ask = update_mac_request("1.2.0".into());
+        assert!(ask.url.contains("/releases?per_page="));
+        assert_eq!(ask.headers[0].value, "Swiftly/1.2.0");
+        let body = |name: &str| {
+            format!(r#"[{{"tag_name":"v1.2.1","body":"x","assets":[{{"name":"{name}"}}]}}]"#)
+                .into_bytes()
+        };
+        let parse = |b, v: &str| update_mac_parse(200, b, v.into(), 1).unwrap();
+        let found = parse(body("Swiftly-Player-1.2.1.dmg"), "1.2.0").unwrap();
+        assert_eq!(found.version, "1.2.1");
+        assert!(update_release_page(found.version).ends_with("/tag/v1.2.1"));
+        assert_eq!(parse(body("Swiftly-1.2.1-setup.exe"), "1.2.0"), None);
+        assert_eq!(parse(body("Swiftly-Player-1.2.1.dmg"), "1.2.1"), None);
+        assert_eq!(
+            update_mac_parse(403, Vec::new(), "1.2.0".into(), 1),
+            Err(UpdateError::NoResponse)
+        );
     }
 
     #[test]

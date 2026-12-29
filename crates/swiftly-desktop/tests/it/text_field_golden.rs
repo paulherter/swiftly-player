@@ -14,8 +14,8 @@ use swiftly_ui::field::{
 };
 use swiftly_ui::{Cx, Env, Idiom, Node, Ui};
 
-// The goldens come from macOS; the software renderer rounds a little differently on other systems (seen: up to 10 levels).
-const TOLERANCE: u8 = if cfg!(target_os = "macos") { 2 } else { 12 };
+// The software renderer draws the same picture on macOS and Linux; a wider level tolerance hid goldens that were out of date.
+const TOLERANCE: u8 = 2;
 
 struct Form {
     name: &'static str,

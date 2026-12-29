@@ -768,7 +768,7 @@ impl Core {
                 .with_loading(self.sleeper())
                 .with_cache(epg.clone(), scope.clone()),
         );
-        let dyn_engine = Arc::new(DynEngine(Arc::clone(&engine)));
+        let dyn_engine = Arc::new(DynEngine::new(Arc::clone(&engine)));
         let player = Arc::new(PlayerVm::new(
             Arc::clone(&dyn_engine),
             Arc::new(DynReporter(reporter)),

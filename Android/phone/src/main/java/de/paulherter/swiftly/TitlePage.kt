@@ -311,10 +311,12 @@ private fun TitlePageBody(app: SwiftlyApplication, target: Destination, open: (D
     val section = rememberCoroutineScope()
     val context = LocalContext.current
     val jerk = rememberJerk()
+    val presses = remember(target.id) { PressedMarks() }
 
     suspend fun refresh() {
+        val begun = presses.loadBegins()
         try {
-            val new = titleRead(withContext(Dispatchers.IO) { app.rk.title(target.id).await() })
+            val new = presses.over(titleRead(withContext(Dispatchers.IO) { app.rk.title(target.id).await() }), begun)
             title = new
             app.titleCache[target.id] = new
             remembered = new.remembered
@@ -341,14 +343,16 @@ private fun TitlePageBody(app: SwiftlyApplication, target: Destination, open: (D
      * evidence line: no placeholders and no empty hint while loading is still in progress.
      */
     suspend fun load() {
+        val begun = presses.loadBegins()
         coroutineScope {
             val a = async { try { titleRead(withContext(Dispatchers.IO) { app.rk.title(target.id).await() }) }
                             catch (e: CancellationException) { throw e } catch (e: Exception) { titleCause = failureWord(e); null } }
             val b = async { fieldFetch() }
             val c = async { collectionRailsLoad(app.rk, target.id) }
             val d = async { watchersLoad(app, target.id) }
-            val new = a.await(); val surroundings = b.await(); val rails = c.await(); val seen = d.await()
+            val read = a.await(); val surroundings = b.await(); val rails = c.await(); val seen = d.await()
             // From here on without interruption: everything lands in the same frame.
+            val new = read?.let { presses.over(it, begun) }
             watchers = seen
             new?.let { title = it; app.titleCache[target.id] = it; remembered = it.remembered; watched = it.watched }
             if (queuedPress && new != null) { queuedPress = false; playDefault(app, target.id, new.resumeFrom, new.head) { jerk(Jerk.Medium) } }
@@ -376,13 +380,17 @@ private fun TitlePageBody(app: SwiftlyApplication, target: Destination, open: (D
     LaunchedEffect(ended) { if (ended != endedInitial) refresh() }
 
     /** Toggle first, then ask; if the server says no, revert and report, as on iOS. */
-    fun toggle(an: Boolean, setDown: (Boolean) -> Unit, question: suspend (Boolean) -> String, remember: (Title, Boolean) -> Title) {
+    fun toggle(mark: PageMark, an: Boolean, setDown: (Boolean) -> Unit, question: suspend (Boolean) -> String) {
         jerk(Jerk.Lightweight)
         setDown(an)
+        val press = presses.pressed(mark, an)
         section.launch {
             val reason = withContext(Dispatchers.IO) { question(an) }
-            if (reason.isNotEmpty()) { setDown(!an); message = errorString(reason) }
-            else app.titleCache[target.id]?.let { app.titleCache[target.id] = remember(it, an) }
+            val now = if (reason.isNotEmpty()) presses.refused(press) else presses.saved(press)
+            setDown(now)
+            if (reason.isNotEmpty()) message = errorString(reason)
+            // Also after a refusal: a load that came in meanwhile stored the press.
+            app.titleCache[target.id]?.let { app.titleCache[target.id] = it.marked(mark, now) }
         }
     }
 
@@ -422,23 +430,22 @@ private fun TitlePageBody(app: SwiftlyApplication, target: Destination, open: (D
                 }
 
                 // The package's action row (`titleActionRow` on iOS): Merken, Gesehen, Laden, Mehr. The trailer lives in the Mehr menu.
-                val reportWords by produceState<String?>(null, app.seerrStored()) { value = seerrReportEntry(app) }
-                val deleteWords by produceState<String?>(null, app.seerrStored(), app.settings.coreSwitchesTaken()) { value = seerrDeleteEntry(app) }
+                val seerrWords by produceState(SeerrMenuWords(), app.seerrAccess(), app.settings.coreSwitchesTaken()) { seerrMenuFollow(app) { value = it } }
                 val download = if (app.settings.downloadButtonShow && t?.type != "Series") downloadActionField(app, target.id, name) else null
                 TitleActionRow(listOfNotNull(
                     if (app.settings.watchlist) actionField(if (marked == true) Glyph.BookmarkFilled else Glyph.Bookmark, translated("Merkliste"),
                         translated(if (marked == true) "Gemerkt (Aktionszeile)" else "Merken (Aktionszeile)"), marked == true) { // caption keys of TitleActionRow.swift:35
-                        watchlistPress(marked)?.let { want -> toggle(want, { remembered = it }, { app.rk.remember(target.id, it).await() }) { alt, an -> alt.copy(remembered = an) } }
+                        watchlistPress(marked)?.let { want -> toggle(PageMark.Watchlist, want, { remembered = it }) { app.rk.remember(target.id, it).await() } }
                     } else null,
                     actionField(if (watched) Glyph.CheckmarkCircleFilled else Glyph.CheckmarkCircle, translated("Gesehen"), translated("Gesehen"), watched) {
-                        toggle(!watched, { watched = it }, { app.rk.watched(target.id, it).await() }) { alt, an -> alt.copy(watched = an) }
+                        toggle(PageMark.Watched, !watched, { watched = it }) { app.rk.watched(target.id, it).await() }
                     },
                     download,
                     actionField(Glyph.More, translated("Mehr"), translated("Mehr"), false) {
                         // The core's list (`DetailVm::more_menu`): "Abspielen auf ..." first, then the rest in the core's order.
                         val more = phoneMore(app, series = false, planKnown = t != null && t.planPresent,
                             begun = t?.resumeFrom != null, together = app.gemeinsam.value.mayCreate)
-                        app.sheet.value = SheetRequest(name, more.choices + listOfNotNull(reportWords?.let { Choice(MORE_REPORT, it) }, deleteWords?.let { Choice(MORE_DELETE, it) }), null,
+                        app.sheet.value = SheetRequest(name, more.choices + listOfNotNull(seerrWords.report?.let { Choice(MORE_REPORT, it) }, seerrWords.delete?.let { Choice(MORE_DELETE, it) }), null,
                                 more.icons + (MORE_REPORT to Glyph.ReportBubble) + (MORE_DELETE to Glyph.Papierkorb),
                                 cautionary = setOf(MORE_DELETE)) { choice ->
                             if (app.playOnChosen(choice, target.id, t?.resumeFrom ?: -1.0)) return@SheetRequest
@@ -774,8 +781,7 @@ internal fun PlayButton(symbol: Glyph, text: String, an: Boolean, main: Boolean,
         Symbol(symbol, LocalSwiftlyGlyphSize.current.dp, color = LocalContentColor.current, strength = if (main) Strength.Semibold else Strength.Medium)
     }
     val style = SwiftlyButtonStyle(if (main) SwiftlyButtonMode.Play else SwiftlyButtonMode.Secondary,
-        // The play triangle is the part's own (SwiftlyPlayGlyph, 0.85 x 17), as iOS passes no glyph to `.play`
-        // (BrowseViews.swift:282, SeriesView.swift:352); the icon font's play symbol came out about 20 % bigger (runde9 cell 4).
+        // The play icon is the part's own (`SwiftlyPlayGlyph`: 17 tall as drawn), as iOS passes no glyph to `.play`.
         progress = progress?.toFloat(), glyph = if (blank) none else if (main && symbol != Glyph.Play) glyph else null,
         look = SwiftlyButtonLook(lockedFill = lockedArea))
     SwiftlyButton(if (blank) " " else text, style, perform,

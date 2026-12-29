@@ -16,6 +16,7 @@ pub const CONTACT: &str = "info@swiftlyplayer.com";
 fn plan_word(plan: Option<SupportPlan>) -> &'static str {
     match plan {
         Some(SupportPlan::Monthly) => swiftly_l10n::tr("Monatlich"),
+        Some(SupportPlan::Yearly) => swiftly_l10n::tr("Jährlich"),
         _ => swiftly_l10n::tr("Für immer"),
     }
 }

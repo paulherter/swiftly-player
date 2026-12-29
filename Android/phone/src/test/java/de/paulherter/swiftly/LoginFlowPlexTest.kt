@@ -5,6 +5,7 @@ import de.paulherter.swiftly.rustcore.LoginFlowIntent
 import de.paulherter.swiftly.rustcore.LoginFlowStep
 import de.paulherter.swiftly.rustcore.LoginPinInput
 import de.paulherter.swiftly.rustcore.ServerKind as CoreKind
+import de.paulherter.swiftly.tv.tvPageIsEngine
 import de.paulherter.swiftly.tv.tvPageKind
 import de.paulherter.swiftly.tv.tvPinError
 import de.paulherter.swiftly.tv.tvProblemCard
@@ -221,6 +222,28 @@ class LoginFlowPlexTest {
         assertEquals(ServerKind.Plex, tvPageKind(signedIn.state))
         signedIn.send(LoginFlowIntent.PlexPickProfile("p2"))
         assertEquals(ServerKind.Plex, tvPageKind(signedIn.state))
+    }
+
+    /** The TV's header draws the Engine's mark on its address page, and no other kind's page takes it. */
+    @Test fun theEnginesAddressPageIsAboutTheEngine() {
+        for (kind in listOf(CoreKind.SWIFTLY, CoreKind.JELLYFIN, CoreKind.EMBY)) {
+            val run = flow(FakePlex(), null)
+            run.send(LoginFlowIntent.PickKind(kind))
+            assertEquals(LoginFlowStep.ADDRESS, run.state.step)
+            assertEquals(kind == CoreKind.SWIFTLY, tvPageIsEngine(run.state))
+        }
+    }
+
+    /** Back between two questions for the code: none comes after it (F-606). */
+    @Test fun backFromTheCodeAsksNoMore() {
+        val fake = FakePlex()
+        val run = flow(fake, null)
+        run.plexPause = 100
+        run.send(LoginFlowIntent.PickKind(CoreKind.PLEX))
+        assertEquals(LoginFlowStep.PLEX_LINK, run.state.step)
+        run.back {}
+        Thread.sleep(400)
+        assertEquals(listOf("start", "back"), fake.calls)
     }
 
     /** Back while a server is being connected: the late answer signs nobody in. */

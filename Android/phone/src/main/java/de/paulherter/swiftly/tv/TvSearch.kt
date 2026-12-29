@@ -42,8 +42,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -71,6 +69,7 @@ import de.paulherter.swiftly.key
 import de.paulherter.swiftly.openSeerrCard
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import de.paulherter.swiftly.seerrOwnTile
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.GridTile
@@ -108,7 +107,9 @@ import org.json.JSONArray
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
-fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit) {
+fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit,
+             /** The section is the open one, not just still fading out. */
+             active: Boolean = true) {
     val st = app.search
     val focus = remember(st) { SearchFocus(st) }
     val scroll = rememberScrollState()
@@ -210,12 +211,23 @@ fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit) {
 
     // MARK: Focus
     // Whoever goes to "Search" wants to type, not first navigate to a key; coming back from a title, focus
-    // stands on its tile again.
-    val heldByTab = remember { TvFocusClaim.heldByTab }
-    LaunchedEffect(Unit) {
-        if (heldByTab) return@LaunchedEffect
-        delay(2 * TvTheme.focusDeadline)
-        if (!focus.back(shownTiles)) focus.toKeys()
+    // stands on its tile again. Asked again until it really stands on this page; leaving the section ends it, so it never
+    // pulls anybody back (tvOS `SearchView.task(id: active)`).
+    val stands = remember { booleanArrayOf(false) }
+    val shownNow by rememberUpdatedState(shownTiles)
+    LaunchedEffect(active) {
+        val toTile = active && TvSearchReturn.toTile
+        TvSearchReturn.toTile = false
+        // After an account switch the focus belongs to the profile picture.
+        if (!active || TvFocusClaim.heldByTab) return@LaunchedEffect
+        for (round in 0 until TV_SEARCH_ROUNDS) {
+            when (tvSearchAsk(round, stands[0], toTile, focus.lastHit in shownNow)) {
+                TvSearchAsk.Done -> return@LaunchedEffect
+                TvSearchAsk.Tile -> focus.back(shownNow)
+                TvSearchAsk.Keys -> focus.toKeys()
+            }
+            delay(tvSearchPause(round))
+        }
     }
     // 0 nowhere yet, 1 keyboard, 2 results: remembered is whoever leaves the keyboard with hits. Search runs
     // while typing, a submit like on the phone never happens: one types, sees the hits and goes right. That is
@@ -237,14 +249,13 @@ fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit) {
     // The soft shade under the tabs (drawn by `TvMain`) shows once the hits have moved under them.
     // tvOS `SearchView`: from 4 pt on, the hits stand right below the bar.
     val shadeFrom = with(density) { tvDp(4f).roundToPx() }
-    LaunchedEffect(scroll, shadeFrom) { snapshotFlow { scroll.value > shadeFrom }.collect { TvLibraryScroll.scrolled = it } }
-    DisposableEffect(Unit) { onDispose { TvLibraryScroll.scrolled = false } }
+    TvShadesTabs(TvSection.Search) { scroll.value > shadeFrom }
 
     val reserve = with(density) { (headerBottom + 14.dp + TvTheme.titleSpacing + 23.dp).toPx() }
     val rowSpec = remember(reserve) { SearchBringIntoView(reserve, with(density) { 40.dp.toPx() }) }
     val spec = remember(density) { SearchColumnCentre(with(density) { SearchLayout.focusedTileCentre.toPx() }) }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().onFocusChanged { stands[0] = it.hasFocus }) {
         // One glow behind the whole page, centred like Start, Filme and Merkliste; its colour from the first hit, else Start's first picture.
         TvGlow(app, scrolled = { scroll.value / density.density }, image = st.hit.firstOrNull()?.poster ?: tvStartGlowImage(app))
         Row(Modifier.fillMaxSize().padding(start = TvTheme.edgePage), horizontalArrangement = Arrangement.spacedBy(SearchLayout.historyLeft + SearchLayout.resultsShift - TvTheme.edgePage - SearchLayout.keyboardWidth - TvTheme.railsPadding)) {
@@ -260,7 +271,7 @@ fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit) {
                     // Down from the bar, Left from the hits and Up from the top row of the hits land on the last key, not on
                     // whichever key lies beside the tile.
                     .focusProperties { enter = { focus.key(focus.lastKey) } }
-                    .onFocusChanged { if (it.hasFocus) zone[0] = 1 }
+                    .onFocusChanged { if (it.hasFocus) { zone[0] = 1; TvSearchReturn.inHits = false } }
                     .focusGroup())
             CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
                 // The column starts `railsPadding` further left and its content is pushed back by the same: the scroll container clips at its
@@ -279,6 +290,7 @@ fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                     historySet(KernRules.searchHistoryRemember(st.term, historyRaw))
                                 }
                                 zone[0] = 2
+                                TvSearchReturn.inHits = true
                             }
                         }
                         .focusGroup()

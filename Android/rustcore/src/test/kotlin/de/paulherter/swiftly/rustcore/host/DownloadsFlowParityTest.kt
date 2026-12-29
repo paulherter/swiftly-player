@@ -20,7 +20,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
-import java.net.HttpURLConnection
 import java.nio.file.Files
 import javax.crypto.spec.SecretKeySpec
 
@@ -96,7 +95,7 @@ class DownloadsFlowParityTest {
                 val watched = (0 until a.length()).map { a.getJSONObject(it) }.first { it.getString("id") == id }
                 return detail.downloadSuccessor(watched.toString())?.let { it.episodesJson to it.image }
             }
-            override fun prepare(connection: HttpURLConnection) {}
+            override fun headers(address: String) = emptyMap<String, String>()
             override fun failureText(status: Int?, error: Throwable?) = "status $status ${error?.message}"
         }
         host = AndroidDownloadHost(folder, hooks)

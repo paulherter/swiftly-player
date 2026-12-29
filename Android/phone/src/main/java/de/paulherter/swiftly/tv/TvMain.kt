@@ -68,11 +68,15 @@ import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.future.await
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
+
+/** The sections whose page scrolls under the tabs (tvOS `Region.scrollsUnderTabs`). */
+private val TvVeiled = listOf(TvSection.Movies, TvSection.Series, TvSection.Watchlist, TvSection.Search)
 
 /**
  * Mirrors tvOS `Region`: navigation at the top, not the bottom. A bar at the bottom edge would
@@ -136,7 +140,12 @@ internal fun tvPageMove(from: Int, to: Int, onStart: Boolean, title: Boolean, ha
     else -> TvPageMove.Cut
 }
 
+/** Whether the page fades in whole. An episode opened from Start does too: its page shows the series, not the still Start stood on (tvOS `_entersWhole`). */
+internal fun tvEntersWhole(move: TvPageMove, type: String?): Boolean =
+    move == TvPageMove.Whole || (move == TvPageMove.Handover && type == "Episode")
+
 private class TvPage(val depth: Int, val target: Destination?, val move: TvPageMove = TvPageMove.Cut) {
+    val entersWhole = tvEntersWhole(move, target?.type)
     fun same(other: TvPage) = depth == other.depth && target?.id == other.target?.id
 }
 
@@ -171,13 +180,24 @@ internal object TvSwitchMemory {
     fun takeProfile(): Boolean = toProfile.also { toProfile = false }
 }
 
+/** Requests for a place in the top bar, each answered once: the bar is built anew after every page, and a request answered long ago took
+ *  the focus from the tile the page was opened from. */
+internal class TvFocusAsked {
+    private var answered = 0
+    fun takes(request: Int): Boolean = (request != answered).also { answered = request }
+}
+
+/** Whether Live TV has no tab and will get none: it [had] one, the account has it switched off, or the server has [none] to show.
+ *  Otherwise the tab is still on its way (the server's answer comes after the switch). */
+internal fun tvLiveGone(tab: Boolean, had: Boolean, on: Boolean, none: Boolean): Boolean = !tab && (had || !on || none)
+
 /** How long after a page closed Back still belongs to that page (tvOS `MainView.backHold`). */
 private const val BACK_HOLD_MS = 800L
 
 /** Subpages that do not use the shared backdrop (counterpart of `TvSubpage`). Person and
  *  Seerr title draw their own (rotating banner, foreign URLs) on an opaque background. */
 private val withoutSharedBackdrop = setOf("Person", "Genre", "BoxSet", "Playlist", "Profil", "WeiteresKonto", "ServerAufnahme",
-    "Wiedergabeeinstellungen", "Untertitelaussehen", "Darstellung", "Einstellungen", "Seerr", "Verwaltung", "Seerrtitel", "Genrewahl", "Merkliste", "SenderBearbeiten")
+    "Wiedergabeeinstellungen", "Untertitelaussehen", "Darstellung", "Einstellungen", "Seerr", "Verwaltung", "Seerrtitel", "Genrewahl", "Merkliste", "SenderBearbeiten", TV_CODE_PAGE)
 
 private fun pagesKey(b: TvSection, depth: Int, id: String?) = "${b.name}/$depth/${id.orEmpty()}"
 
@@ -203,6 +223,7 @@ fun TvMain(app: SwiftlyApplication) {
     var section by rememberSaveable { mutableStateOf(TvSwitchMemory.takeSection() ?: TvSection.Start) }
     /** Increments when the focus goes to the profile picture (after an account switch). */
     var profileFocus by remember { mutableIntStateOf(if (TvSwitchMemory.takeProfile()) 1 else 0) }
+    val profileAsked = remember { TvFocusAsked() }
     TvLiveSetup(app)
     val stack = remember { mutableStateMapOf<TvSection, List<Destination>>() }
     // Account switch: under the freeze frame, stack and section jump back without animation.
@@ -221,8 +242,23 @@ fun TvMain(app: SwiftlyApplication) {
     SideEffect { app.looks.goHomeAction = { stack.clear(); section = TvSection.Start } }
     LaunchedEffect(app.support.source.value) { app.looks.syncSupporter() }
     // Switched off while open, the watchlist must not stay on screen without its tab.
-    LaunchedEffect(app.settings.watchlist) {
-        if (!app.settings.watchlist && section == TvSection.Watchlist) section = TvSection.Start
+    // Not under an open page: the switch itself stands on one, and it closed under the finger.
+    val watchlistRoot = stack[TvSection.Watchlist].isNullOrEmpty()
+    LaunchedEffect(app.settings.watchlist, watchlistRoot) {
+        if (!app.settings.watchlist && watchlistRoot && section == TvSection.Watchlist) section = TvSection.Start
+    }
+
+    // The same for Live TV: switched off while open, or the account that came in has none.
+    LaunchedEffect(TvLiveHolder.model, section) {
+        val live = TvLiveHolder.model ?: return@LaunchedEffect
+        if (section != TvSection.Live) return@LaunchedEffect
+        var had = false
+        snapshotFlow {
+            val tab = TvLiveHolder.tabOn
+            if (tab) had = true
+            val none = live.guideState.let { it is de.paulherter.swiftly.rustcore.LiveGuideState.NoLiveTv || it is de.paulherter.swiftly.rustcore.LiveGuideState.Empty }
+            tvLiveGone(tab, had, app.settings.liveActive, none) && stack[TvSection.Live].isNullOrEmpty()
+        }.collect { gone -> if (gone) section = TvSection.Start }
     }
 
     LaunchedEffect(Unit) {
@@ -232,6 +268,7 @@ fun TvMain(app: SwiftlyApplication) {
         app.postConnect()
         app.rk.remoteControlStart().await()
     }
+    RequestsFollowServer(app)
     // "Continue here": taken from the phone (`MainScreen`, `Takeover.kt`). tvOS shows the badge on
     // every root page. Every five seconds while the app is in front; `offeringsFetch()` stays
     // silent during playback.
@@ -246,9 +283,8 @@ fun TvMain(app: SwiftlyApplication) {
     // The player cross-fades, 0.3 s, as on tvOS and on the phone (`player_enter`/`player_exit`, see
     // `PlayerActivity.kt`). `playHandOver` as in `MainScreen`: a request starts the player
     // exactly once, even if the activity is rebuilt.
-    LaunchedEffect(play) {
-        if (play == null || play === app.playHandOver) return@LaunchedEffect
-        app.playHandOver = play
+    LaunchedEffect(de.paulherter.swiftly.ByIdentity(play)) {
+        if (!app.playSlot.handOver(play)) return@LaunchedEffect
         FocusRemember.playerStarted()
         // From a handover without its own fade: the card lies on top (`Uebergabe`).
         val on = if (de.paulherter.swiftly.Handoff.arrival != null) de.paulherter.swiftly.R.anim.hold else de.paulherter.swiftly.R.anim.player_enter
@@ -263,7 +299,12 @@ fun TvMain(app: SwiftlyApplication) {
 
     // Reported backdrops per page (`pagesKey`), see `TvBackdropsLayer`.
     val backdrops = remember { mutableStateMapOf<String, String?>() }
-    val open: (Destination) -> Unit = { z -> stack[section] = stack[section].orEmpty() + z }
+    // The claim ends before the new page is composed: the page reads it then, and a tab pressed earlier left it without any focus.
+    val open: (Destination) -> Unit = { z ->
+        TvFocusClaim.heldByTab = false
+        if (section == TvSection.Search) TvSearchReturn.toTile = TvSearchReturn.inHits
+        stack[section] = stack[section].orEmpty() + z
+    }
     val closedAt = remember { longArrayOf(-BACK_HOLD_MS) }
     val back: () -> Unit = {
         closedAt[0] = android.os.SystemClock.elapsedRealtime()
@@ -280,15 +321,13 @@ fun TvMain(app: SwiftlyApplication) {
     // `continueWatchingAsking` for "Continue watching" on Start (`StartPage.kt`): with a resume point,
     // play directly, otherwise open the title page. Name and type are not known here yet, hence one
     // dedicated request instead of the helper function.
-    LaunchedEffect(app.deepLink.value) {
-        val address = app.deepLink.value ?: return@LaunchedEffect
-        app.deepLink.value = null
-        if (address.scheme != "swiftly" || address.host != "titel") return@LaunchedEffect
+    de.paulherter.swiftly.OnceDue(app.deepLink, null) { address ->
+        if (address?.scheme != "swiftly" || address.host != "titel") return@OnceDue null
         // Only a Jellyfin id, like `PathPart.isId` in the package: no `..%2F` into the server address.
-        val id = address.lastPathSegment?.takeIf { Regex("[A-Za-z0-9-]{1,64}").matches(it) } ?: return@LaunchedEffect
+        val id = address.lastPathSegment?.takeIf { Regex("[A-Za-z0-9-]{1,64}").matches(it) } ?: return@OnceDue null
         section = TvSection.Start
         runCatching { titleRead(withContext(Dispatchers.IO) { app.rk.title(id).await() }) }.getOrNull()?.let { t ->
-            if (t.planPresent) de.paulherter.swiftly.playDefault(app, id, t.resumeFrom) else open(Destination(id, t.name, t.type))
+            { if (t.planPresent) de.paulherter.swiftly.playDefault(app, id, t.resumeFrom) else open(Destination(id, t.name, t.type)) }
         }
     }
 
@@ -327,13 +366,18 @@ fun TvMain(app: SwiftlyApplication) {
 
     /** Increments when a page sends the focus up to its own tab (tvOS `HeaderBar.tabFocus`). */
     var tabFocus by remember { mutableIntStateOf(0) }
+    val tabAsked = remember { TvFocusAsked() }
     // Not while the live player is up: it answers Back itself (its sheet, its controls, then leaving).
     BackHandler(enabled = top.isEmpty() && section != TvSection.Start && !TvLiveHolder.playing) {
         // The second press of a quick double Back belongs to the page that just closed, it does not leave the section.
         if (android.os.SystemClock.elapsedRealtime() - closedAt[0] < BACK_HOLD_MS) return@BackHandler
         // Live TV keeps Back while its own page holds the focus: what is open closes first (its own handlers), then the focus
         // goes up to the "Live TV" tab; the guide is never reset. From the tab bar Back goes to Start as everywhere.
-        if (section == TvSection.Live && TvLiveHolder.pageHasFocus) tabFocus++ else section = TvSection.Start
+        if (section == TvSection.Live && TvLiveHolder.pageHasFocus) tabFocus++ else {
+            // Start takes the focus: held by the tab that was left, that tab stayed lit and OK opened it again.
+            TvFocusClaim.heldByTab = false
+            section = TvSection.Start
+        }
     }
     BackHandler(enabled = top.isNotEmpty(), onBack = back)
     LaunchedEffect(top.size) { if (top.isNotEmpty()) TvFocusClaim.heldByTab = false }
@@ -362,16 +406,21 @@ fun TvMain(app: SwiftlyApplication) {
     val bar = animateFloatAsState(if (top.isEmpty()) 1f else 0f,
         if (top.isEmpty()) tween(TvTheme.barDuration, easing = TvTheme.barCurve) else androidx.compose.animation.core.snap(), label = "kopfleiste")
 
+    val hazes = remember { TvVeiled.associateWith { dev.chrisbanes.haze.HazeState() } }
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
-        // Start follows the focus a little faster than a page fades (tvOS `HomeView`: 0.3 s).
-        TvBackdropsLayer(backdrop, shadow = carriesBackdrop, duration = if (topTarget == null) 300 else 400)
-        // Winter's snow: behind the pages' content, a few crystals in front (the same recipe as everywhere).
-        de.paulherter.swiftly.support.SnowBehind(app)
+        // The veil over the tabs blurs its page and this ground under it: between the tiles a page is clear, and a blur of the page
+        // alone would leave the sharp tiles showing through its soft edges.
+        Box(Modifier.fillMaxSize().then(if (section in TvVeiled) Modifier.hazeSource(hazes.getValue(section)).background(Theme.reason) else Modifier)) {
+            // Start follows the focus a little faster than a page fades (tvOS `HomeView`: 0.3 s).
+            TvBackdropsLayer(backdrop, shadow = carriesBackdrop, duration = if (topTarget == null) 300 else 400)
+            // Winter's snow: behind the pages' content, a few crystals in front (the same recipe as everywhere).
+            de.paulherter.swiftly.support.SnowBehind(app)
+        }
         Crossfade(section, animationSpec = tween(250), label = "bereich") { b ->
             val turn = remember { TvPageTurn(onStart = b == TvSection.Start) }
             turn.to(stack[b].orEmpty().size, stack[b].orEmpty().lastOrNull())
             val out = remember(turn.serial) { androidx.compose.animation.core.Animatable(1f) }
-            val into = remember(turn.serial) { androidx.compose.animation.core.Animatable(if (turn.page?.move == TvPageMove.Whole) 0f else 1f) }
+            val into = remember(turn.serial) { androidx.compose.animation.core.Animatable(if (turn.page?.entersWhole == true) 0f else 1f) }
             val reveal = tvTween<Float>(TV_REVEAL_MS)
             // Two drawn frames first, as `rememberTvFadeIn`: the clock would otherwise run through the page's heavy first frames.
             LaunchedEffect(turn.serial) {
@@ -395,42 +444,47 @@ fun TvMain(app: SwiftlyApplication) {
                 // Menu key or long OK on a tile: the tile menu as a panel (`tileMenuPanel`).
                 CompositionLocalProvider(LocalBackdropReport provides report,
                     // A page on its way out takes no key any more; its focused tile keeps its look until it is gone.
-                    LocalPageLeaving provides goes, LocalTvRises provides (page.move == TvPageMove.Handover),
-                    LocalFocusLocked provides (LocalFocusLocked.current || goes),
+                    LocalPageLeaving provides goes, LocalTvRises provides (page.move == TvPageMove.Handover && !page.entersWhole),
                     de.paulherter.swiftly.design.LocalFocusHold provides (de.paulherter.swiftly.design.LocalFocusHold.current || goes),
                     de.paulherter.swiftly.LocalProgressShow provides app.settings.progress,
                     de.paulherter.swiftly.LocalTileMenu provides { w -> de.paulherter.swiftly.tileMenuPanel(app, w, open) }) {
+                TvFocusLock(LocalFocusLocked.current || goes) {
                 Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (goes) out.value else into.value }) {
                 stateHolder.SaveableStateProvider(key) {
                     if (target == null) {
                         Box(Modifier.fillMaxSize().focusRequester(content).focusGroup()) {
+                            val haze = hazes[b]
+                            Box(Modifier.fillMaxSize().then(if (haze != null) Modifier.hazeSource(haze, zIndex = 1f) else Modifier)) {
                             when (b) {
                                 // Start draws no look glow at all (the extra glow must not be on Home).
                                 TvSection.Start -> TvStartPage(app, open)
                                 TvSection.Movies -> TvLibrary(app, "movies", de.paulherter.swiftly.offeredFilters(listOf("alle", "angefangen", "merkliste", "ungesehen"), app.settings.watchlist), open)
                                 TvSection.Series -> TvLibrary(app, "tvshows", de.paulherter.swiftly.offeredFilters(listOf("alle", "angefangen", "merkliste"), app.settings.watchlist), open)
-                                TvSection.Watchlist -> TvWatchlist(app, open)
-                                TvSection.Search -> TvSearch(app, open)
+                                TvSection.Watchlist -> TvWatchlist(app, open, underTabs = true)
+                                TvSection.Search -> TvSearch(app, open, active = section == TvSection.Search)
                                 TvSection.Live -> TvLiveHost()
+                            }
                             }
                             // Mirrors `HeaderHistory` in `MainView`. Not on Start, where nothing scrolls under the bar
                             // any more (fixed hero zone); on the other root pages it does (the chip/filter row
                             // carries its own top spacing as part of the scrolling content, not as `contentPadding`).
-                            // tvOS 1.1: only Filme and Serien, where the grid scrolls under the tabs, and only once it has
-                            // moved (`LibraryScroll`); elsewhere a shade read as a bar of its own. Soft, 300 pt high.
-                            // Also on Search (tvOS f45759b28), over the column of the hits only: the keyboard stays clear.
-                            if (b == TvSection.Movies || b == TvSection.Series || b == TvSection.Search) {
-                                val shade by animateFloatAsState(if (TvLibraryScroll.scrolled) 1f else 0f,
+                            // Only where something scrolls under the tabs, and only once it has moved (`LibraryScroll`); elsewhere a
+                            // shade read as a bar of its own. The shared top veil, blur and shade together (tvOS `TVTopVeil`); before Android 12
+                            // there is no blur to be had and the shade stands alone.
+                            if (haze != null) {
+                                val veil by animateFloatAsState(if (b in TvLibraryScroll.scrolled) 1f else 0f,
                                     tvTween(300, TvSpec.easeInOutCurve), label = "kopfschatten")
-                                TvHeaderHistory(Modifier.align(Alignment.TopStart)
-                                                    .padding(start = if (b == TvSection.Search) SearchLayout.historyLeft else 0.dp)
-                                                    .graphicsLayer { alpha = shade },
-                                                soft = true)
+                                if (veil > 0f) CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyHaze provides
+                                        haze.takeIf { de.paulherter.swiftly.design.parts.SwiftlyGlass.blurAvailable }) {
+                                    de.paulherter.swiftly.design.parts.SwiftlyEdgeBlur(de.paulherter.swiftly.design.parts.SwiftlyEdge.Top,
+                                        Modifier.align(Alignment.TopStart), strength = veil, together = true)
+                                }
                             }
                         }
                     } else {
                         TvSubpage(app, target, open, back)
                     }
+                }
                 }
                 }
                 }
@@ -455,15 +509,15 @@ fun TvMain(app: SwiftlyApplication) {
                         TvFocusClaim.heldByTab = false
                         // Live TV: Down lands on the guide cell (the chip row is reached with Up from the first row).
                         val grid = if (section == TvSection.Live) TvLiveHolder.grid else null
-                        if (grid != null && runCatching { grid.requestFocus() }.isSuccess) return@onPreviewKeyEvent true
+                        if (grid != null && grid.findsTarget()) return@onPreviewKeyEvent true
                         if (section == TvSection.Movies || section == TvSection.Series) {
                             val near = TvBarDown.nearest()
-                            if (near != null && runCatching { near.requestFocus() }.isSuccess) return@onPreviewKeyEvent true
+                            if (near != null && near.findsTarget()) return@onPreviewKeyEvent true
                         }
                         if (!focusManager.moveFocus(FocusDirection.Down)) runCatching { content.requestFocus() }
                         true
                     }) {
-                HeaderBar(app, section, { TvFocusClaim.heldByTab = true; section = it }, app.offerings.value, tabFocus, profileFocus) { open(Destination("profil", translated("Profil"), "Profil")) }
+                HeaderBar(app, section, { TvFocusClaim.heldByTab = it != TvSection.Search; section = it }, app.offerings.value, tabFocus, tabAsked, profileFocus, profileAsked) { open(Destination("profil", translated("Profil"), "Profil")) }
             }
         }
         TvLiveOverlay()
@@ -658,6 +712,7 @@ private fun TvSubpage(app: SwiftlyApplication, target: Destination, open: (Desti
         "Seerrtitel" -> TvSeerrDetailPage(app, target, open, back)
         "Genrewahl" -> GenreSelectionPage(app, back)
         "Merkliste" -> TvWatchlist(app, open)
+        TV_CODE_PAGE -> TvCodePage(app, target.id, back)
         else -> TvDetail(app, target, open)
     }
 }
@@ -674,14 +729,15 @@ private fun TvSubpage(app: SwiftlyApplication, target: Destination, open: (Desti
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun HeaderBar(app: SwiftlyApplication, active: TvSection, select: (TvSection) -> Unit,
-                       offerings: List<Offering>, tabFocus: Int, profileFocus: Int, profile: () -> Unit) {
+                       offerings: List<Offering>, tabFocus: Int, tabAsked: TvFocusAsked,
+                       profileFocus: Int, profileAsked: TvFocusAsked, profile: () -> Unit) {
     val tabTargets = remember { HashMap<TvSection, FocusRequester>() }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(tabFocus) { if (tabFocus > 0) runCatching { tabTargets[active]?.requestFocus() } }
+    LaunchedEffect(tabFocus) { if (tabAsked.takes(tabFocus)) runCatching { tabTargets[active]?.requestFocus() } }
     val profileSpot = remember { FocusRequester() }
     var profileLit by remember { mutableStateOf(false) }
     LaunchedEffect(profileFocus) {
-        if (profileFocus == 0) return@LaunchedEffect
+        if (!profileAsked.takes(profileFocus)) return@LaunchedEffect
         // Asked until it holds: right after the switch the closing page can take the focus once more.
         for (frame in 0 until 30) { withFrameNanos { }; if (profileLit) break; runCatching { profileSpot.requestFocus() } }
     }
@@ -840,7 +896,7 @@ private fun TvTakeoverBadge(app: SwiftlyApplication, offerings: List<Offering>, 
             // The counter when there is more than one, same as on the phone.
             if (count > 1) Box(Modifier.defaultMinSize(18.dp, 18.dp).clip(CircleShape).background(foreground).padding(horizontal = 5.dp),
                                 contentAlignment = Alignment.Center) {
-                Text("$count", style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                Text("$count", style = TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
                      color = if (focus) Color.White else Theme.onAccent)
             }
         }
@@ -926,6 +982,8 @@ fun TvPanel(app: SwiftlyApplication,
     val place = w.tvPlace
     val anchored = place == TvPanelPlace.Under || place == TvPanelPlace.Beside
     val trigger = remember(w) { FocusRemember.lastPlace }
+    // Own content without a title in the middle (watch together) stands on the covered page itself: no card around it.
+    val bare = place == TvPanelPlace.Center && w.content != null && w.title.isEmpty()
     val veil = when { anchored -> Color.Transparent; place == TvPanelPlace.Center -> Theme.reason.copy(alpha = 0.94f); else -> Color.Black.copy(alpha = scrim) }
     val shown = remember(w) { androidx.compose.animation.core.Animatable(0f) }
     val fade = tvTween<Float>(TV_MENU_MS)
@@ -938,12 +996,12 @@ fun TvPanel(app: SwiftlyApplication,
                         val placed = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0, maxHeight = (window.height - 2 * air).coerceAtLeast(0)))
                         val at = tvPanelSpot(place, trigger, androidx.compose.ui.unit.IntSize(placed.width, placed.height), window, edge, air, gap)
                         layout(window.width, window.height) { placed.place(at) }
-                    }.width(TvTheme.panelWidth)
+                    }.width(if (bare) 380.dp else TvTheme.panelWidth)
                     .onFocusChanged { inside = it.hasFocus }
                     .focusProperties { exit = { if (sharing[0]) FocusRequester.Default else FocusRequester.Cancel } }.focusGroup()) {
                 // The question in the middle: its words stand over the card, not in it.
                 if (place == TvPanelPlace.Center) TvPanelWords(w, inset = 0.dp)
-                Column(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerArea)).background(if (place == TvPanelPlace.Side) Theme.area else Theme.raised)
+                Column(if (bare) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerArea)).background(if (place == TvPanelPlace.Side) Theme.area else Theme.raised)
                     // Hairline instead of a shadow, like the iPhone sheets (Apple TV menu panel).
                     .border(0.5.dp, Theme.margin, smoothRoundedShape(TvTheme.cornerArea)).padding(if (place == TvPanelPlace.Side) 10.dp else if (anchored && w.content != null) 0.dp else TvTheme.panelInset)) {
                 if (place != TvPanelPlace.Center) TvPanelWords(w, inset = TvTheme.rowInner)

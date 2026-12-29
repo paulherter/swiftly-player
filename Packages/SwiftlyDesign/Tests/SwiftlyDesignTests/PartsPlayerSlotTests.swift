@@ -24,6 +24,13 @@ struct PartsPlayerSlotTests {
         #expect(SwiftlyPlayerNextCard.height == CGFloat(130))
     }
 
+    /// The card and its still use one width: at 60 % of an upright iPhone the card (340 wide inside) hung over the right edge.
+    @Test func nextCardFitsAnUprightPhone() {
+        #expect(SwiftlyPlayerNextCard.width(safeWidth: 402, page: 20) == 340)
+        #expect(SwiftlyPlayerNextCard.width(safeWidth: 375, page: 20) == 335)
+        #expect(SwiftlyPlayerNextCard.width(safeWidth: 750, page: 20) == 340)
+    }
+
     @Test func motionValues() {
         #expect(SwiftlyPending.playerSlotRise == 8)
         #expect(SwiftlyPending.playerSlotIn == 0.25)

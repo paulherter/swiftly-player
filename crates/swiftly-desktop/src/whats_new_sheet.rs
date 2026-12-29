@@ -99,8 +99,11 @@ fn asset(symbol: &str) -> &'static str {
         "gift" => "gift",
         "plus.circle" => "plus-circle",
         "play.rectangle" => "monitor-play",
+        "goforward" => "arrow-clockwise",
+        "play.tv" => "tv-play",
         "line.3.horizontal.decrease" => "funnel",
         "trash" => "trash",
+        "laptopcomputer" => "laptop",
         _ => "sparkle",
     }
 }
@@ -219,7 +222,7 @@ fn gift_card(cx: &Cx, icons: &Icons, look: &Look) -> Node {
     )
     .padding(ins(12.0, 12.0, 12.0, 12.0))
     .background(
-        Node::rect(color(color::SURFACE_RAISED), 26.0),
+        Node::rect(color(color::SURFACE_RAISED), swiftly_ui::corner::CARD),
         Alignment::CENTER,
     )
     .a11y(swiftly_ui::a11y::A11yNode::new(
@@ -697,7 +700,7 @@ mod tests {
     /// Every symbol the shipped files use draws its own icon, not the `sparkle` fallback.
     #[test]
     fn shipped_symbols_have_their_own_icon() {
-        for version in ["1.0.8", "1.1.0", "1.1.1"] {
+        for version in ["1.0.8", "1.1.0", "1.1.1", "1.2.0"] {
             let entry = swiftly_l10n::whats_new::bundled(version).expect("file ships");
             for item in &entry.items {
                 let name = asset(&item.symbol);

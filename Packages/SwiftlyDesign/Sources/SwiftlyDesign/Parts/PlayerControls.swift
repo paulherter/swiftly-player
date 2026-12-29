@@ -15,6 +15,8 @@ public enum SwiftlyPlayerMode: Sendable, Equatable {
 
 /// Values the controls need that no design token names yet (everything else comes from `SwiftlyTokens`).
 public enum SwiftlyPlayerTheme {
+    /// How small play or pause is when it comes and goes in the soft swap.
+    static let softSwapScale: CGFloat = 0.6
     /// One symbol of the capsule sits in a box this big (Lucide's 24 grid, scaled optically per glyph).
     public static let capsuleGlyph: CGFloat = 19
     /// A half of the capsule is this wide; a circle (the X) is as wide as it is tall.
@@ -93,6 +95,8 @@ public enum SwiftlyPlayerTheme {
     /// The next-episode card's pills.
     public static let pillHeight: CGFloat = 40
     public static let pillGlyphGap: CGFloat = 8
+    /// The X of the skip pill, wide and high: as wide as its column in the pill, taller than the pill.
+    public static let pillXTarget: CGFloat = SwiftlyTokens.Size.controlHeight
 }
 
 /// A text at a size no token names (the seconds inside a skip icon), in the app's typeface.
@@ -123,7 +127,8 @@ private struct SwiftlyPlayerPress<S: Shape>: ButtonStyle {
                                        : (open ? SwiftlyTokens.Colors.ringProgress.color : .clear))
                 }
             }
-            .scaleEffect(pressed && !reduceMotion ? scale : 1)
+            .scaleEffect(SwiftlyMotion.pressScale(scale, pressed: pressed, reduceMotion: reduceMotion))
+            .swiftlyMacLight(pressed: pressed)
             .animation(SwiftlyMotion.resolve(pressed ? SwiftlyMotion.instant : SwiftlyMotion.press, reduceMotion: reduceMotion),
                        value: pressed)
             .animation(SwiftlyMotion.resolve(SwiftlyMotion.press, reduceMotion: reduceMotion), value: open)
@@ -134,6 +139,11 @@ private struct SwiftlyPlayerPress<S: Shape>: ButtonStyle {
 public typealias SwiftlyPlayerIcon = (String, CGFloat) -> Image
 
 // MARK: - Transport
+
+public extension EnvironmentValues {
+    /// Play and pause cross-fade (Swiftly Music). Off, the old symbol goes at once and the new one grows in (the Player).
+    @Entry var swiftlyPlayerSoftSwap = false
+}
 
 /// One round button of the transport.
 public struct SwiftlyPlayerTransportButton: View {
@@ -147,17 +157,20 @@ public struct SwiftlyPlayerTransportButton: View {
     private let swapQuickly: Bool
     private let pointer: Bool
     private let seeThrough: Bool
+    private let ink: Color
     private let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.swiftlyPlayerSoftSwap) private var softSwap
     @State private var hovers = false
 
     /// - `seeThrough`: the glyph is not drawn (the app's loader sits over the spot) but the button keeps its box and stays
     ///   tappable. It is drawn inside the button, never as an opacity around it: see the note at the accessibility modifiers.
+    /// - `ink`: the glyph's colour (Music draws pure white on its coloured ground).
     /// - `seconds`: the number drawn inside a skip arrow (the icon itself has none).
     /// - `tick`: raised on every use; the symbol bounces once per change.
     /// - `swapQuickly`: play/pause flips at once, with the sound; the skip arrows push past each other.
     public init(symbol: String, seconds: String? = nil, size: CGFloat, box: CGFloat, label: Text, tick: Int = 0,
-                swapQuickly: Bool = false, pointer: Bool = false, seeThrough: Bool = false, icon: @escaping SwiftlyPlayerIcon,
+                swapQuickly: Bool = false, pointer: Bool = false, seeThrough: Bool = false, ink: Color = SwiftlyTokens.Colors.textPrimary.color, icon: @escaping SwiftlyPlayerIcon,
                 action: @escaping () -> Void) {
         self.symbol = symbol
         self.seconds = seconds
@@ -168,16 +181,31 @@ public struct SwiftlyPlayerTransportButton: View {
         self.swapQuickly = swapQuickly
         self.pointer = pointer
         self.seeThrough = seeThrough
+        self.ink = ink
         self.icon = icon
         self.action = action
     }
 
-    public var body: some View {
-        Button(action: action) {
+    /// With `swiftlyPlayerSoftSwap` play and pause both stand there and pass over into each other; otherwise the symbol is replaced.
+    @ViewBuilder private var glyph: some View {
+        if softSwap, swapQuickly {
+            let plays = symbol == "play.fill"
+            ZStack {
+                icon("play.fill", size).opacity(plays ? 1 : 0).scaleEffect(plays || reduceMotion ? 1 : SwiftlyPlayerTheme.softSwapScale)
+                icon("pause.fill", size).opacity(plays ? 0 : 1).scaleEffect(!plays || reduceMotion ? 1 : SwiftlyPlayerTheme.softSwapScale)
+            }
+            .animation(SwiftlyMotion.animation(.select, reduceMotion: reduceMotion), value: plays)
+        } else {
             icon(symbol, size)
                 // Without this SwiftUI crossfades the two symbols, which looks like a bug; with Reduce Motion it flips.
                 .contentTransition(reduceMotion ? .identity
                                    : .symbolEffect(swapQuickly ? .replace.offUp : .replace.downUp))
+        }
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            glyph
                 .font(.system(size: size, weight: .medium))
                 .overlay {
                     if let seconds {
@@ -187,7 +215,7 @@ public struct SwiftlyPlayerTransportButton: View {
                             .offset(y: size * SwiftlyPlayerTheme.secondsDrop)
                     }
                 }
-                .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+                .foregroundStyle(ink)
                 .opacity(seeThrough ? 0 : 1)
                 .symbolEffect(.bounce, options: .speed(1.7), value: reduceMotion ? 0 : tick)
                 .frame(width: box, height: box)
@@ -215,6 +243,7 @@ public struct SwiftlyPlayerTransport: View {
     private let mode: SwiftlyPlayerMode
     private let device: SwiftlyDevice
     private let compact: Bool
+    private let gap: CGFloat?
     private let running: Bool
     /// The stream stalls: the play/pause spot gives way to the app's loader drawn over it (the button stays tappable).
     private let waiting: Bool
@@ -225,6 +254,7 @@ public struct SwiftlyPlayerTransport: View {
     private let tickBack: Int
     private let tickForward: Int
     private let labels: (back: Text, playing: Text, paused: Text, forward: Text)
+    private let ink: Color
     private let icon: SwiftlyPlayerIcon
     private let onBack: () -> Void
     private let onToggle: () -> Void
@@ -232,14 +262,16 @@ public struct SwiftlyPlayerTransport: View {
 
     /// - `backSymbol` / `forwardSymbol`: the arrow's symbol name and the seconds drawn in it (`nil` seconds when the
     ///   icon carries the number itself is decided by the app: pass the name it resolved).
-    public init(mode: SwiftlyPlayerMode = .video, device: SwiftlyDevice = .current, compact: Bool, running: Bool,
+    /// - `gap`: between the boxes, where buttons stand at the row's edges too; `nil` keeps the device's own.
+    public init(mode: SwiftlyPlayerMode = .video, device: SwiftlyDevice = .current, compact: Bool, gap: CGFloat? = nil, running: Bool,
                 waiting: Bool = false, backSymbol: String, backSeconds: Int, forwardSymbol: String, forwardSeconds: Int,
                 tickBack: Int, tickForward: Int, labels: (back: Text, playing: Text, paused: Text, forward: Text),
-                icon: @escaping SwiftlyPlayerIcon, onBack: @escaping () -> Void, onToggle: @escaping () -> Void,
+                ink: Color = SwiftlyTokens.Colors.textPrimary.color, icon: @escaping SwiftlyPlayerIcon, onBack: @escaping () -> Void, onToggle: @escaping () -> Void,
                 onForward: @escaping () -> Void) {
         self.mode = mode
         self.device = device
         self.compact = compact
+        self.gap = gap
         self.running = running
         self.waiting = waiting
         self.backSymbol = backSymbol
@@ -249,6 +281,7 @@ public struct SwiftlyPlayerTransport: View {
         self.tickBack = tickBack
         self.tickForward = tickForward
         self.labels = labels
+        self.ink = ink
         self.icon = icon
         self.onBack = onBack
         self.onToggle = onToggle
@@ -258,16 +291,16 @@ public struct SwiftlyPlayerTransport: View {
     public var body: some View {
         if mode == .video {
             let m = SwiftlyPlayerTheme.transport(device, compact: compact)
-            HStack(spacing: m.gap) {
+            HStack(spacing: gap ?? m.gap) {
                 SwiftlyPlayerTransportButton(symbol: backSymbol, seconds: backSeconds > 0 ? "\(backSeconds)" : nil,
                                              size: m.skipIcon, box: m.skipBox, label: labels.back, tick: tickBack,
-                                             pointer: device == .mac, icon: icon, action: onBack)
+                                             pointer: device == .mac, ink: ink, icon: icon, action: onBack)
                 SwiftlyPlayerTransportButton(symbol: running ? "pause.fill" : "play.fill", size: m.playIcon, box: m.playBox,
                                              label: running ? labels.playing : labels.paused, swapQuickly: true,
-                                             pointer: device == .mac, seeThrough: waiting, icon: icon, action: onToggle)
+                                             pointer: device == .mac, seeThrough: waiting, ink: ink, icon: icon, action: onToggle)
                 SwiftlyPlayerTransportButton(symbol: forwardSymbol, seconds: forwardSeconds > 0 ? "\(forwardSeconds)" : nil,
                                              size: m.skipIcon, box: m.skipBox, label: labels.forward, tick: tickForward,
-                                             pointer: device == .mac, icon: icon, action: onForward)
+                                             pointer: device == .mac, ink: ink, icon: icon, action: onForward)
             }
         }
     }
@@ -329,6 +362,8 @@ public struct SwiftlyPlayerScrubber: View {
     private let notches: [CGFloat]
     private let hitTop: CGFloat
     private let accent: Color?
+    private let hoverInk: Color?
+    private let previewLift: CGFloat
     private let label: Text
     private let spokenValue: String
     private let pieces: (CGFloat) -> [SwiftlyPlayerPiece]
@@ -343,11 +378,14 @@ public struct SwiftlyPlayerScrubber: View {
     /// - `interaction`: `.remote` on Apple TV: the app owns the input and passes `remote` (marker, buffered, focus).
     /// - `interaction`: `.touch` on a phone or pad; `.pointer` on the desktop, where the preview follows the mouse on
     ///   hover and `previewFor` (seconds in, the still, chapter and time out) draws it above the pointer.
+    /// - `hoverInk`: colour of the played part under the pointer. `previewLift`: the preview stands this much higher, clear of
+    ///   what lies over the scrubber.
     /// - `notches`: section boundaries as shares (without those at the two edges).
     /// - `pieces`: the chapter pieces for a bar width (the app drops cuts that are too close).
     /// - `snap`: raw seconds and bar width in, the mark it snaps to out.
     /// - `onActive`: `true` on touch, `false` on release (the app seeks then).
     public init(position: Binding<Double>, duration: Double, notches: [CGFloat], hitTop: CGFloat, accent: Color? = nil,
+                hoverInk: Color? = nil, previewLift: CGFloat = 0,
                 label: Text, spokenValue: String, pieces: @escaping (CGFloat) -> [SwiftlyPlayerPiece],
                 snap: @escaping (Double, CGFloat) -> Double?, onSnap: @escaping () -> Void = {},
                 onActive: @escaping (Bool) -> Void, interaction: SwiftlyTimeSliderMode = .touch,
@@ -362,6 +400,8 @@ public struct SwiftlyPlayerScrubber: View {
         self.notches = notches
         self.hitTop = hitTop
         self.accent = accent
+        self.hoverInk = hoverInk
+        self.previewLift = previewLift
         self.label = label
         self.spokenValue = spokenValue
         self.pieces = pieces
@@ -372,7 +412,7 @@ public struct SwiftlyPlayerScrubber: View {
 
     public var body: some View {
         SwiftlyTimeSlider(position: position, duration: duration, mode: interaction, notches: notches,
-                          height: SwiftlyPlayerTheme.rowHeight(device), hitTop: hitTop, accent: accent,
+                          height: SwiftlyPlayerTheme.rowHeight(device), hitTop: hitTop, accent: accent, hoverInk: hoverInk,
                           label: label, spokenValue: spokenValue,
                           mask: { shape in SwiftlyPlayerPieceMask(shape: shape, pieces: pieces(shape.width)) },
                           snap: snap, onSnap: onSnap, onActive: onActive,
@@ -381,6 +421,7 @@ public struct SwiftlyPlayerScrubber: View {
                               if let previewFor {
                                   SwiftlyPlayerPreviewBox(device: device, share: Double(share),
                                                           content: previewFor(Double(share) * duration))
+                                      .offset(y: -previewLift)
                               }
                           })
         .remote(remote ?? SwiftlyRemoteState(marker: nil, focused: false))
@@ -506,8 +547,8 @@ public struct SwiftlyPlayerPreviewBox: View {
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                         .frame(width: width, height: height)
-                        .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.control, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.control, style: .continuous)
+                        .clipShape(RoundedRectangle(cornerRadius: SwiftlyCorner.control, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: SwiftlyCorner.control, style: .continuous)
                             .strokeBorder(SwiftlyTokens.Colors.glassEdge.color, lineWidth: 1))
                 }
                 HStack(spacing: SwiftlyTokens.Spacing.xs + 2) {
@@ -600,18 +641,21 @@ public struct SwiftlyPlayerGlyphButton: View {
     private let form: Form
     private let optical: CGFloat
     private let open: Bool
+    private let ink: Color?
     private let icon: SwiftlyPlayerIcon
     private let action: () -> Void
     @Environment(\.isEnabled) private var enabled
 
     /// - `optical`: scale per glyph so different symbols look equally big (the stroke stays).
+    /// - `ink`: another colour of the glyph; `nil`: white on glass.
     public init(symbol: String, label: Text, form: Form, optical: CGFloat = 1, open: Bool = false,
-                icon: @escaping SwiftlyPlayerIcon, action: @escaping () -> Void) {
+                ink: Color? = nil, icon: @escaping SwiftlyPlayerIcon, action: @escaping () -> Void) {
         self.symbol = symbol
         self.label = label
         self.form = form
         self.optical = optical
         self.open = open
+        self.ink = ink
         self.icon = icon
         self.action = action
     }
@@ -622,7 +666,7 @@ public struct SwiftlyPlayerGlyphButton: View {
         Button(action: action) {
             icon(symbol, glyph)
                 .font(.system(size: glyph, weight: .medium))
-                .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
+                .foregroundStyle(ink ?? SwiftlyTokens.Colors.textOnGlass.color)
                 .scaleEffect(optical)
                 .frame(width: glyph, height: glyph)
                 .frame(width: form == .half ? SwiftlyPlayerTheme.capsuleHalfWidth : side, height: side)
@@ -637,25 +681,21 @@ public struct SwiftlyPlayerGlyphButton: View {
 
 /// **A glass circle of the player that carries a system menu** (hand over / AirPlay): the disc of the X beside it, with
 /// its press driven from outside (the menu's own UIKit button reports its highlight through `pressed`). The app draws
-/// the glyph and lays the menu carrier on top; `prepare` runs in this part's body, so the player's body never reads the
-/// menu's rows.
+/// the glyph and lays the menu carrier on top.
 public struct SwiftlyPlayerMenuDisc<Glyph: View, Carrier: View>: View {
     private let reduceMotion: Bool
-    private let prepare: () -> Void
     private let glyph: Glyph
     private let carrier: (Binding<Bool>) -> Carrier
     @State private var pressed = false
 
-    public init(reduceMotion: Bool, prepare: @escaping () -> Void = {}, @ViewBuilder glyph: () -> Glyph,
+    public init(reduceMotion: Bool, @ViewBuilder glyph: () -> Glyph,
                 @ViewBuilder carrier: @escaping (Binding<Bool>) -> Carrier) {
         self.reduceMotion = reduceMotion
-        self.prepare = prepare
         self.glyph = glyph()
         self.carrier = carrier
     }
 
     public var body: some View {
-        let _ = prepare()
         glyph
             .frame(width: SwiftlyTokens.Size.playerGlass, height: SwiftlyTokens.Size.playerGlass)
             .swiftlyGlass(.knopf, in: Circle())
@@ -684,6 +724,19 @@ public struct SwiftlyPlayerCloseButton: View {
     }
 }
 
+/// The glass capsule around a row of glyph buttons (`SwiftlyPlayerGlyphButton(form: .half)`), without the X: inside the rail,
+/// the Player's own.
+public struct SwiftlyPlayerCapsule<Content: View>: View {
+    private let content: Content
+
+    public init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    public var body: some View {
+        HStack(spacing: 0) { content }
+            .swiftlyGlass(.knopf, in: Capsule())
+    }
+}
+
 /// The capsule with its glyph buttons and the X beside it. The app fills the capsule (`content`), so the buttons it has
 /// (episodes, subtitles, settings, hand over) can change without changing the part; `capsule` reports its frame for the
 /// menus that hang from it.
@@ -701,8 +754,7 @@ public struct SwiftlyPlayerRail<Content: View>: View {
 
     public var body: some View {
         HStack(spacing: SwiftlyPlayerTheme.railGap) {
-            HStack(spacing: 0) { content }
-                .swiftlyGlass(.knopf, in: Capsule())
+            SwiftlyPlayerCapsule { content }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { capsuleFrame($0) }
             close
         }
@@ -720,16 +772,21 @@ public struct SwiftlyPlayerSkipPill: View {
     private let symbol: String
     private let fill: ((Date) -> Double)?
     private let startsIn: Text?
+    private let dismissLabel: Text
     private let icon: SwiftlyPlayerIcon
     private let action: () -> Void
+    private let dismiss: (() -> Void)?
+    @State private var dismissPressed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// - `fill`: how much of the display time has run at a date (0...1); `nil` without a clock (the pill is then plain glass).
     /// - `startsIn`: what VoiceOver says while the clock runs; `nil` while the pill only waits for a tap (no automatic skip).
+    /// - `dismiss`: the X at the right end, which closes the offer and skips nothing; `nil` without one.
     public init(label: String, symbol: String = "forward.end.fill", fill: ((Date) -> Double)? = nil, startsIn: Text?,
-                icon: @escaping SwiftlyPlayerIcon, action: @escaping () -> Void) {
+                dismissLabel: Text = Text(verbatim: ""),
+                icon: @escaping SwiftlyPlayerIcon, action: @escaping () -> Void, dismiss: (() -> Void)? = nil) {
         self.label = label; self.symbol = symbol; self.fill = fill; self.startsIn = startsIn
-        self.icon = icon; self.action = action
+        self.dismissLabel = dismissLabel; self.icon = icon; self.action = action; self.dismiss = dismiss
     }
 
     private var compact: Bool {
@@ -744,17 +801,27 @@ public struct SwiftlyPlayerSkipPill: View {
     private func content(ink: Color) -> some View {
         let glyph = compact ? SwiftlyPending.playerPillGlyph : SwiftlyTokens.Size.playerGlyph
         let height = compact ? SwiftlyPending.playerPillHeight : SwiftlyTokens.Size.playerGlass
-        return HStack(spacing: SwiftlyPending.playerControlGap) {
-            icon(symbol, glyph)
-                .font(.system(size: glyph, weight: .medium))
-                .frame(width: glyph, height: glyph)
-            Text(verbatim: label)
-                .partFont(SwiftlyTokens.TypeScale.labelChip)
-                .lineLimit(1)
+        let trail = compact ? SwiftlyTokens.Size.playerPillTrailCompact : SwiftlyTokens.Size.playerPillTrail
+        let cross = SwiftlyTokens.TypeScale.labelIndex.size
+        return HStack(spacing: 0) {
+            HStack(spacing: SwiftlyPending.playerControlGap) {
+                icon(symbol, glyph)
+                    .font(.system(size: glyph, weight: .medium))
+                    .frame(width: glyph, height: glyph)
+                Text(verbatim: label)
+                    .partFont(SwiftlyTokens.TypeScale.labelChip)
+                    .lineLimit(1)
+            }
+            .padding(.leading, compact ? SwiftlyTokens.Size.playerPillLeadCompact : SwiftlyTokens.Size.playerPillLead)
+            .padding(.trailing, dismiss == nil ? trail : 0)
+            // The X is drawn in both copies, so the light passes over it like over the words; its button lies on top (`body`).
+            if dismiss != nil {
+                icon("xmark", cross)
+                    .font(.system(size: cross, weight: .bold))
+                    .frame(width: SwiftlyPlayerTheme.pillXTarget)
+            }
         }
         .foregroundStyle(ink)
-        .padding(.leading, compact ? SwiftlyTokens.Size.playerPillLeadCompact : SwiftlyTokens.Size.playerPillLead)
-        .padding(.trailing, compact ? SwiftlyTokens.Size.playerPillTrailCompact : SwiftlyTokens.Size.playerPillTrail)
         .frame(height: height)
     }
 
@@ -774,19 +841,42 @@ public struct SwiftlyPlayerSkipPill: View {
             }
             .contentShape(Capsule())
         }
-        .buttonStyle(SkipGlassPress())
+        .buttonStyle(SkipGlassPress(held: dismissPressed))
         .swiftlyFixedHeightType()
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityValue(fill != nil ? (startsIn ?? Text(verbatim: "")) : Text(verbatim: ""))
+        .accessibilityIdentifier("player.skipPill")
+        .overlay(alignment: .trailing) {
+            if let dismiss {
+                Button(action: dismiss) {
+                    Color.clear
+                        .frame(width: SwiftlyPlayerTheme.pillXTarget, height: SwiftlyPlayerTheme.pillXTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SkipDismissPress(pressed: $dismissPressed))
+                .accessibilityLabel(dismissLabel)
+            }
+        }
+    }
+}
+
+/// Tells the pill that its X is pressed and draws nothing itself: both buttons press the one glass.
+private struct SkipDismissPress: ButtonStyle {
+    let pressed: Binding<Bool>
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.onChange(of: configuration.isPressed) { _, down in pressed.wrappedValue = down }
     }
 }
 
 /// The press of the one glass (same as the row's pills).
 private struct SkipGlassPress: ButtonStyle {
+    /// The X of the pill is pressed.
+    var held = false
     func makeBody(configuration: Configuration) -> some View {
+        let down = configuration.isPressed || held
         configuration.label
-            .swiftlyGlass(.knopf, in: Capsule(), pressed: configuration.isPressed)
-            .animation(configuration.isPressed ? SwiftlyMotion.instant : SwiftlyMotion.press, value: configuration.isPressed)
+            .swiftlyGlass(.knopf, in: Capsule(), pressed: down)
+            .animation(down ? SwiftlyMotion.instant : SwiftlyMotion.press, value: down)
     }
 }
 

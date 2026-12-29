@@ -265,9 +265,9 @@ object SwiftlyPartsTheme {
  * The typeface the parts draw with. The package default is Onest; the app may pass its own. Android: a function from a token
  * to a TextStyle (SwiftUI's font + tracking pair becomes one style), [fixed] = ignore the system font scale.
  */
-class SwiftlyTypeface(val style: (token: TypeToken, fixed: Boolean, fontScale: Float) -> TextStyle) {
+class SwiftlyTypeface(val style: (token: TypeToken, fixed: Boolean, density: Density) -> TextStyle) {
     companion object {
-        val onest = SwiftlyTypeface { t, fixed, scale -> SwiftlyType.style(t, fixed, scale) }
+        val onest = SwiftlyTypeface { t, fixed, density -> SwiftlyType.style(t, fixed, density) }
     }
 }
 
@@ -288,7 +288,7 @@ val LocalSwiftlyPartLabels = compositionLocalOf { SwiftlyPartLabels("Close", "Lo
 @Composable
 @ReadOnlyComposable
 fun partText(token: TypeToken): TextStyle =
-    LocalSwiftlyTypeface.current.style(token, !LocalSwiftlyTextScales.current, LocalDensity.current.fontScale)
+    LocalSwiftlyTypeface.current.style(token, !LocalSwiftlyTextScales.current, LocalDensity.current)
 
 /** Font only, for icons: the size without letter spacing. */
 @Composable
@@ -299,7 +299,7 @@ fun partFont(token: TypeToken): TextStyle = partText(token).copy(letterSpacing =
 @Composable
 @ReadOnlyComposable
 fun partDrawnText(size: Float, weight: TypeWeight): TextStyle =
-    LocalSwiftlyTypeface.current.style(TypeToken(size, weight, 0f, size * 1.25f), true, LocalDensity.current.fontScale)
+    LocalSwiftlyTypeface.current.style(TypeToken(size, weight, 0f, size * 1.25f), true, LocalDensity.current)
 
 /** Turns the text scaling of everything below on or off. */
 @Composable

@@ -7,6 +7,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use futures_util::future::Either;
 use swiftly_l10n::Locale;
 use swiftly_net::HttpTransport;
 use swiftly_seerr::requests::{RequestQuery, ServiceDetail};
@@ -72,7 +73,7 @@ pub struct SeerrHub<T: HttpTransport, J: CookieJar> {
     client: Option<Arc<SeerrClient<T, J>>>,
     pub(crate) locale: String,
     pub(crate) vm: Mutex<SeerrHubVm>,
-    pub(crate) titles: Mutex<TitleCache>,
+    pub(crate) titles: Arc<Mutex<TitleCache>>,
     /// The Radarr / Sonarr choices per kind (`movie` / `tv`) of this connection: the default server
     /// and its detail. Read once with the first title page an administrator opens, so the request sheet
     /// opens complete (see `SeerrTitleScreen::open_sheet`).
@@ -89,6 +90,18 @@ pub struct SeerrHub<T: HttpTransport, J: CookieJar> {
     bell: Arc<Bell>,
     /// The counts were read live at least once (not only painted from the stash).
     counted: std::sync::atomic::AtomicBool,
+}
+
+/// How many titles of requests are read side by side.
+const TITLES_AT_ONCE: usize = 3;
+
+/// Runs reads nobody waits for: what somebody taps goes first, and a server that limits its calls keeps most of them free.
+pub async fn in_background<F: std::future::Future>(work: F) -> F::Output {
+    swiftly_net::scoped(
+        swiftly_net::RequestOptions::with_priority(swiftly_net::Priority::Background),
+        work,
+    )
+    .await
 }
 
 /// How long a finished warm-up counts: a new `warm_up` inside it reads nothing (the stash holds what it would fetch).
@@ -158,6 +171,28 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
             before != (vm.available(), vm.perms())
         };
         if changed {
+            self.bell.bump(&[]);
+        }
+    }
+
+    /// Whether "Vom Server löschen" may be offered: the account manages requests, this device has no delete lock, and files
+    /// may be deleted over this connection ([`SeerrClient::deletes_files`]). Every entry on every platform asks here.
+    pub fn may_delete(&self) -> bool {
+        let manages = lock(&self.vm).perms().can_manage_requests();
+        crate::seerr_delete::delete_offered(manages)
+            && self.client().is_some_and(SeerrClient::deletes_files)
+    }
+
+    /// Asks anew whether files may be deleted over this connection, for an account that could. No read of the hub waits for
+    /// it: the host runs it next to them, each time, so an Engine that learns to delete needs no new sign-in.
+    pub async fn ask_deletes(&self) {
+        let manages = lock(&self.vm).perms().can_manage_requests();
+        let Some(c) = self.client().filter(|_| manages) else {
+            return;
+        };
+        let before = self.may_delete();
+        c.ask_deletes_files().await;
+        if before != self.may_delete() {
             self.bell.bump(&[]);
         }
     }
@@ -286,16 +321,63 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
         }
     }
 
-    /// Reads the titles of these requests that the cache does not know yet.
+    /// Reads the titles of these requests that the cache does not know yet, a few at a time. A title whose facts are
+    /// settled comes from the last stored answer without a call; one that cannot be read now shows its stored facts.
     pub async fn resolve_titles(&self, keys: Vec<(String, i64)>) {
+        use futures_util::StreamExt as _;
         let Some(c) = self.client() else { return };
-        let answers =
-            futures_util::future::join_all(keys.iter().take(40).map(|(art, id)| c.title(art, *id)))
-                .await;
+        let today = today_utc();
+        let today = today.as_str();
+        let reads = keys.into_iter().take(40).map(|(art, id)| async move {
+            if swiftly_seerr::is_replaying() {
+                return c.title_facts(&art, id, today).await.ok();
+            }
+            let stored = swiftly_seerr::replaying(c.title_facts(&art, id, today))
+                .await
+                .and_then(Result::ok);
+            if stored.as_ref().is_some_and(|t| t.is_settled(today)) {
+                return stored;
+            }
+            c.title_facts(&art, id, today).await.ok().or(stored)
+        });
+        let answers: Vec<_> = futures_util::stream::iter(reads)
+            .buffer_unordered(TITLES_AT_ONCE)
+            .collect()
+            .await;
         let mut cache = lock(&self.titles);
         for info in answers.into_iter().flatten() {
             cache.put(&info);
         }
+    }
+
+    /// The requests that were finished before this app first read the connection. Taken down once, at that first read, and
+    /// kept with the connection's stored answers; empty for a client that stores nothing.
+    pub fn known_arrivals(&self, rows: &[RequestRow]) -> std::collections::BTreeSet<i64> {
+        const NOTE: &str = "arrivals-known";
+        let Some(c) = self.client().filter(|c| c.stores()) else {
+            return Default::default();
+        };
+        if let Some(ids) = c
+            .note_of(NOTE)
+            .and_then(|body| serde_json::from_slice(&body).ok())
+        {
+            return ids;
+        }
+        let ids: std::collections::BTreeSet<i64> = rows
+            .iter()
+            .filter(|r| crate::seerr_lists::is_there(r))
+            .map(|r| r.id)
+            .collect();
+        // The paint from the stash only reads: the live read that follows takes the note down.
+        if !swiftly_seerr::is_replaying()
+            && let Ok(body) = serde_json::to_vec(&ids)
+        {
+            c.keep_note(NOTE, &body);
+            if c.note_of(NOTE).is_none() {
+                return Default::default();
+            }
+        }
+        ids
     }
 
     /// Reads the titles of these requests that the cache does not know yet.
@@ -318,6 +400,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
             client,
             locale,
             Arc::new(futures_util::lock::Mutex::new(None)),
+            Arc::default(),
         )
     }
 
@@ -325,6 +408,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
         client: Option<Arc<SeerrClient<T, J>>>,
         locale: String,
         warm: Arc<futures_util::lock::Mutex<Option<std::time::Instant>>>,
+        titles: Arc<Mutex<TitleCache>>,
     ) -> Arc<Self> {
         let mut vm = SeerrHubVm::new(Locale::parse(&locale));
         if client.is_none() {
@@ -333,7 +417,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
         Arc::new(Self {
             client,
             vm: Mutex::new(vm),
-            titles: Mutex::new(TitleCache::default()),
+            titles,
             services: Mutex::new(std::collections::HashMap::new()),
             gate: futures_util::lock::Mutex::new(()),
             from_stash: std::sync::atomic::AtomicBool::new(false),
@@ -367,6 +451,17 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
             self.client.clone(),
             self.locale.clone(),
             Arc::clone(&self.warm),
+            Arc::default(),
+        )
+    }
+
+    /// A second hub over the same client that reads live, for the warm-up: a title it reads is read for this hub too.
+    fn live_twin(&self) -> Arc<Self> {
+        Self::sharing(
+            self.client.clone(),
+            self.locale.clone(),
+            Arc::clone(&self.warm),
+            Arc::clone(&self.titles),
         )
     }
 
@@ -431,7 +526,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
             return false;
         }
         let began = std::time::Instant::now();
-        let twin = self.stale_twin();
+        let twin = self.live_twin();
         if !twin.ensure().await {
             self.note("warm-up stopped: no session");
             return false;
@@ -439,7 +534,8 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
         let lists = SeerrListsScreen::new(Arc::clone(&twin));
         let admin = crate::SeerrAdminScreen::new(Arc::clone(&twin));
         let with_admin = !admin.tabs().is_empty();
-        futures_util::future::join3(
+        let reads = futures_util::future::join4(
+            twin.ask_deletes(),
             async {
                 lists
                     .load_home(Vec::new(), true, true, |_, _| async { None })
@@ -453,9 +549,9 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
                     admin.load_all().await;
                 }
             },
-        )
-        .await;
-        lists.load_discover().await;
+        );
+        in_background(reads).await;
+        in_background(lists.load_discover()).await;
         self.took(
             "warm-up",
             if with_admin { "done (admin)" } else { "done" },
@@ -567,17 +663,9 @@ impl<T: HttpTransport, J: CookieJar> SeerrListsScreen<T, J> {
         let order = RailId::order(&c.discover_sliders().await.unwrap_or_default());
         let hide = lock(&self.hub.vm).public().hide_available;
         lock(&self.discover).begin(order.clone(), hide);
-        let reads = order.iter().map(|id| async move {
-            let page = match id {
-                RailId::Trending => c.trending(1).await,
-                RailId::PopularMovies => c.popular_movies(1).await,
-                RailId::PopularTv => c.popular_tv(1).await,
-                RailId::UpcomingMovies => c.upcoming_movies(1).await,
-                RailId::UpcomingTv => c.upcoming_tv(1).await,
-                RailId::Recent => Err(AskError::NotFound),
-            };
-            (*id, page)
-        });
+        let reads = order
+            .iter()
+            .map(|id| async move { (*id, read_rail(c, *id).await) });
         for (id, page) in futures_util::future::join_all(reads).await {
             let page = if id == RailId::Recent {
                 self.recent_rail(c).await
@@ -713,8 +801,11 @@ impl<T: HttpTransport, J: CookieJar> SeerrListsScreen<T, J> {
                 .map(|l| (l, info.counts.pending + info.counts.issues_open)),
         );
         if let Ok(rows) = mine {
-            self.hub.resolve_requests(&rows).await;
-            lock(&self.home).requests_loaded(rows);
+            in_background(self.hub.resolve_requests(&rows)).await;
+            let known = self.hub.known_arrivals(&rows);
+            let mut home = lock(&self.home);
+            home.set_known(known);
+            home.requests_loaded(rows);
         }
         let candidates = lock(&self.home).arrival_candidates();
         let mut found = Vec::new();
@@ -885,8 +976,34 @@ impl<T: HttpTransport, J: CookieJar> SeerrListsScreen<T, J> {
         c: &SeerrClient<T, J>,
     ) -> Result<swiftly_seerr::types::Page<TitleCard>, AskError> {
         let rows = c.recently_requested(12).await?;
-        self.hub.resolve_requests(&rows).await;
+        in_background(self.hub.resolve_requests(&rows)).await;
         Ok(recent_cards(rows, &lock(&self.hub.titles)))
+    }
+}
+
+/// One rail of the Search page (not "Zuletzt angefragt", which is made of requests). Without an answer the rail shows what
+/// it showed last, so one refused read does not leave a hole on the page.
+pub async fn read_rail<T: HttpTransport, J: CookieJar>(
+    c: &SeerrClient<T, J>,
+    id: RailId,
+) -> Result<swiftly_seerr::types::Page<TitleCard>, AskError> {
+    let read = || async {
+        match id {
+            RailId::Trending => c.trending(1).await,
+            RailId::PopularMovies => c.popular_movies(1).await,
+            RailId::PopularTv => c.popular_tv(1).await,
+            RailId::UpcomingMovies => c.upcoming_movies(1).await,
+            RailId::UpcomingTv => c.upcoming_tv(1).await,
+            RailId::Recent => Err(AskError::NotFound),
+        }
+    };
+    let live = read().await;
+    if live.is_ok() || swiftly_seerr::is_replaying() || matches!(live, Err(AskError::NotFound)) {
+        return live;
+    }
+    match swiftly_seerr::replaying(read()).await {
+        Some(Ok(stored)) => Ok(stored),
+        _ => live,
     }
 }
 
@@ -899,7 +1016,49 @@ pub struct SeerrTitleScreen<T: HttpTransport, J: CookieJar> {
     needs: Mutex<Option<SheetNeeds>>,
 }
 
+/// How long a title that was open before waits for its fresh answer before the page shows the stored one. Longer than
+/// a slow server needs (answers of more than four seconds were measured): the stored page keeps its old state for the
+/// whole visit, so it is only for a server that holds the answer back.
+const TITLE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl<T: HttpTransport, J: CookieJar> SeerrTitleScreen<T, J> {
+    /// The live answer. When it is late or refused and the page still stands empty, what the title showed last (its next
+    /// opening reads again). A page that is there keeps waiting: a stored answer would undo what was just asked for.
+    async fn live_or_stored(
+        &self,
+        c: &SeerrClient<T, J>,
+        live: impl std::future::Future<Output = Result<swiftly_seerr::types::TitleInfo, AskError>>,
+    ) -> Result<swiftly_seerr::types::TitleInfo, AskError> {
+        if swiftly_seerr::is_replaying() || lock(&self.vm).info().load == crate::TitleLoad::Content
+        {
+            return live.await;
+        }
+        let stored = async {
+            // Whole when every season page is stored, else without the episodes.
+            let whole = swiftly_seerr::replaying(c.title(&self.art, self.tmdb)).await;
+            if let Some(Ok(title)) = whole {
+                return Some(title);
+            }
+            swiftly_seerr::replaying(c.title_facts(&self.art, self.tmdb, &today_utc()))
+                .await
+                .and_then(Result::ok)
+        };
+        let mut live = std::pin::pin!(live);
+        let patience = crate::timer::sleep()(TITLE_PATIENCE);
+        let late = match futures_util::future::select(live.as_mut(), patience).await {
+            Either::Left((Err(e), _)) if crate::seerr_title::is_offline(&e) => Some(Err(e)),
+            Either::Left((answer, _)) => return answer,
+            Either::Right(_) => None,
+        };
+        if let Some(title) = stored.await {
+            return Ok(title);
+        }
+        match late {
+            Some(answer) => answer,
+            None => live.await,
+        }
+    }
+
     async fn read(&self) {
         let ready = self.hub.ensure().await;
         let Some(c) = self.hub.client().filter(|_| ready) else {
@@ -921,9 +1080,18 @@ impl<T: HttpTransport, J: CookieJar> SeerrTitleScreen<T, J> {
                 let _ = self.hub.services(&self.art).await;
             }
         };
-        let (title, related, ()) = futures_util::future::join3(
+        // The title is what somebody tapped: it goes before everything else, and what stands below it never holds it up.
+        let first = |p| swiftly_net::RequestOptions::with_priority(p);
+        let live = swiftly_net::scoped(
+            first(swiftly_net::Priority::Visible),
             c.title(&self.art, self.tmdb),
-            c.related(&self.art, self.tmdb),
+        );
+        let (title, related, ()) = futures_util::future::join3(
+            self.live_or_stored(c, live),
+            swiftly_net::scoped(
+                first(swiftly_net::Priority::Prefetch),
+                c.related(&self.art, self.tmdb),
+            ),
             prefetch,
         )
         .await;

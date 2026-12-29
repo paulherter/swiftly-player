@@ -123,6 +123,8 @@ fun ProvideSwiftlyDesignEnvironment(content: @Composable () -> Unit) {
     de.paulherter.swiftly.design.ProvideSwiftlyHaptics(enabled = de.paulherter.swiftly.design.parts.SwiftlyDevice.current.isTouch) {
         CompositionLocalProvider(
             de.paulherter.swiftly.design.LocalReduceMotion provides motionReduced(),
+            // A text that names only its size and weight is in the app's font too, not in the system's.
+            androidx.compose.material3.LocalTextStyle provides androidx.compose.material3.LocalTextStyle.current.copy(fontFamily = AppFont),
             // A list gives way at its edge under a finger, as on iOS, instead of Android's stretch.
             androidx.compose.foundation.LocalOverscrollFactory provides
                 if (de.paulherter.swiftly.design.parts.SwiftlyDevice.current.isTouch) de.paulherter.swiftly.design.parts.SwiftlyRubberBandFactory

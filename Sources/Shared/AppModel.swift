@@ -1,7 +1,13 @@
 import Foundation
 import OSLog
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
 import JellyfinKit
 import enum SwiftlyCore.Trouble
+import enum SwiftlyDesign.SwiftlyFaces
 import func SwiftlyCore.refusalSentenceIn
 import enum SwiftlyCore.PendingProgress
 import enum SwiftlyCore.HomeRowOrder
@@ -20,6 +26,7 @@ import class SwiftlyCore.ProtectedSettings
 import struct SwiftlyCore.SettingValues
 import struct SwiftlyCore.LeavingAccount
 import struct SwiftlyCore.SignOutTraces
+import struct SwiftlyCore.StartPictures
 import struct SwiftlyCore.AccountRef
 import struct SwiftlyCore.SignInFrom
 import struct SwiftlyCore.SignInRowInfo
@@ -27,6 +34,7 @@ import struct SwiftlyCore.EpisodeOrderEntry
 import func SwiftlyCore.nextEpisodeAfter
 import func SwiftlyCore.settingsSyncProfileSlots
 import struct SwiftlyCore.PlayReportPlan
+import struct SwiftlyCore.ServerFacts
 import enum SwiftlyCore.PlayReportOutcome
 import SwiftUI
 #if canImport(UIKit)
@@ -109,6 +117,24 @@ final class AppModel {
     var liveTvOffered = false
     /// **The letter strip beside A–Z grids** (``AlphabetIndex``), on by default.
     var alphabetShown: Bool { didSet { remember(alphabetShown, "alphabetAn") } }
+    /// **Swiftly Connect**: this device shows what plays on the others, and they show it. Off, it plays for itself; what is
+    /// saved (Continue Watching) goes on, and so does a running film. Written by `SettingsRowsFeed`.
+    var swiftlyConnect = UserDefaults.standard.object(forKey: "swiftlyConnect") as? Bool ?? true {
+        didSet {
+            guard swiftlyConnect != oldValue else { return }
+            AppCore.shared.raw.setSwiftlyConnect(on: swiftlyConnect)
+            if !swiftlyConnect { PlayOutputs.shared.clear() }
+            Task { await reportConnect() }
+        }
+    }
+
+    /// Tells the server at once whether the others may see this device.
+    private func reportConnect() async {
+        do { try await remoteServer?.reportCapabilities(connected: swiftlyConnect) } catch {
+            AppLog.writeOut("[Swiftly Connect] nicht gemeldet: \(error)")
+        }
+    }
+
     /// **"Gesehen von" on movie and series pages** (Jelly Twiggy plugin). On by default, but
     /// the setting only shows once ``watchersServers`` knows the plugin; off, nothing is asked.
     var watchersShown: Bool { didSet { remember(watchersShown, "gesehenVonAn") } }
@@ -234,6 +260,10 @@ final class AppModel {
     @ObservationIgnored let core = AppCore.shared
     /// The core's account for the current session (`nil` without a session or for Plex).
     var coreAccount: CoreAccount? { core.account(session) }
+    /// Asks an account's server for its facts, `nil` without an answer (the tests answer in its place).
+    @ObservationIgnored var askServerFacts: @MainActor (CoreAccount) async -> SwiftlyCore.ServerFacts? = { account in
+        try? await AppCore.shared.raw.probeServer(account: account)
+    }
     @ObservationIgnored let rustScreens = RustScreens()
     #endif
     var startGenres: [String] { didSet { remember(startGenres, "startGenres") } }
@@ -748,6 +778,7 @@ final class AppModel {
     private(set) var client: (any MediaServer)? {
         didSet {
             downloads.signIn(client: client, account: session?.storageAccount)
+            DiscordIndicator.shared.server = client as? JellyfinClient
             // The group belongs to the account: on switch and sign-out it is left with
             // the old client (`SharedModel.accountSwitched`).
             if client !== oldValue { SharedModel.shared.accountSwitched(alt: oldValue) }
@@ -786,7 +817,7 @@ final class AppModel {
     /// Whether the Seerr settings (the form and every entry to it) show at all: the server kind has Seerr and the core says
     /// requests are on. Without Seerr the app shows nothing of it.
     /// The server offers requests and the person did not switch "Anfragen" off (Funktionen on the profile).
-    var showsSeerrSettings: Bool { can(.seerr) && seerr.requestsEnabled && UserDefaults.standard.object(forKey: "anfragenAn") as? Bool ?? true }
+    var showsSeerrSettings: Bool { can(.seerr) && seerr.requestsOffered && UserDefaults.standard.object(forKey: "anfragenAn") as? Bool ?? true }
     /// The client as the Jellyfin-only parts see it, `nil` if the server cannot do them.
     var remoteServer: (any RemoteSessionServer)? {
         // Emby's client is a `JellyfinClient` too, so the type alone does not say.
@@ -828,6 +859,9 @@ final class AppModel {
         didSet {
             if session?.accountKey != oldValue?.accountKey {
                 settingsSync.accountChanges(to: session) { playbackLoad(); recallLiveTv() }
+                #if os(iOS)
+                PlayerFrame.callOffWaiting()
+                #endif
             } else if session?.serverURL != oldValue?.serverURL {
                 playbackLoad()
                 recallLiveTv()
@@ -924,14 +958,32 @@ final class AppModel {
             // Seerr is tied to a server: on switching to another, its access applies.
             // Within one server nothing changes.
             seerr.userName = { [weak self] in self?.session?.userName }
+            seerr.mediaUser = { [weak self] in
+                guard let session = self?.session, session.kind == .jellyfin, !session.showsEngine else { return nil }
+                return session.userID
+            }
             seerr.mediaServer = { [weak self] in self?.client }
             seerr.mediaAddress = { [weak self] in self?.session?.serverURL.absoluteString }
+            seerr.knownEngines = { [weak self] in
+                EngineMark.all + (self?.accounts ?? []).filter(\.isEngine).map(\.serverURL.absoluteString)
+            }
+            seerr.tellMediaServer = { [weak self] hub in
+                if let session = self?.session { SeerrCore.tell(hub, mediaServer: session) }
+            }
             seerr.serverSuffix = { [weak self] in self?.session?.serverSuffix }
             seerr.plexToken = { [weak self] in
                 guard let session = self?.session, session.kind == .plex else { return nil }
                 return session.plex?.accountToken
             }
+            seerr.engine = { [weak self] in
+                guard let session = self?.session, session.showsEngine else { return nil }
+                return (session.serverURL, session.accessToken)
+            }
             seerr.isAdmin = { [weak self] in await self?.isMediaServerAdmin() ?? true }
+            // What the server before said about requests is not this one's word.
+            #if canImport(SwiftlyCore)
+            takeRequests(factsAccount.map { core.raw.serverFacts(account: $0) })
+            #endif
             seerr.serverSwitched(session?.serverIdentity, user: session?.userName)
             profileImagePrefetch()
         }
@@ -978,6 +1030,13 @@ final class AppModel {
                 _ = await ImageCache.shared.load(address, onDevice: true)
             }
         }
+    }
+
+    /// A person's picture for the design package: with the own headers of its server, which stay behind on a redirect to another.
+    nonisolated static func faceData(_ url: URL) async -> Data? {
+        guard let (data, answer) = try? await URLSession.shared.guardedData(for: .settled(url)),
+              (answer as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true else { return nil }
+        return data
     }
 
     /// The servers in the bundle, in the order of their first account.
@@ -1105,8 +1164,11 @@ final class AppModel {
         // app are exactly there: a connection that does not come up, a response nobody
         // looks at.
         settingsSync.attach(self)
+        #if canImport(SwiftlyCore)
+        followRequests()
+        #endif
         TrackSupport.write = { AppLog.writeOut($0) }
-        StreamForwarder.log = { AppLog.writeOut($0) }
+        JellyfinKit.StreamForwarder.log = { AppLog.writeOut($0) }
         // First launch, the App Store listener and the supporter status. Here because
         // this model exists exactly once per process, on every Apple platform.
         SupportModel.shared.start()
@@ -1118,7 +1180,10 @@ final class AppModel {
         // **Before the session.** Behind a gateway the very first request needs its
         // own headers, and the first posters right after.
         Self.ownHeadersLoad()
+        // The faces of the sign-in and of the account lists are drawn by the design package, which knows no server.
+        SwiftlyFaces.load = Self.faceData
         ProtectedSettings.shared.moveOld()
+        StartPictures().removeOld()
         #if os(tvOS)
         Task.detached(priority: .utility) { Shelf.shared.replaceOld() }
         #endif
@@ -1178,6 +1243,9 @@ final class AppModel {
         #endif
         restoreSession()
         signOutTraces.finishAll()
+        if accountsRead == .read { AccountsHost.shared.keepSeerrAnswersAfterLaunch() }
+        // An earlier version left the launch picker's picture behind at a sign-out.
+        if accountsRead == .read, accounts.isEmpty, AccountsHost.shared.signInRows().isEmpty { StartPictures().forget(signedIn: []) }
         #if DEBUG
         proofSignIn()
         engineSignIn()
@@ -1226,16 +1294,21 @@ final class AppModel {
     /// who is not sure to be an admin does not get the field.
     func isMediaServerAdmin() async -> Bool {
         guard let session, session.kind != .plex else { return true }
-        var request = URLRequest(url: session.serverURL.appendingPathComponent("Users/Me"))
-        // The core's one header: Jellyfin 12.4 answers `X-Emby-Token` with 401.
-        request.setValue(serverAuthorization(token: session.accessToken, deviceId: Self.deviceID,
-                                             deviceName: Self.deviceName, version: VersionNumber.outBundle),
-                         forHTTPHeaderField: "Authorization")
-        request.timeoutInterval = 10
-        guard let (data, _) = try? await URLSession.shared.guardedData(for: request),
+        guard let (data, _) = try? await URLSession.shared.guardedData(for: Self.ownAccountRequest(session)),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let policy = object["Policy"] as? [String: Any] else { return false }
         return policy["IsAdministrator"] as? Bool ?? false
+    }
+
+    /// `GET /Users/Me` as the signed-in account, with the user's own headers for that server like every other call.
+    static func ownAccountRequest(_ session: Session) -> URLRequest {
+        var request = URLRequest.withOwnHeaders(session.serverURL.appendingPathComponent("Users/Me"))
+        // The core's one header: Jellyfin 12.4 answers `X-Emby-Token` with 401.
+        request.setValue(serverAuthorization(token: session.accessToken, deviceId: deviceID,
+                                             deviceName: deviceName, version: VersionNumber.outBundle),
+                         forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 10
+        return request
     }
 
     #if DEBUG
@@ -1301,18 +1374,74 @@ final class AppModel {
 
     /// Re-reads what the core knows about this server (the Engine's "Anfragen" switch). A failed probe keeps the last value.
     func refreshServerFacts() async {
-        guard let account = coreAccount else { seerr.setRequestsEnabled(true); return }
+        requestsAsked = .now
+        guard let account = factsAccount else { takeRequests(nil); return }
+        let asked = session?.accountKey
         var facts = core.raw.serverFacts(account: account)
-        if let fresh = try? await core.raw.probeServer(account: account) { facts = fresh }
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-SwiftlyTestRequestsOff") { facts.requestsEnabled = false }
-        #endif
-        seerr.setRequestsEnabled(facts.requestsEnabled)
+        if let fresh = await askServerFacts(account) { facts = fresh }
+        // Another account is active by now: this is not about its server, and its own check asks there.
+        guard session?.accountKey == asked else { return }
+        takeRequests(facts)
         // Only an Engine names features; with requests on it answers the request screens itself.
-        if !facts.features.isEmpty, facts.requestsEnabled, let session {
+        if !facts.features.isEmpty, seerr.requestsEnabled, let session {
             AppLog.writeOut("[Anfragen] Engine selbst als Anfrage-Server")
             seerr.useEngine(address: session.serverURL, token: session.accessToken)
         }
+    }
+
+    /// When the server in front was last asked about requests.
+    @ObservationIgnored private var requestsAsked = ContinuousClock.Instant.now
+    @ObservationIgnored private var requestsFollowing: Task<Void, Never>?
+    @ObservationIgnored private var requestsFront: NSObjectProtocol?
+
+    /// The Engine's administrator may switch requests on or off while the app is open: heard within a minute, sooner when the app comes
+    /// back to the front, and after a film instead of during it.
+    private func followRequests() {
+        #if canImport(UIKit)
+        let front = UIApplication.didBecomeActiveNotification
+        #else
+        let front = NSApplication.didBecomeActiveNotification
+        #endif
+        requestsFront = NotificationCenter.default.addObserver(forName: front, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.askRequestsAgain(after: .seconds(10)) }
+        }
+        requestsFollowing = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self else { return }
+                #if canImport(UIKit)
+                guard UIApplication.shared.applicationState == .active else { continue }
+                #else
+                guard NSApplication.shared.isActive else { continue }
+                #endif
+                await self.askRequestsAgain(after: .seconds(60))
+            }
+        }
+    }
+
+    /// Asks an Engine again, `after` that long at the soonest. Any other server says nothing about requests.
+    func askRequestsAgain(after gap: Duration) async {
+        guard !playerOpen, session?.showsEngine == true, .now - requestsAsked >= gap else { return }
+        await refreshServerFacts()
+        await seerr.proveOwn()
+    }
+
+    /// The account the core is asked about its server with. Stored as Jellyfin before the Engine was told apart: the core knows
+    /// facts of an Engine account only.
+    private var factsAccount: CoreAccount? {
+        guard var account = coreAccount else { return nil }
+        if session?.showsEngine == true { account.serverKind = .swiftly }
+        return account
+    }
+
+    /// Whether requests work at the server in front; `nil` (no core account) reads as every server but an Engine does.
+    private func takeRequests(_ facts: SwiftlyCore.ServerFacts?) {
+        guard let facts else { seerr.setRequestsEnabled(true); return }
+        var on = facts.requestsEnabled
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-SwiftlyTestRequestsOff") { on = false }
+        #endif
+        seerr.setRequestsEnabled(on, saidBy: facts.requestsKnown && session?.showsEngine == true ? session?.serverURL : nil)
     }
 
     /// Checks whether the server answers and updates name and version.
@@ -1920,7 +2049,7 @@ final class AppModel {
     private func remoteStart() async {
         guard let client = remoteServer, far == nil else { return }
         do {
-            try await client.reportCapabilities()
+            try await client.reportCapabilities(connected: swiftlyConnect)
         } catch {
             AppLog.writeOut("[Uebernahme] Faehigkeiten nicht gemeldet: \(error)")
             Self.log.warning("Fähigkeiten nicht gemeldet: \(error.localizedDescription)")
@@ -1950,6 +2079,14 @@ final class AppModel {
                     }
                 }
             }
+        }
+        // Another device marked a title seen, a film was added: the lists that are loaded already ask again (the core's own rule
+        // for all devices). For the account of this connection only, also when the message comes during a switch.
+        if let account = AppCore.shared.account(session) {
+            let core = AppCore.shared.raw
+            await controls.libraryHear { core.cacheEvent(account: account, message: $0) }
+            // After a real outage of the connection nobody can say what was missed.
+            await controls.missedHear { core.cacheListsChanged(account: account) }
         }
         await controls.handoffHear { [weak self] name in
             Task { @MainActor in
@@ -2314,6 +2451,15 @@ final class AppModel {
         Self.address(of: inUse(session))
     }
 
+    /// The kept pictures of Start for the launch picker's ground, with the sign-in of the account whose Start showed them. Without
+    /// that account they stay as they are stored: what is on the device is found all the same.
+    var startPictureURLs: [URL] {
+        let kept = StartPictures()
+        guard let account = accounts.first(where: { $0.accountKey == kept.owner }) else { return kept.addresses }
+        let (server, token) = Self.address(of: account.accountKey == session?.accountKey ? inUse(account) : account, pictures: true)
+        return kept.loadAddresses(on: server, token: token, kind: account.kind)
+    }
+
     /// The account with the address its Plex client uses now.
     private func inUse(_ session: Session) -> Session {
         guard let plex = client as? PlexClient, session.kind == .plex, !plex.accessToken.isEmpty else { return session }
@@ -2373,20 +2519,9 @@ final class AppModel {
         // the flight from the server, and the checkmark of the episode watched offline
         // would vanish until the report is through.
         await pendingSubmit()
-        let ids = downloads.entries.map(\.id)
-        var available: Set<String> = []
-        var watchState: [String: UserItemData] = [:]
-        // A hundred IDs per request, the same measure the library pages page by. With
-        // ten downloads it is one.
-        for since in stride(from: 0, to: ids.count, by: 100) {
-            let piece = Array(ids[since ..< min(since + 100, ids.count)])
-            guard let answer = try? await client.items(limit: piece.count,
-                                                        ids: piece) else { return }
-            for title in answer.items {
-                available.insert(title.id)
-                watchState[title.id] = title.userData
-            }
-        }
+        guard let (available, watchState) = await DownloadManager.serverAnswer(ids: downloads.entries.map(\.id), ask: { piece in
+            try? await client.items(limit: piece.count, ids: piece).items
+        }) else { return }
         downloads.follow(available: available, watchState: watchState)
         // What was watched offline and the server has not seen goes into the unsent stops (the core
         // decides and keeps the newer-wins rule), then out with the next pass.
@@ -3175,7 +3310,7 @@ final class AppModel {
         // tvOS has no review prompt; `requestReview` does not exist there.
         let ratingPossible = false
         #else
-        let ratingPossible = true
+        let ratingPossible = !DirectMac.on
         #endif
         switch Community.kickoff(done: done,
                                     ratingLast: store.string(forKey: "bewertungFassung"),
@@ -3413,6 +3548,8 @@ final class AppModel {
         reloadBundles(without: key)
         if let leaving {
             signOutTraces.clearSeerr(leaving, last: isLast)
+            AccountsHost.shared.keepSeerrAnswers()
+            signOutTraces.clearStart(signedIn: accounts)
             if isLast { finishSignOut(leaving, at: older, picture: picture, after: ended) }
         }
         // Another account is left, of the same kind or another one: switch to it.
@@ -3472,8 +3609,32 @@ final class AppModel {
             signOutTraces.begin(gone)
             guard back == false else { continue }
             signOutTraces.clearSeerr(gone, last: false)
+            signOutTraces.clearStart(signedIn: accounts)
             signOutTraces.finish(gone, headersSeen: OwnHeaders.changes)
+            AccountsHost.shared.keepSeerrAnswers()
         }
+        startPicturesEnded(before, waiting: waiting)
+    }
+
+    /// The kept pictures of Start go with the row of the account they were shown to, also with one of Plex or without a name. Not
+    /// while that account is signed in or its row still waits, and not when the stored accounts cannot be read.
+    private func startPicturesEnded(_ before: [SignInRowInfo], waiting: [SignInRowInfo]) {
+        guard let owner = StartPictures().owner, before.contains(where: { Self.row($0, mayBeOf: owner) }),
+              !waiting.contains(where: { Self.row($0, mayBeOf: owner) }), let stored = try? readBundles() else { return }
+        let signedIn = stored.kinds.flatMap { stored.bundle(for: $0)?.accounts ?? [] }
+        guard !signedIn.contains(where: { $0.accountKey == owner }) else { return }
+        signOutTraces.clearStart(signedIn: signedIn)
+    }
+
+    /// Whether a waiting row can be the one of the account `key` (`Session.accountKey`): the same kind and server. A Plex row
+    /// does not name the machine, and a row without an address says only the kind.
+    private static func row(_ row: SignInRowInfo, mayBeOf key: String) -> Bool {
+        let kind: ServerKind = row.kind == .plex ? .plex : row.kind == .emby ? .emby : .jellyfin
+        let owner: ServerKind = key.hasPrefix(ServerKind.plex.accountKeyPrefix) ? .plex
+            : key.hasPrefix(ServerKind.emby.accountKeyPrefix) ? .emby : .jellyfin
+        guard kind == owner else { return false }
+        guard kind != .plex, let server = URL(string: row.serverUrl) else { return true }
+        return key.hasPrefix(Session(accessToken: "", userID: "", userName: "", serverURL: server, kind: kind).accountKey)
     }
 
     /// Who is signed in by the stored accounts, and who waits. `nil` when that is not certain: an entry that cannot be read, or one
@@ -3609,6 +3770,7 @@ final class AppModel {
         accountsRead = .read
         restoreSession(from: anew)
         signOutTraces.finishAll()
+        AccountsHost.shared.keepSeerrAnswersAfterLaunch()
     }
 
     private func restoreSession(from preloaded: ServerBundles? = nil) {

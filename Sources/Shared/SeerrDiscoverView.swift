@@ -15,7 +15,7 @@ struct SeerrDiscoverView: View {
     @Environment(\.wide) private var wide
 
     var body: some View {
-        if flow.ready, let rails = flow.rails, rails.load == .content {
+        if flow.railsStand, let rails = flow.rails {
             VStack(alignment: .leading, spacing: Theme.railsSpacing) {
                 ForEach(rails.rails, id: \.id) { rail in
                     self.rail(rail)
@@ -41,6 +41,7 @@ struct SeerrDiscoverView: View {
             // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
             .swiftlyRailHoverRoom()
             .scrollIndicators(.hidden)
+            .railPaging(.posters(wide: wide))
         }
     }
 

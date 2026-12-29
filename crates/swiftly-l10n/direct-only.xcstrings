@@ -139,25 +139,25 @@
         }
       }
     },
-    "Dein Monatsabo ist abgelaufen. Mit der Verlängerung gibts wieder einen Schlüssel." : {
+    "Dein Abo ist abgelaufen. Mit der Verlängerung gibts wieder einen Schlüssel." : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dein Monatsabo ist abgelaufen. Mit der Verlängerung gibts wieder einen Schlüssel."
+            "value" : "Dein Abo ist abgelaufen. Mit der Verlängerung gibts wieder einen Schlüssel."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your monthly plan has run out. Renew it and you get a key again."
+            "value" : "Your subscription has run out. Renew it and you get a key again."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Месячная подписка закончилась. После продления ключ снова будет."
+            "value" : "Подписка закончилась. После продления ключ снова будет."
           }
         }
       }

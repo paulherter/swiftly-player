@@ -15,10 +15,8 @@ use swiftly_ui::{Cx, ImageId, ImageSlot};
 
 /// Movement below this (points) is a click (`DragGesture(minimumDistance: 12)`).
 pub const CLICK_SLOP: f32 = 12.0;
-/// Width of the card (`playerNextWidth`); at most [`SHARE`] of the window.
+/// Width of the card (`playerNextWidth`), where the window has the room.
 pub const WIDTH: f32 = 340.0;
-/// Share of the window width the card may take.
-pub const SHARE: f32 = 0.6;
 /// Corner radius of the card (`playerNextRadius`).
 pub const CORNER: f32 = 24.0;
 /// Space around and between the card's rows (`playerNextPad`).
@@ -471,10 +469,10 @@ impl CardStill {
     }
 }
 
-/// The glass card in the window: [`WIDTH`] wide but at most [`SHARE`] of the window, its right edge at the page margin
-/// `edge`, `bottom` over the lower edge. Once the still grows a drag no longer applies.
+/// The glass card in the window: [`WIDTH`] wide, less only where the window has no room for it between the page margins,
+/// its right edge at the page margin `edge`, `bottom` over the lower edge. Once the still grows a drag no longer applies.
 pub fn card_rect(win_w: f32, win_h: f32, edge: f32, bottom: f32, look: &CardLook) -> Rect {
-    let w = (win_w * SHARE).min(WIDTH);
+    let w = WIDTH.min(win_w - 2.0 * edge).max(0.0);
     let drag = if look.zoom > 0.0 {
         (0.0, 0.0)
     } else {
@@ -646,7 +644,9 @@ mod tests {
         assert_eq!((thumb.x, thumb.y), (card.x + 12.0, card.y + 12.0));
         assert_eq!((thumb.w, thumb.h), (96.0, 54.0));
         // A narrow window caps the card at 60 % of the width.
-        assert!((card_rect(500.0, 500.0, 20.0, BOTTOM, &still).w - 300.0).abs() < 0.01);
+        // Its whole width as long as it fits between the margins (`SwiftlyPlayerNextCard.width`).
+        assert!((card_rect(500.0, 500.0, 20.0, BOTTOM, &still).w - 340.0).abs() < 0.01);
+        assert!((card_rect(375.0, 500.0, 20.0, BOTTOM, &still).w - 335.0).abs() < 0.01);
         let whole = CardLook { zoom: 1.0, ..still };
         let r = thumb_rect(1280.0, 800.0, card, &whole);
         assert!(r.x.abs() < 0.01 && r.y.abs() < 0.01);

@@ -1,9 +1,11 @@
 //! The crate's integration tests as one test binary: every file in this folder is a module below
 //! (`Werkzeuge/check-test-mods.py` fails on a file that is not listed here).
 
+mod another_servers_answer;
 mod check_u6b_3_emby_list_paths;
 mod emby_endpoint_allow_list;
 mod engine_detection;
+mod engine_starting;
 mod extras_tests;
 mod hollow_fields;
 mod lean_tiles;

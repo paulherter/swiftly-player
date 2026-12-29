@@ -188,7 +188,7 @@ static var loopsStopped: Bool {
     /// Button and tile therefore carry the **same** corner: both are small objects,
     /// and the hierarchy only starts above them.
     #if os(iOS)
-    static let corner: CGFloat = SwiftlyTokens.Radius.control   // token radius.control
+    static let corner: CGFloat = SwiftlyCorner.control   // token radius.control
     #else
     static let corner: CGFloat = 10
     #endif
@@ -221,7 +221,7 @@ static var loopsStopped: Bool {
     /// listed here as an example anyway. Whoever read the note instead of looking at
     /// the building block built a sheet with 16.
     #if os(iOS)
-    static let cornerArea: CGFloat = SwiftlyTokens.Radius.area   // token radius.area
+    static let cornerArea: CGFloat = SwiftlyCorner.area   // token radius.area
     #else
     static let cornerArea: CGFloat = 16
     #endif
@@ -230,7 +230,7 @@ static var loopsStopped: Bool {
     /// round as a sheet: two kinds of object with one corner. 14 stands in the
     /// ladder for cards and groups.
     #if os(iOS)
-    static let cornerCard: CGFloat = SwiftlyTokens.Radius.card   // token radius.card
+    static let cornerCard: CGFloat = SwiftlyCorner.card   // token radius.card
     #else
     static let cornerCard: CGFloat = 16
     #endif
@@ -392,6 +392,22 @@ static var loopsStopped: Bool {
     static func padRowTop(gap: CGFloat) -> CGFloat {
         innerDisplay ? duoAxis - SwiftlyTokens.Size.controlHeight / 2 : gap
     }
+    #if os(iOS)
+    /// iPad and Mac: way back, search field and profile stand in one row on every page (`PadTopSearch` with its way back).
+    @MainActor
+    static func topRow(wide: Bool) -> Bool { wide && atPad }
+    /// The room above that row inside the safe area. On the Mac the row stands level with the traffic lights, 16 under the window's
+    /// edge like at its sides: the hidden title bar's room (`MacTopRoom`) is taken back. **32, not 32 / 0.88**: inside a
+    /// navigation stack UIKit hands the title bar on as 32 layout points; `MacScale`'s larger measure only reaches what stands
+    /// outside one (the sidebar).
+    static func topRowTop(gap: CGFloat) -> CGFloat {
+        #if targetEnvironment(macCatalyst)
+        SwiftlyTopRow.edge - MacTopRoom.height
+        #else
+        gap
+        #endif
+    }
+    #endif
     /// The sidebar's first row: its middle on the axis on the Duo's inner display.
     @MainActor
     static func sidebarFirstRow(gap: CGFloat) -> CGFloat {
@@ -400,7 +416,16 @@ static var loopsStopped: Bool {
 
     /// Side margin on the wide layout. Between iPhone (18) and TV (80); on the TV
     /// half of the 80 is overscan at the screen edge, which doesn't exist here.
-    static let edgePageWide: CGFloat = 28
+    ///
+    /// iPad and Mac: 16, the same as the top row keeps to the window's edges, so headings start on the way back's line. The
+    /// Duo's inner display keeps its 28.
+    #if os(iOS)
+    static let edgePageWide: CGFloat = MainActor.assumeIsolated { atPad } ? SwiftlyTopRow.edge : playerSideWide
+    #else
+    static let edgePageWide: CGFloat = playerSideWide
+    #endif
+    /// The big player's own side margin on wide layouts: its controls stay where they are.
+    static let playerSideWide: CGFloat = 28
 
     /// Hero image on the wide layout.
     ///
@@ -469,11 +494,11 @@ static var loopsStopped: Bool {
         #endif
     }
 
-    /// The room above the sidebar's first row. On the Mac the window's title bar already holds that room: the first row stands
-    /// level with the search bar (Pruefer Mac 157/EMIL 24, 32 pt too low with the iPad's inset).
+    /// The room above the sidebar's first row. On the Mac the row starts 60 under the window's edge, so the traffic lights have air
+    /// below them (Swiftly Music's sidebar, the same place); the title bar's room above it is part of the 60.
     static var sidebarTop: CGFloat {
         #if targetEnvironment(macCatalyst)
-        0
+        60 - MacTopRoom.height / MacScale.factor
         #else
         headerTop
         #endif
@@ -536,6 +561,9 @@ static var loopsStopped: Bool {
     /// way from the start of the row to the button below is absurd. 420 is the width
     /// these pages have on a big iPhone; a form of three rows needs no more.
     static let formWidth: CGFloat = 420
+
+    /// Below this width the player's three pills and the next-episode button beside them do not fit in the iPad's size.
+    static let playerRowNarrow: CGFloat = 640
 
     /// How many columns fit into the usable width.
     ///
@@ -869,19 +897,21 @@ extension View {
 /// where there is none, it protects nothing.
 struct CardView<ContentBody: View>: View {
     @Environment(\.wide) private var wide
+    @Environment(\.settingsWindow) private var settingsWindow
     @ViewBuilder var content: () -> ContentBody
 
     var body: some View {
+        let corner = settingsWindow ? SwiftlyWindowMetric.groupRadius : Theme.cornerCard
         VStack(spacing: 0) { content() }
             // Card = 14, not 16: 16 belongs to surfaces of their own and the sheet
             // background, 14 to cards and groups. And `group` instead of `area`: a large
             // block carries the same tone lighter than a button; the reasoning is at the
             // token.
-            .background(Theme.groupsArea,
-                        in: RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
+            .background(settingsWindow ? SwiftlyWindowMetric.group.color : Theme.groupsArea,
+                        in: RoundedRectangle(cornerRadius: corner, style: .continuous))
             // A row's own fill (the iPad profile's chosen row, the press wash) follows the group's corners.
-            .clipShape(RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
-            .padding(.horizontal, Theme.margin(wide: wide))
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            .padding(.horizontal, settingsWindow ? SwiftlyWindowMetric.page : Theme.margin(wide: wide))
     }
 }
 
@@ -951,6 +981,25 @@ struct Footer: View {
     }
 }
 
+/// The sides of a footer that stands under a group by itself: the page's margin, in the Mac's settings window the line of the
+/// groups' headings.
+private struct FooterSides: ViewModifier {
+    @Environment(\.wide) private var wide
+    #if os(iOS)
+    @Environment(\.settingsWindow) private var settingsWindow
+    #endif
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.padding(.horizontal, settingsWindow ? SwiftlyWindowMetric.page + SwiftlyWindowMetric.groupTitleInset : Theme.margin(wide: wide))
+        #else
+        content.padding(.horizontal, Theme.margin(wide: wide))
+        #endif
+    }
+}
+extension View {
+    func footerSides() -> some View { modifier(FooterSides()) }
+}
+
 /// Hairline between rows, indented on the left as in the design.
 struct SeparatorLine: View {
     var body: some View {
@@ -987,7 +1036,20 @@ extension SwiftlyBackButton {
         self.init(glyph: Image(icon: "chevron.left", size: 20), label: Text("Zurück"), surface: surface, perform: perform)
     }
     #endif
+    #if os(iOS)
+    /// The same arrow for the iPad's and the Mac's top row, which draws the disc at 48 (`SwiftlyTopSearch`).
+    init(topRow perform: @escaping () -> Void) {
+        self.init(glyph: Image(icon: "chevron.left", size: SwiftlyTopRow.glyph(20)), label: Text("Zurück"), surface: .glass, perform: perform)
+    }
+    #endif
 }
+
+#if os(iOS)
+extension SwiftlyTopBackRest {
+    /// The app's chevron at rest, on a page with nothing behind it.
+    init() { self.init(glyph: Image(icon: "chevron.left", size: SwiftlyTopRow.glyph(20))) }
+}
+#endif
 
 /// **The close of a place sheet** (Profil, Merkliste on the phone): set on the sheet's stack, so every page in
 /// it puts the one X at the right of its button row. `nil` everywhere else (tabs, title covers).
@@ -1098,6 +1160,41 @@ struct SubpageHeader<Right: View>: View {
     /// **Eight, not twelve, and therefore without `BlurHeader`.** The same inset as in `PagesArrow`: with it the icon sits
     /// 30 pt from the edge, exactly where it stands on every other subpage, so the arrow does not jump between pages.
     var body: some View {
+        #if os(iOS)
+        if settingsWindow { SettingsWindowHeader(title: title, back: back, right: right) }
+        else if pushedTopRow, let back { topRowHeader(back) } else { ownHeader }
+        #else
+        ownHeader
+        #endif
+    }
+
+    #if os(iOS)
+    @Environment(\.pushedTopRow) private var pushedTopRow
+    @Environment(\.settingsWindow) private var settingsWindow
+    /// A page beside the iPad's and the Mac's sidebar: the window's top row, under it the big title, which leaves with the finger, and
+    /// the page's own control at the end of its line.
+    private func topRowHeader(_ back: @escaping () -> Void) -> some View {
+        let gone = SwiftlyTokens.Backdrop.headerCompactFrom
+        return VStack(alignment: .leading, spacing: 0) {
+            PageTop(back: back).zIndex(1)
+            if !title.isEmpty {
+                HStack(spacing: SwiftlyTokens.Spacing.md) {
+                    SwiftlyHeaderTitle(Text(verbatim: title), style: .subpage)
+                        .foregroundStyle(Theme.font)
+                        .offset(y: -(scrolled ?? 0))
+                        .opacity(1 - Double(min(max((scrolled ?? 0) / max(gone, 1), 0), 1)))
+                    Spacer(minLength: 0)
+                    right().swiftlyFixedHeightType()
+                }
+                .padding(.horizontal, Theme.margin(wide: true))
+                .padding(.top, Theme.padTitleTop)
+            }
+        }
+        .padding(.bottom, bottom)
+    }
+    #endif
+
+    private var ownHeader: some View {
         SwiftlyPageHeader(.pushed, scrolled: scrolled ?? 0, glass: false,
                           stacked: pushed && !title.isEmpty && !inPlace, pinned: inPlace,
                           compact: title.isEmpty ? nil : SwiftlyHeaderCompact(Text(verbatim: title)),
@@ -1219,14 +1316,16 @@ private struct FadingUnderSubpageHeader<Right: View>: ViewModifier {
             // Content runs under the header behind the same top veil as the tab pages (``PageTopVeil``): the
             // masked fade left a dark band of 4 cm where nothing showed through).
             .swiftlyTopEdgeIsOurs()
-            .overlay(alignment: .top) { PageTopVeil(distance: distance) }
+            // The Mac's settings window has a line of its own at the top; nothing runs under it.
+            .overlay(alignment: .top) { if !settingsWindow { PageTopVeil(distance: distance) } }
             // The stacked header's big title follows the finger; past `stackedTravel` nothing changes any more.
             .onScrollGeometryChange(for: CGFloat.self) {
                 min(max($0.contentOffset.y + $0.contentInsets.top, 0), SwiftlyHeaderTheme.stackedTravel)
             } action: { _, new in
                 distance.value = new
             }
-            .modifier(HeaderComesToRest(on: !padColumnRoot && placeClose == nil && !title.isEmpty))
+            .pointerCalm()
+            .modifier(HeaderComesToRest(on: !padColumnRoot && !settingsWindow && placeClose == nil && !title.isEmpty))
             .safeAreaInset(edge: .top, spacing: 0) {
                 if padColumnRoot {
                     // The iPad profile's right column: the page is chosen in the list beside it, so no way back; its title
@@ -1246,8 +1345,20 @@ private struct FadingUnderSubpageHeader<Right: View>: ViewModifier {
             }
             // Outside the header's inset: the veil's length follows the bar alone (none in a sheet), plus the top margin
             // the column's title keeps (see `SwiftlyTopVeilMeasure`).
-            .swiftlyTopVeilMeasured(ownBar: padColumnRoot ? Theme.headerTop : 0)
+            .swiftlyTopVeilMeasured(ownBar: padColumnRoot ? Theme.headerTop : pushedBar)
     }
+    /// The window's top row stands above the title (iPad, Mac).
+    private var pushedBar: CGFloat {
+        #if os(iOS)
+        pushedTopRow && !settingsWindow && !title.isEmpty ? Theme.topRowTop(gap: 0) + SwiftlyTopRow.height + Theme.padTitleTop : 0
+        #else
+        0
+        #endif
+    }
+    #if os(iOS)
+    @Environment(\.pushedTopRow) private var pushedTopRow
+    #endif
+    @Environment(\.settingsWindow) private var settingsWindow
     @Environment(\.padColumnRoot) private var padColumnRoot
     @Environment(\.placeClose) private var placeClose
     @Environment(\.closeOverColumn) private var closeOverColumn

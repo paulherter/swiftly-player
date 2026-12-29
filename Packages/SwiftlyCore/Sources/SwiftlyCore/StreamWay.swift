@@ -1,4 +1,5 @@
 import Foundation
+import enum JellyfinKit.AddressAccess
 
 /// Where the player opens a title: asked before it opens, as a download does (``DownloadWay``), because the player follows
 /// redirects by itself. The own server keeps address and headers; another server is opened directly at its own address.
@@ -13,7 +14,11 @@ public struct StreamWay: Sendable, Equatable {
         let same = StreamWay(address: address, headers: headers, elsewhere: false)
         guard ["http", "https"].contains(address.scheme?.lowercased() ?? "") else { return same }
         var question = URLRequest(url: address)
-        for (name, value) in headers { question.setValue(value, forHTTPHeaderField: name) }
+        for (name, value) in headers {
+            // They are the user's own.
+            AddressAccess.ownHeader(name, value)
+            question.setValue(value, forHTTPHeaderField: name)
+        }
         guard DownloadWay.carriesAccess(question) else { return same }
         if address.lastPathComponent.lowercased() == "master.m3u8" {
             // Only names the playlists and starts nothing: the conversion begins with what it names.

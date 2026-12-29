@@ -141,7 +141,13 @@ pub(crate) fn seeded(stand_in: Item, stored: Option<Item>) -> Item {
     for (key, value) in extra {
         base.entry(key).or_insert(value);
     }
-    serde_json::from_value(Value::Object(base)).unwrap_or(stand_in)
+    let kept = stored.user_data.and_then(|d| d.is_favorite);
+    let mut out = serde_json::from_value(Value::Object(base)).unwrap_or(stand_in);
+    if let Some(data) = &mut out.user_data {
+        // Plex lists do not say what is on the watchlist: what is stored of it stays.
+        data.is_favorite = data.is_favorite.or(kept);
+    }
+    out
 }
 
 /// The stand-in completed from the account's stored copies: the full title of an earlier visit, else the list entry.
@@ -324,6 +330,20 @@ mod tests {
         assert_eq!(merged.name, "Tile");
         assert_eq!(merged.overview.as_deref(), Some("Text"));
         assert!(merged.media_sources.is_none());
+    }
+
+    #[test]
+    fn a_list_that_does_not_know_the_watchlist_keeps_the_stored_mark() {
+        let kept = |tile: &str| {
+            let title = item(r#"{"Id":"a","Name":"A","UserData":{"IsFavorite":true}}"#);
+            seeded(item(tile), Some(title))
+                .user_data
+                .and_then(|d| d.is_favorite)
+        };
+        let plex = r#"{"Id":"a","Name":"A","UserData":{"Played":true}}"#;
+        assert_eq!(kept(plex), Some(true));
+        let taken_off = r#"{"Id":"a","Name":"A","UserData":{"IsFavorite":false}}"#;
+        assert_eq!(kept(taken_off), Some(false));
     }
 
     #[test]

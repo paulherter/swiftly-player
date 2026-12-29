@@ -14,6 +14,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+/**
+ * The setting that says whose Seerr account the profile uses; the core's `own_account_slot`. "true": another one than the media
+ * server account's own (e-mail and password, say), which then does not sign in to that Seerr by itself. "false": its own. Without it
+ * nobody noted it (a session from before), see `SwiftlyApplication.seerrAsksFirst`.
+ */
+fun seerrOwnAccountSlot(server: String, user: String): String = "seerrOwnAccount|$server|" + user.trim().lowercase()
+
+/** The setting that says the core's check recognised a Swiftly Engine at [server] (`EngineMark` on Apple). */
+internal fun seerrEngineMark(server: String): String = "engineServer|$server"
+
 /** What [SeerrHttpsMove] reads and keeps for the active account (the app; a plain object in the tests). */
 interface SeerrMoveState {
     /** The media server's address. */
@@ -26,6 +36,10 @@ interface SeerrMoveState {
     val user: String?
     val password: SeerrPasswordSource?
     val plexToken: String?
+    /** The media server is a Swiftly Engine: it answers requests itself. */
+    val engine: Boolean
+    /** The person uses another Seerr account than the media server account's own, or nobody knows. Read off the main thread. */
+    val ownAccount: Boolean
     /** Keeps the new session and address; not told to the settings sync ([ownDoing]). */
     fun take(session: String, config: String)
     /** Gives the session up; the stored password stays, and the settings sync is not told. */
@@ -38,6 +52,8 @@ interface SeerrMoveState {
  * session is given up and the Seerr page asks. No Seerr on https, or no answer: nothing changes here. The rule is the core's
  * (`Core.seerrMoveToHttps`), also that a refused account is not tried again before `Core.seerrMoveRetry`, and that no
  * request takes the session over http once Seerr is on https.
+ *
+ * Next to a Swiftly Engine the session of a Seerr an earlier search found gives way to the Engine itself, the same way.
  */
 class SeerrHttpsMove(private val state: SeerrMoveState, private val core: () -> Core) {
     companion object {
@@ -51,6 +67,8 @@ class SeerrHttpsMove(private val state: SeerrMoveState, private val core: () -> 
         val stored = session?.let { SeerrScreens.connectionOf(it) } ?: return false
         val o = state.config?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return false
         fun bare(address: String) = address.trim().trimEnd('/').lowercase()
+        // As the core's `needs_engine_move`: only a Seerr the search found, never one a person typed.
+        if (state.engine) return o.optString("source") == "found" && bare(stored.address) != bare(state.server) && state.mode == SeerrMode.AUTO
         return bare(state.server).startsWith("https://") && bare(stored.address).startsWith("http://") &&
             // On https already: another device found it there and the sync brought the address; the session here is still the old one.
             o.optString("source") == "found" && bare(o.optString("address")).let { it == bare(stored.address) || it.startsWith("https://") } &&
@@ -63,9 +81,12 @@ class SeerrHttpsMove(private val state: SeerrMoveState, private val core: () -> 
         val stored = SeerrScreens.connectionOf(before) ?: return
         val media = state.server
         val user = state.user
+        // A Seerr account of its own: only the session itself moves, the media server account does not take its place. The Engine
+        // answers with the account itself.
         val end = withContext(Dispatchers.IO) {
             try {
-                core().seerrMoveToHttps(SeerrMoveStart(media, state.mode, media, state.config, stored, user, state.plexToken), state.password, null)
+                val own = !state.engine && state.ownAccount
+                core().seerrMoveToHttps(SeerrMoveStart(media, state.mode, media, state.config, stored, user, if (own) null else state.plexToken, state.engine), if (own) null else state.password, null)
             } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         } ?: return
         // Another account, or a sign-in by hand, came in between.

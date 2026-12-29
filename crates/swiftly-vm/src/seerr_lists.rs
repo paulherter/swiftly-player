@@ -105,15 +105,15 @@ impl TitleCache {
         self.0.get(&(art.to_string(), tmdb))
     }
 
-    /// Which of these requests have no title yet.
+    /// Which of these requests have no title yet, in the order of the rows (the newest are read first).
     pub fn missing(&self, rows: &[RequestRow]) -> Vec<(String, i64)> {
         let mut out: Vec<(String, i64)> = rows
             .iter()
             .filter_map(key_of)
             .filter(|(art, id)| self.get(art, *id).is_none())
             .collect();
-        out.sort();
-        out.dedup();
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|key| seen.insert(key.clone()));
         out
     }
 }
@@ -127,6 +127,18 @@ fn key_of(r: &RequestRow) -> Option<(String, i64)> {
         .or_else(|| media.media_type.clone())
         .unwrap_or_else(|| "movie".into());
     Some((art, id))
+}
+
+/// How many days a title that arrived is news.
+pub const ARRIVAL_DAYS: i64 = 14;
+
+/// The title of this request is on the server.
+pub(crate) fn is_there(r: &RequestRow) -> bool {
+    r.status == RequestStatus::Completed
+        || (r.status == RequestStatus::Approved
+            && r.media
+                .as_ref()
+                .is_some_and(|m| m.lane(r.is4k) == swiftly_seerr::SeerrState::Present))
 }
 
 /// The status of one request row: the request's own verdict first, then what the server and the download say.
@@ -731,15 +743,23 @@ impl SeerrDiscoverVm {
     pub fn begin(&mut self, order: Vec<RailId>, hide_available: bool) {
         self.pending = order.len();
         self.order = order;
-        self.got.clear();
+        // What is there stays until its own rail came back: a read that fails must not empty the page.
         self.offline = false;
         self.failed = None;
         self.hide_available = hide_available;
-        self.load = ListLoad::Loading;
+        if !self.has_cards() {
+            self.load = ListLoad::Loading;
+        }
         self.version += 1;
     }
 
-    /// One rail came back.
+    fn has_cards(&self) -> bool {
+        self.order
+            .iter()
+            .any(|id| self.got.get(id).is_some_and(|cards| !cards.is_empty()))
+    }
+
+    /// One rail came back; one that failed keeps the cards it had.
     pub fn rail_loaded(&mut self, id: RailId, page: Result<Page<TitleCard>, AskError>) {
         self.pending = self.pending.saturating_sub(1);
         match page {
@@ -750,8 +770,7 @@ impl SeerrDiscoverVm {
             Err(e) => self.failed = Some(e),
         }
         if self.pending == 0 {
-            let any = self.got.values().any(|v| !v.is_empty());
-            self.load = if any {
+            self.load = if self.has_cards() {
                 ListLoad::Content
             } else if self.offline {
                 ListLoad::Offline
@@ -1916,6 +1935,8 @@ pub struct SeerrHomeVm {
     today: String,
     requests: Vec<RequestRow>,
     dismissed: BTreeSet<i64>,
+    /// Requests that were finished before this app knew the connection (see [`Self::set_known`]).
+    known: BTreeSet<i64>,
     arrival_on: bool,
     requests_on: bool,
     deck: ArrivalDeck,
@@ -1949,6 +1970,7 @@ impl SeerrHomeVm {
             today: today.to_string(),
             requests: Vec::new(),
             dismissed: BTreeSet::new(),
+            known: BTreeSet::new(),
             arrival_on: true,
             requests_on: false,
             deck: ArrivalDeck::Empty,
@@ -1997,6 +2019,12 @@ impl SeerrHomeVm {
         for id in ids {
             self.deck.remove(*id);
         }
+        self.version += 1;
+    }
+
+    /// The requests whose titles were there before this app first read the connection: old news, never an arrival.
+    pub fn set_known(&mut self, ids: BTreeSet<i64>) {
+        self.known = ids;
         self.version += 1;
     }
 
@@ -2073,8 +2101,8 @@ impl SeerrHomeVm {
         self.version += 1;
     }
 
-    /// Requests that are available now, not dismissed, newest first: look each up in the library
-    /// (stop at the first hit). Empty while the setting is off.
+    /// Requests that became available in the last [`ARRIVAL_DAYS`], not known before and not dismissed, newest first: look
+    /// each up in the library (stop at the first hit). Empty while the setting is off.
     pub fn arrival_candidates(&self) -> Vec<ArrivalCandidate> {
         if !self.arrival_on || !self.available {
             return Vec::new();
@@ -2082,13 +2110,13 @@ impl SeerrHomeVm {
         let mut rows: Vec<&RequestRow> = self
             .requests
             .iter()
-            .filter(|r| !self.dismissed.contains(&r.id))
+            .filter(|r| !self.dismissed.contains(&r.id) && !self.known.contains(&r.id))
+            .filter(|r| is_there(r))
             .filter(|r| {
-                r.status == RequestStatus::Completed
-                    || r.media.as_ref().is_some_and(|m| {
-                        r.status == RequestStatus::Approved
-                            && m.lane(r.is4k) == swiftly_seerr::SeerrState::Present
-                    })
+                r.updated_at
+                    .as_deref()
+                    .and_then(|then| crate::seerr_title::days_between(then, &self.today))
+                    .is_some_and(|days| days <= ARRIVAL_DAYS)
             })
             .collect();
         rows.sort_by(|a, b| {
@@ -2791,6 +2819,88 @@ mod tests {
         assert!(ids(&vm).is_empty(), "off stops the arrival search");
         vm.set_available(false);
         assert!(!vm.info(&TitleCache::default()).show);
+    }
+
+    #[test]
+    fn old_titles_and_the_ones_that_were_there_before_are_no_arrivals() {
+        let mut vm = SeerrHomeVm::new(Locale::parse(DE), "2026-03-05");
+        vm.set_available(true);
+        let there = |id: i64, day: &str| {
+            row(&format!(
+                r#"{{"id":{id},"status":5,"mediaType":"movie","updatedAt":"{day}","media":{{"tmdbId":{id},"status":5}}}}"#
+            ))
+        };
+        vm.requests_loaded(vec![
+            there(1, "2026-03-04T09:00:00.000Z"),
+            there(2, "2026-02-19T09:00:00.000Z"),
+            there(3, "2026-02-18T23:59:59.000Z"),
+            there(4, "2025-03-04T09:00:00.000Z"),
+            there(5, "soon"),
+            row(r#"{"id":6,"status":5,"mediaType":"movie","media":{"tmdbId":6,"status":5}}"#),
+            there(7, "2026-03-03T09:00:00.000Z"),
+        ]);
+        let ids = |vm: &SeerrHomeVm| {
+            vm.arrival_candidates()
+                .iter()
+                .map(|c| c.request_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&vm),
+            [1, 7, 2],
+            "fourteen days, nothing older or undated"
+        );
+        vm.set_known([1, 2].into());
+        assert_eq!(ids(&vm), [7]);
+        // Closing the last card brings no older one up.
+        vm.dismiss(7);
+        assert!(ids(&vm).is_empty());
+    }
+
+    #[test]
+    fn a_read_that_fails_keeps_the_rails_that_were_there() {
+        let page = |id: i64| Page {
+            page: 1,
+            total_pages: 1,
+            total_results: 1,
+            results: vec![TitleCard {
+                hit: SeerrHit {
+                    id,
+                    art: "movie".into(),
+                    title: format!("Film {id}"),
+                    year: None,
+                    poster_path: None,
+                    backdrop_path: None,
+                    state: swiftly_seerr::SeerrState::Opened,
+                },
+                release_date: None,
+                overview: None,
+                rating: None,
+                media: None,
+            }],
+        };
+        let refused = || AskError::Failed {
+            status: 429,
+            text: String::new(),
+        };
+        let order = vec![RailId::Trending, RailId::PopularMovies];
+        let mut vm = SeerrDiscoverVm::new(Locale::parse(DE), "2026-11-14");
+        vm.begin(order.clone(), false);
+        assert_eq!(vm.info().load, ListLoad::Loading, "nothing to show yet");
+        vm.rail_loaded(RailId::Trending, Ok(page(1)));
+        vm.rail_loaded(RailId::PopularMovies, Ok(page(2)));
+        assert_eq!(vm.info().rails.len(), 2);
+
+        vm.begin(order, false);
+        assert_eq!(vm.info().load, ListLoad::Content);
+        assert_eq!(vm.info().rails.len(), 2, "they stay while the read runs");
+        vm.rail_loaded(RailId::Trending, Err(refused()));
+        vm.rail_loaded(RailId::PopularMovies, Ok(page(3)));
+        let info = vm.info();
+        assert_eq!((info.load, info.rails.len()), (ListLoad::Content, 2));
+        assert_eq!(info.rails[0].tiles[0].title, "Film 1");
+        assert_eq!(info.rails[1].tiles[0].title, "Film 3");
+        assert!(info.error.is_none());
     }
 
     #[test]

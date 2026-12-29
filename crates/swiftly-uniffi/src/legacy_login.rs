@@ -483,6 +483,11 @@ impl LegacyLogin {
         };
         match result {
             Ok(()) => String::new(),
+            // No password was typed here: a 401 is a sign-in that ended.
+            Err(e @ ErrorKind::Http { status: 401, .. }) => {
+                self.accounts.note_failure(&e);
+                swiftly_l10n::error_text::page_error(self.accounts.translator(), &e)
+            }
             Err(e) => match self.accounts.failed_text(&e) {
                 CoreError::Failed { message } => message,
                 other => other.to_string(),

@@ -306,6 +306,7 @@ impl<P: PartialEq + Clone> Ui<P> {
             first: self.view_runs == 1,
             scrolling: false,
             parked: Vec::new(),
+            press_still: false,
         };
         let id = child_id(0, node.key, 0, node.name);
         let mut root = reconcile(&mut rec, node, id);
@@ -327,7 +328,7 @@ impl<P: PartialEq + Clone> Ui<P> {
             extract_exits(
                 &mut old,
                 Point::new(0.0, 0.0),
-                None,
+                (None, false),
                 &self.states,
                 seen,
                 &mut gone,
@@ -395,6 +396,7 @@ impl<P: PartialEq + Clone> Ui<P> {
             first: false,
             scrolling: true,
             parked: Vec::new(),
+            press_still: false,
         };
         materialize(root, Point::new(0.0, 0.0), win, &mut rec);
         self.parked = rec.parked;
@@ -426,13 +428,16 @@ impl<P: PartialEq + Clone> Ui<P> {
                 states: &self.states,
                 on: 0.0,
                 held: 0.0,
+                over: 0.0,
             };
             paint(root, Point::new(0.0, 0.0), Xf::ID, &mut pc, true, 0.0);
             for g in &self.ghosts {
                 if let Some(clip) = g.clip {
                     pc.list.push_clip(clip);
                 }
+                pc.list.set_front(g.front);
                 paint(&g.node, g.origin, Xf::ID, &mut pc, false, 0.0);
+                pc.list.set_front(false);
                 if g.clip.is_some() {
                     pc.list.pop_clip();
                 }
@@ -444,7 +449,9 @@ impl<P: PartialEq + Clone> Ui<P> {
             if alpha < 0.999 {
                 list.push_opacity(alpha);
             }
+            list.set_front(true);
             draw_tooltip(&mut list, &mut ts, &text, anchor);
+            list.set_front(false);
             if alpha < 0.999 {
                 list.pop_opacity();
             }
@@ -483,6 +490,9 @@ impl<P: PartialEq + Clone> Ui<P> {
                 show_press(st, now);
             }
             st.decl_scale.advance(now);
+            if let Some(turn) = &mut st.decl_turn {
+                turn.advance(now);
+            }
             st.decl_opacity.advance(now);
             st.decl_dx.advance(now);
             st.decl_dy.advance(now);
@@ -1829,7 +1839,7 @@ fn show_press(st: &mut NodeState, now: f64) {
     };
     let m = Motion::Instant;
     st.held_t.set_target(1.0, now, m);
-    let scale = if st.reduce {
+    let scale = if st.reduce || st.press_still {
         1.0
     } else {
         crate::feel::PRESS_BUTTON_SCALE
@@ -1841,7 +1851,7 @@ fn show_press(st: &mut NodeState, now: f64) {
             .set_target(crate::feel::PRESS_ROW_GAIN, now, m),
         PressStyle::ListRow => {
             st.press_surface.set_target(1.0, now, m);
-            if st.hover_t.value() > 0.0 && !st.reduce {
+            if st.hover_t.value() > 0.0 && !st.reduce && !st.press_still {
                 st.press_scale
                     .set_target(crate::feel::PRESS_LIST_ROW_SCALE, now, m);
             }

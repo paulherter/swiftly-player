@@ -29,8 +29,8 @@ enum SeerrCore {
     }
 
     @MainActor
-    static func model(_ access: JellyfinKit.SeerrAccess) -> SwiftlyCore.SeerrModel {
-        AppCore.shared.raw.seerrModel(connection: connection(access), jar: HTTPCookieSeerrJar())
+    static func model(_ access: JellyfinKit.SeerrAccess, core: RawCore) -> SwiftlyCore.SeerrModel {
+        core.seerrModel(connection: connection(access), jar: HTTPCookieSeerrJar())
     }
 
     /// Signs in with the media server's user. The core tries the typed address with the schemes and ports
@@ -83,9 +83,25 @@ enum SeerrCore {
     }
 
     /// Whether the stored password may go to `address` by itself (`SeerrAutomatic`, the core's rule).
-    static func mayUsePassword(mediaAddress: String?, config: String?, address: URL) -> Bool {
+    static func mayUsePassword(mediaAddress: String?, config: String?, address: URL, engine: Bool) -> Bool {
         SwiftlyCore.SeerrAutomatic.mayUsePassword(
-            mediaAddress: mediaAddress, config: config, address: address.absoluteString)
+            mediaAddress: mediaAddress, config: config, address: address.absoluteString, engine: engine)
+    }
+
+    /// Whether the stored session gives way to the Swiftly Engine at `engine` (the core's `needs_engine_move`).
+    static func givesWay(_ stored: JellyfinKit.SeerrAccess, toEngine engine: URL, config: String?, mode: String?) -> Bool {
+        SwiftlyCore.seerrModeFromSetting(value: mode) == .auto && SwiftlyCore.SeerrAutomatic.isFoundNextToEngine(
+            engine.absoluteString, config: config, address: stored.address.absoluteString)
+    }
+
+    /// Whether `address` is the Swiftly Engine at `engine`: the same address, or the one it had on http before it moved to https
+    /// under the same name. Another port or folder of that name is another service, a Seerr next to the Engine for example.
+    static func isEngine(_ engine: URL, at address: URL) -> Bool {
+        func folder(_ url: URL) -> String { url.path.split(separator: "/").joined(separator: "/").lowercased() }
+        func port(_ url: URL) -> Int { url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80) }
+        guard let name = engine.host?.lowercased(), name == address.host?.lowercased(), folder(engine) == folder(address) else { return false }
+        if port(engine) == port(address) { return true }
+        return engine.scheme?.lowercased() == "https" && address.scheme?.lowercased() == "http" && port(address) == 80 && port(engine) == 443
     }
 
     /// Whether the start has a session to move to https (the core's `needs_https_move`); only then the first requests wait.
@@ -134,10 +150,10 @@ enum SeerrCore {
     /// comes from `secret` (the Keychain) and is never logged. Does not throw: every outcome is one `Auto`.
     @MainActor
     static func autoSignIn(stored: JellyfinKit.SeerrAccess, user: String, secret: any SwiftlyCore.SeerrPasswordSource,
-                           headers: [JellyfinKit.OwnHeader]) async -> Auto {
+                           headers: [JellyfinKit.OwnHeader], core: RawCore) async -> Auto {
         let state: SwiftlyCore.SeerrAutoState
         do {
-            state = try await AppCore.shared.raw.seerrAutoSignIn(
+            state = try await core.seerrAutoSignIn(
                 typed: stored.address.absoluteString, user: user, stored: connection(stored), secret: secret,
                 headers: headers.map { SwiftlyCore.OwnHeader(name: $0.name, value: $0.value) },
                 jar: HTTPCookieSeerrJar())
@@ -237,6 +253,20 @@ final class KeychainSeerrPassword: SwiftlyCore.SeerrPasswordSource, @unchecked S
 enum SeerrSlots {
     static func session(server: String, user: String) -> String { SwiftlyCore.seerrSessionSlot(server: server, user: user) }
     static func time(server: String, user: String) -> String { SwiftlyCore.seerrSessionTimeSlot(server: server, user: user) }
+
+    /// The core's `own_account_slot`.
+    static func ownAccount(server: String, user: String) -> String {
+        "seerrOwnAccount|\(server)|" + user.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// The time (ms) of a change made here at `now`. Never earlier than the change this device knows of already: with the clock of
+    /// another device ahead of this one, a sign-in made here just now would otherwise lose against the older session from there
+    /// (F-620, the core's `change_seerr`).
+    static func changeTime(server: String, user: String, now: Date, remoteSeen: Double?) -> Double {
+        let known = abs(UserDefaults.standard.double(forKey: time(server: server, user: user)))
+        let last = Date(timeIntervalSince1970: max(known, remoteSeen ?? 0) / 1000)
+        return JellyfinKit.SettingsSync.changeTime(now: now, lastKnownRemote: last).timeIntervalSince1970 * 1000
+    }
 
     /// The app gave the session up or moved it to https by itself: its change time (ms) goes below zero, which the core never
     /// writes to the server (`SettingsSync::seerr_step`).

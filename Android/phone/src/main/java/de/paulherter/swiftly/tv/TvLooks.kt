@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -169,6 +170,28 @@ fun tvLookRowShown(app: SwiftlyApplication): Boolean {
     return entry != "none" || plainRow
 }
 
+/** The look being worn with "Ändern", the teaser, or the plain "Looks" (tvOS `TVLookEntryItem`): the first row of "Aussehen", opens the looks page. */
+@Composable
+internal fun TvLookEntryRow(app: SwiftlyApplication, modifier: Modifier = Modifier) {
+    val entry = app.looks.profileEntry().first
+    val look = app.looks.info(JSONObject(app.looks.saved.value).optString("look", "original"))
+    val label = if (entry == "current") translated("Dein Look: %@", look.name) else translated("Looks")
+    TvSettingsRow(modifier.semantics(mergeDescendants = true) { role = Role.Button; contentDescription = label },
+                  spacing = SettingsLook.rowGap, perform = { tvLooksOpen(app) }) { focus ->
+        LookTileView(app.looks.tileIcon(look), tvDp(52f))
+        when (entry) {
+            "current" -> {
+                // The look's name is the core's own word, not catalog text.
+                RowTitle(look.name, null, focus, Modifier.weight(1f))
+                Text(translated("Ändern"), style = SettingsLook.rowText, color = tvRowInk(focus, Theme.accent), maxLines = 1)
+            }
+            "teaser" -> RowTitle(translated("Wähl deinen Look"), translated("Looks und Icons für alle, die Swiftly am Laufen halten."), focus, Modifier.weight(1f))
+            else -> RowTitle(translated("Looks"), null, focus, Modifier.weight(1f))
+        }
+        if (entry != "current") Symbol(Glyph.AngleRight, SettingsLook.rowArrow, color = if (focus) tvRowQuiet(true) else Theme.fontVeryQuiet, strength = Strength.Semibold)
+    }
+}
+
 /** Above the pages, below the support panels (they open from here). Back closes; focus goes back to the row. */
 @Composable
 fun TvLooksLayer(app: SwiftlyApplication) {
@@ -188,6 +211,7 @@ private fun TvLooksPage(app: SwiftlyApplication) {
     val looks = app.looks
     val context = LocalContext.current
     val support = app.support
+    val calm = motionReduced()
     // Who opened the page, kept apart: the button that opens the buy page sets `lastOne` too.
     val origin = remember { FocusRemember.lastOne }
     val sharing = remember { booleanArrayOf(false) }
@@ -213,7 +237,7 @@ private fun TvLooksPage(app: SwiftlyApplication) {
     fun pick(item: Looks.LookInfo) {
         if (item.id == look.id) return
         // A gift not picked up yet ("Nicht jetzt" before): choosing it here picks it up.
-        if (item.isGift && item.id !in owned) { looks.claim(item.id, context); return }
+        if (item.isGift && item.id !in owned) { tvGiftGrab(app, item.id, context, calm); return }
         looks.pick(looks.switching(item.id))
     }
     fun openSupport() {
@@ -410,21 +434,34 @@ internal val GrowColumn = 520.dp
 fun TvGrowBody(app: SwiftlyApplication, close: () -> Unit, first: FocusRequester) {
     val support = app.support
     val activity = LocalContext.current.findActivity()
+    DisposableEffect(support) { support.channel.areaShown(true); onDispose { support.channel.areaShown(false) } }
     val plans = support.channel.plans.value
     val offers = support.channel.offers.value
     var chosen by remember { mutableStateOf<String?>(null) }
     val price = (plans.map { it.productId to it.price } + offers.map { it.productId to it.price }).toMap()
     val monthly = plans.firstOrNull { it.plan == "monthly" }
     val lifetime = plans.firstOrNull { it.plan == "lifetime" }
+    // The prices came after all: "Google Play erneut fragen" goes and takes the focus with it, and before they are there `first` has no
+    // target. Then the first price gets the focus; whoever stands elsewhere on the page stays there.
+    val missing = support.channel.pricesUnavailable.value
+    val priced = !missing && price.isNotEmpty()
+    val held = remember { booleanArrayOf(false, false) } // on the button, anywhere on the page
+    LaunchedEffect(priced) {
+        if (!priced) return@LaunchedEffect
+        val lost = held[0]
+        held[0] = false
+        repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+        if (lost || !held[1]) first.findsTarget()
+    }
 
-    Column(Modifier.width(GrowColumn)) {
+    Column(Modifier.width(GrowColumn).onFocusChanged { held[1] = it.hasFocus }) {
         TvLooksHero(app, Modifier.fillMaxWidth().padding(top = 16.dp)) { close(); tvLooksOpen(app) }
         Column(Modifier.padding(top = 12.dp, start = 8.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(translated("Hilf Swiftly zu wachsen"), style = TvTheme.infoTitle.copy(letterSpacing = (-0.55).sp), color = Theme.fontText)
             Text(translated("Dein Beitrag hält Swiftly am Laufen."), fontSize = 16.sp, color = Theme.font.copy(alpha = 0.9f))
         }
 
-        if (support.channel.pricesUnavailable.value) {
+        if (missing) {
             Row(Modifier.padding(top = 12.dp).fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerTile))
                     .background(TvTheme.groupsArea).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.size(40.dp).clip(smoothRoundedShape(TvTheme.cornerTile)).background(Theme.raised), contentAlignment = Alignment.Center) {
@@ -434,8 +471,10 @@ fun TvGrowBody(app: SwiftlyApplication, close: () -> Unit, first: FocusRequester
                     Text(translated("Preise sind gerade nicht verfügbar"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Theme.fontText)
                     Text(translated("Google Play hat nicht geantwortet. Das passiert ohne Internet oder wenn Käufe auf deinem Konto eingeschränkt sind. Nichts geht verloren, und Swiftly läuft wie immer."),
                          fontSize = 13.sp, color = Theme.fontQuiet)
-                    TvButton(translated("Google Play erneut fragen"), Glyph.Reload, modifier = Modifier.padding(top = 4.dp).focusRequester(first)) {
-                        support.channel.connect(); support.channel.refresh()
+                    TvButton(translated("Google Play erneut fragen"), Glyph.Reload, modifier = Modifier.padding(top = 4.dp).focusRequester(first),
+                             // Its last word when it goes is not that the person left it.
+                             focusChanged = { if (it || support.channel.pricesUnavailable.value) held[0] = it }) {
+                        support.channel.askAgain()
                     }
                 }
             }
@@ -457,10 +496,11 @@ fun TvGrowBody(app: SwiftlyApplication, close: () -> Unit, first: FocusRequester
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(translated("Einfach Danke ☕"), fontSize = 12.sp, color = Theme.fontVeryQuiet, maxLines = 1,
                          modifier = Modifier.padding(end = 4.dp))
+                    val firstTip = if (monthly == null && lifetime == null) support.tips.firstOrNull { t -> offers.any { it.productId == t.productId } } else null
                     support.tips.forEach { tip ->
                         val offer = offers.firstOrNull { it.productId == tip.productId } ?: return@forEach
                         TvTipCapsule(if (offer.owned) translated("Danke") else offer.price, chosen == tip.productId,
-                                     released = !offer.owned, Modifier.weight(1f)) { chosen = tip.productId }
+                                     released = !offer.owned, Modifier.weight(1f).then(if (tip == firstTip) Modifier.focusRequester(first) else Modifier)) { chosen = tip.productId }
                     }
                 }
             }
@@ -576,7 +616,7 @@ private fun TvPlanTile(badge: String, loud: Boolean, title: String, price: Strin
                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(title, fontSize = 14.sp, color = Theme.fontQuiet, maxLines = 1, modifier = Modifier.padding(top = 8.dp))
                 Text(price, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Theme.fontText, maxLines = 1,
-                     style = TextStyle(fontFeatureSettings = "tnum"), modifier = Modifier.padding(top = 4.dp))
+                     style = TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontFeatureSettings = "tnum"), modifier = Modifier.padding(top = 4.dp))
                 Text(detail, fontSize = 12.sp, color = Theme.fontVeryQuiet, maxLines = 1)
             }
             // Empty ring, or the accent check.
@@ -604,7 +644,7 @@ private fun TvTipCapsule(text: String, chosen: Boolean, released: Boolean, modif
                 .then(if (chosen) Modifier.border(2.dp, Theme.accent, CircleShape) else Modifier),
             contentAlignment = Alignment.Center) {
             Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (released) Theme.fontText else Theme.fontQuiet,
-                 maxLines = 1, style = TextStyle(fontFeatureSettings = "tnum"))
+                 maxLines = 1, style = TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontFeatureSettings = "tnum"))
         }
     }
 }

@@ -413,12 +413,20 @@ fn a_cache_event_of_the_account_reloads_once_per_burst_and_other_accounts_do_not
         .apply_event(&scope, &changed(r#""ser""#));
     std::thread::sleep(std::time::Duration::from_millis(100));
     assert_eq!(net.count("Shows/NextUp"), state_before + 1);
+    // It is not lost: the page loads once more when the three seconds are over.
+    wait_for("the last message", || {
+        net.count("Shows/NextUp") == state_before + 2
+    });
 
-    // A dropped scope keeps the watcher and reloads nothing; a dropped view stops being served.
+    // A dropped scope keeps the watcher and reloads nothing; a dropped view stops being served, also what still waited.
+    cache
+        .entity_cache()
+        .apply_event(&scope, &changed(r#""ser""#));
     cache.entity_cache().drop_scope(&scope);
     drop(vm);
     cache
         .entity_cache()
         .apply_event(&scope, &changed(r#""ser""#));
-    assert_eq!(net.count("Shows/NextUp"), state_before + 1);
+    std::thread::sleep(std::time::Duration::from_millis(3500));
+    assert_eq!(net.count("Shows/NextUp"), state_before + 2);
 }

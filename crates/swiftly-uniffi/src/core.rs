@@ -94,6 +94,10 @@ pub struct ServerFacts {
     pub requests_enabled: bool,
     /// The Engine's `features[]` from its last answer.
     pub features: Vec<String>,
+    /// False for a Swiftly Engine that has not answered yet: then `requests_enabled` is a guess, and the shells do not offer
+    /// the "Anfragen" switch on it. True for every other server.
+    #[uniffi(default = true)]
+    pub requests_known: bool,
 }
 
 impl Default for ServerFacts {
@@ -101,6 +105,7 @@ impl Default for ServerFacts {
         Self {
             requests_enabled: true,
             features: Vec::new(),
+            requests_known: true,
         }
     }
 }
@@ -404,6 +409,22 @@ impl Core {
         client.report_capabilities().await.map_err(CoreError::from)
     }
 
+    /// Swiftly Connect on or off for this device: every following report says it. Set before the first one.
+    pub fn set_swiftly_connect(&self, on: bool) {
+        swiftly_jellyfin::set_swiftly_connect(on);
+    }
+
+    /// The report right after the switch was moved: it must go out even when one was sent a moment ago.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn report_capabilities_now(&self, account: AccountRef) -> Result<(), CoreError> {
+        let client = swiftly_vm::account_client(
+            &Arc::new(self.transport.clone()),
+            &self.host("en")?,
+            &account,
+        )?;
+        client.report_capabilities().await.map_err(CoreError::from)
+    }
+
     /// The Plex play check of an account (state machine over the decision call); an error when the
     /// account is not a Plex account.
     pub fn plex_play_check(
@@ -468,6 +489,15 @@ impl Core {
         )
     }
 
+    /// The servers this device has stored as Swiftly Engines: accounts of that kind and servers recognised since. Call it
+    /// before a [`SeerrHub`](crate::seerr_lists_screen::SeerrHub) is made: a Seerr address typed next to a Plex server may be
+    /// one of them, and "Vom Server löschen" goes by that from the first moment.
+    pub fn seerr_note_engines(&self, addresses: Vec<String>) {
+        for address in &addresses {
+            self.transport.moved.note_server(address, true);
+        }
+    }
+
     /// A Seerr connection (address, session cookie, own headers) to search and request through.
     pub fn seerr_model(
         &self,
@@ -502,6 +532,8 @@ impl Core {
     /// a media server on https, what the host does with it ([`SeerrMoveEnd`](crate::seerr::SeerrMoveEnd)). From then on no
     /// request of this core uses the session over http when Seerr is on https, also not from a screen built before. The
     /// password is only read here, never deleted; a refused account is not tried again before [`Core::seerr_move_retry`].
+    /// Next to a Swiftly Engine (`media_is_engine`) the session of a Seerr the search had found gives way to the Engine
+    /// instead (`swiftly_seerr::move_to_engine`), with the same ends.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn seerr_move_to_https(
         &self,
@@ -518,10 +550,15 @@ impl Core {
             stored,
             user,
             plex_token,
+            media_is_engine,
         } = start;
         let config = config.and_then(|c| swiftly_seerr::SeerrServerConfig::from_json(c.as_bytes()));
         let Some(media) = media_address.filter(|m| {
-            swiftly_seerr::needs_https_move(mode, Some(m), config.as_ref(), &stored.address)
+            if media_is_engine {
+                swiftly_seerr::needs_engine_move(mode, m, config.as_ref(), &stored.address)
+            } else {
+                swiftly_seerr::needs_https_move(mode, Some(m), config.as_ref(), &stored.address)
+            }
         }) else {
             return Ok(End::Unchanged);
         };
@@ -533,23 +570,33 @@ impl Core {
         };
         // Every page that asks with the old session waits for the end, whether or not its host holds it back.
         let deciding = self.transport.moved.begin(&stored);
-        let end = swiftly_seerr::move_to_https(
-            &self.transport,
-            &crate::seerr::JarAdapter(jar),
-            &media,
-            config.as_ref(),
-            &stored,
-            &refused,
-            move || {
-                if let (Some(user), Some(secret)) = (user, secret)
-                    && let Some(password) = secret.password()
-                {
-                    return Some(swiftly_seerr::SignInKind::Jellyfin { user, password });
-                }
-                plex_token.map(|token| swiftly_seerr::SignInKind::Plex { token })
-            },
-        )
-        .await;
+        let jar = crate::seerr::JarAdapter(jar);
+        let credentials = move || {
+            if let (Some(user), Some(secret)) = (user, secret)
+                && let Some(password) = secret.password()
+            {
+                return Some(swiftly_seerr::SignInKind::Jellyfin { user, password });
+            }
+            plex_token.map(|token| swiftly_seerr::SignInKind::Plex { token })
+        };
+        let end = if media_is_engine {
+            swiftly_seerr::move_to_engine(&self.transport, &jar, &media, &refused, credentials)
+                .await
+        } else {
+            swiftly_seerr::move_to_https(
+                &self.transport,
+                &jar,
+                &media,
+                config.as_ref(),
+                &stored,
+                &refused,
+                credentials,
+            )
+            .await
+        };
+        if media_is_engine {
+            self.transport.moved.note_engine_move(&media, &end);
+        }
         deciding.end(&end);
         Ok(match end {
             swiftly_seerr::MoveEnd::Moved(moved) => End::Moved {
@@ -581,6 +628,36 @@ impl Core {
             &crate::stores::Blobs(Arc::clone(&self.store)),
             || swiftly_vm::seerr_password_owners(&crate::legacy_bundle::read(&accounts.text()?)),
         )
+    }
+
+    /// [`AccountsModel::keep_seerr_answers`](crate::accounts::AccountsModel::keep_seerr_answers) for the host that keeps its
+    /// accounts as one text (Android).
+    pub fn keep_seerr_answers(
+        &self,
+        names: Arc<dyn crate::seerr_stray::SeerrPasswordNames>,
+        accounts: Arc<dyn crate::seerr_stray::SeerrAccountsText>,
+    ) -> bool {
+        let secrets = crate::accounts::SecretsAdapter::new(Arc::clone(&self.secrets));
+        crate::seerr_stray::keep_answers(self.cache.as_ref(), &*names, &secrets, || {
+            Some(crate::legacy_bundle::read(&accounts.text()?))
+        })
+    }
+
+    /// Whose account the stored session is, by the last answer Seerr gave it, without asking anything
+    /// (`swiftly_vm::SeerrStash::owner_of`). `media_user`: the id of the Jellyfin account on this device.
+    pub fn seerr_session_owner(
+        &self,
+        connection: crate::seerr::SeerrConnection,
+        media_user: String,
+    ) -> swiftly_seerr::SessionOwner {
+        self.cache.as_ref().map_or_else(Default::default, |cache| {
+            swiftly_vm::SeerrStash::owner_of(
+                cache,
+                &connection.address,
+                &connection.cookie,
+                &media_user,
+            )
+        })
     }
 
     /// Signs in to a Seerr with the Jellyfin user and returns the connection to store
@@ -1168,7 +1245,10 @@ impl Core {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&facts_key(&account.base_url))
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_else(|| ServerFacts {
+                requests_known: account.server_kind != swiftly_jellyfin::ServerKind::Swiftly,
+                ..ServerFacts::default()
+            })
     }
 
     /// Asks a Swiftly Engine for `/swiftly/v1/system` and keeps the answer; call it when the app connects and on
@@ -1188,6 +1268,7 @@ impl Core {
             let facts = ServerFacts {
                 requests_enabled: system.requests_on(),
                 features: system.features,
+                requests_known: true,
             };
             self.facts
                 .lock()
@@ -1241,7 +1322,9 @@ impl Core {
     }
 
     /// `Policy.IsAdministrator` of the signed-in account (`GET Users/{id}`), the input of `SeerrHub::profile_entry`.
-    /// False without an answer and for Plex, so the Profile entry then shows no server section.
+    /// False for Plex, so the Profile entry then shows no server section. No answer (offline, a sign-in the server refuses) is an
+    /// error and not a "no": the Apple app remembers an answer per account, and a "no" from the time of the refusal stood there
+    /// after the new sign-in until the next launch.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn is_administrator(&self, account: AccountRef) -> Result<bool, CoreError> {
         let Ok(client) = swiftly_vm::make_client(
@@ -1251,11 +1334,12 @@ impl Core {
         ) else {
             return Ok(false);
         };
-        Ok(client
-            .account_defaults()
-            .await
-            .and_then(|g| g.is_administrator)
-            .unwrap_or(false))
+        let answer = client.account_defaults().await;
+        answer
+            .map(|g| g.is_administrator.unwrap_or(false))
+            .ok_or_else(|| CoreError::Failed {
+                message: "no answer".to_owned(),
+            })
     }
 
     /// The genre names as the old `Kern.genres` answered it.
@@ -1601,11 +1685,19 @@ impl Core {
         })
     }
 
-    /// Deletes everything cached for the account (sign-out, removed account) and voids the
-    /// answers that were still on their way.
+    /// Deletes everything cached for the account (sign-out, removed account), voids the answers that were still on their
+    /// way and keeps nothing a page of it loads after that, until the account signs in again.
     pub fn cache_forget(&self, account: AccountRef) {
         if let Some(cache) = &self.cache {
-            cache.drop_account(&account);
+            cache.signed_out(&account, &account.key());
+        }
+    }
+
+    /// The account is signed in (again) and stored: what its pages load is kept again ([`Self::cache_forget`]). For the host that
+    /// keeps its accounts itself (Android); a Plex sign-in may bring the token that signed out.
+    pub fn cache_signed_in(&self, account: AccountRef) {
+        if let Some(cache) = &self.cache {
+            cache.signed_in(&account.base_url, &account.user_id, &account.key());
         }
     }
 
@@ -1803,6 +1895,46 @@ mod stale_tests {
         }
     }
 
+    /// The user's own data; a refused sign-in gets 401.
+    struct People;
+    #[async_trait::async_trait]
+    impl HttpClient for People {
+        async fn send(&self, r: NetRequest) -> Result<NetResponse, HttpFailure> {
+            let refused = r.headers.iter().any(|h| h.value.contains("EXPIRED"));
+            let admin = r.url.contains("lena");
+            Ok(NetResponse {
+                status: if refused { 401 } else { 200 },
+                headers: vec![],
+                body: format!(r#"{{"Policy":{{"IsAdministrator":{admin}}}}}"#).into_bytes(),
+                url: Some(r.url),
+            })
+        }
+    }
+
+    /// Green: `cargo test -p swiftly-uniffi a_refused_sign_in_is_no_answer`. Red: the same with
+    /// `.unwrap_or(false)` over the whole answer in `is_administrator`.
+    #[tokio::test]
+    async fn a_refused_sign_in_is_no_answer_about_the_administrator() {
+        let core = |http| {
+            Core::new(
+                Arc::new(Quiet),
+                Arc::new(Empty),
+                Arc::new(Memory::default()),
+                http,
+            )
+        };
+        let people = core(Arc::new(People) as Arc<dyn HttpClient>);
+        let expired = AccountRef {
+            token: "EXPIRED".into(),
+            ..account("lena")
+        };
+        assert!(people.is_administrator(expired).await.is_err());
+        assert!(people.is_administrator(account("lena")).await.unwrap());
+        assert!(!people.is_administrator(account("mara")).await.unwrap());
+        let offline = core(Arc::new(Offline) as Arc<dyn HttpClient>);
+        assert!(offline.is_administrator(account("lena")).await.is_err());
+    }
+
     fn account(user: &str) -> AccountRef {
         AccountRef {
             base_url: "https://one.example".into(),
@@ -1867,6 +1999,39 @@ mod stale_tests {
         assert_eq!(stored.as_deref(), Some(Sorting::Latest.raw_value()));
         let state = swiftly_library::LibraryState::new(Some("filme"), &TextKeys(kv));
         assert_eq!(state.sorting, Sorting::Latest);
+    }
+
+    /// Signed out and in again within one run, with the same token (Plex): what the account loads is kept again.
+    #[test]
+    fn an_account_that_is_back_with_the_same_token_is_kept_again() {
+        let core = Core::new(
+            Arc::new(Quiet),
+            Arc::new(Empty),
+            Arc::new(Empty),
+            Arc::new(Offline),
+        );
+        let who = AccountRef {
+            base_url: "https://media.test".into(),
+            user_id: "u1".into(),
+            token: "the same".into(),
+            server_kind: ServerKind::Plex,
+            device_id: "d".into(),
+            plex_machine_id: None,
+            plex_account_token: None,
+            plex_is_local: None,
+        };
+        let stores = || {
+            let cache = core.cache.as_ref().expect("cache").entity_cache();
+            let scope = swiftly_vm::ViewCache::scope(&who);
+            let row = ("film".to_owned(), b"{}".to_vec());
+            let _ = cache.put_entities(&cache.ticket(&scope), "tile", &[row]);
+            cache.get_entity(&scope, "tile", "film").is_some()
+        };
+        assert!(stores());
+        core.cache_forget(who.clone());
+        assert!(!stores());
+        core.cache_signed_in(who.clone());
+        assert!(stores());
     }
 
     /// The settings page reads the sync state from the core: nothing but the facts the shell knows goes in.
@@ -2441,7 +2606,7 @@ mod stale_tests {
     /// stores is the address, nothing of the password. The old session is given up: no request takes it over http again.
     /// Green: `cargo test -p swiftly-uniffi a_refused_https_move`. Red: the same after
     /// `perl -pi -e 's/refused\.remember\(&address\)/()/' crates/swiftly-seerr/src/https_move.rs`, or after
-    /// `perl -pi -e 's/self\.transport\.moved\.keep.*//' crates/swiftly-uniffi/src/core.rs`.
+    /// `perl -pi -e 's/^\s*deciding\.end\(&end\);//' crates/swiftly-uniffi/src/core.rs`.
     #[tokio::test]
     async fn a_refused_https_move_keeps_the_password_and_waits_for_the_retry() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -2455,6 +2620,11 @@ mod stale_tests {
             Arc::new(Empty),
             Arc::clone(&kv) as Arc<dyn KeyValueStore>,
             Arc::clone(&net) as Arc<dyn HttpClient>,
+        );
+        core.seerr_note_engines(vec!["https://engine.example.de".into()]);
+        assert_eq!(
+            core.transport.moved.is_engine("https://ENGINE.example.de/"),
+            Some(true)
         );
         let http = "http://media.example.de:5055";
         let start = || {
@@ -2471,6 +2641,7 @@ mod stale_tests {
                     },
                     user: Some("Tester".into()),
                     plex_token: None,
+                    media_is_engine: false,
                 },
                 Some(Arc::clone(&secret) as Arc<dyn crate::seerr::SeerrPasswordSource>),
                 None,
@@ -2496,6 +2667,71 @@ mod stale_tests {
         core.seerr_move_retry("https://media.example.de".into(), "tester".into());
         assert_eq!(start().await.unwrap(), end);
         assert_eq!(net.0.load(SeqCst), 2);
+    }
+
+    /// Seerr on https does not know the old session, and the sign-in there gets no answer: the check of the session tells the
+    /// host "no answer", so nothing leaves the screen. A clear refusal afterwards ends it.
+    /// Green: `cargo test -p swiftly-uniffi a_move_without_an_answer`. Red: the same after
+    /// `perl -pi -e 's/verdict\.of\(answer\)/let _ = verdict;\n        answer/' crates/swiftly-uniffi/src/transport.rs`.
+    #[tokio::test]
+    async fn a_move_without_an_answer_does_not_end_the_session() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        /// The sign-in is answered only when `0` is set; everything else as [`Refusing`] does.
+        #[derive(Default)]
+        struct Silent(AtomicBool, Refusing);
+        #[async_trait::async_trait]
+        impl HttpClient for Silent {
+            async fn send(&self, r: NetRequest) -> Result<NetResponse, HttpFailure> {
+                if r.url.ends_with("/auth/jellyfin") && !self.0.load(SeqCst) {
+                    return Err(HttpFailure::Network { code: -1001 });
+                }
+                self.1.send(r).await
+            }
+        }
+        let net = Arc::new(Silent::default());
+        let core = Core::new(
+            Arc::new(Quiet),
+            Arc::new(Empty),
+            Arc::new(Memory::default()),
+            Arc::clone(&net) as Arc<dyn HttpClient>,
+        );
+        let http = "http://media.example.de:5055";
+        let old = || crate::seerr::SeerrConnection {
+            address: http.into(),
+            cookie: "connect.sid=alt".into(),
+            headers: vec![],
+        };
+        let start = || {
+            core.seerr_move_to_https(
+                crate::seerr::SeerrMoveStart {
+                    server: "https://media.example.de".into(),
+                    mode: swiftly_seerr::SeerrMode::Auto,
+                    media_address: Some("https://media.example.de".into()),
+                    config: swiftly_seerr::SeerrServerConfig::found(http).map(|c| c.to_json()),
+                    stored: old(),
+                    user: Some("Tester".into()),
+                    plex_token: None,
+                    media_is_engine: false,
+                },
+                Some(Arc::new(Password::default()) as Arc<dyn crate::seerr::SeerrPasswordSource>),
+                None,
+            )
+        };
+        assert_eq!(
+            start().await.unwrap(),
+            crate::seerr::SeerrMoveEnd::Unchanged
+        );
+        let model = core.seerr_model(old(), None);
+        assert_eq!(
+            model.applies().await.unwrap(),
+            swiftly_seerr::SeerrSessionState::Unreachable
+        );
+        net.0.store(true, SeqCst);
+        assert_eq!(
+            start().await.unwrap(),
+            crate::seerr::SeerrMoveEnd::SignInAgain
+        );
+        assert_eq!(net.1.1.load(SeqCst), 0, "nothing over http");
     }
 
     /// Seerr on https that takes the old session; what still came over http.
@@ -2575,6 +2811,8 @@ mod stale_tests {
                             stored: Some(stored),
                             user: Some("tester".into()),
                             plex_token: None,
+                            media_is_engine: false,
+                            own_account: false,
                         };
                         let page = core.seerr_setup("de".into(), None);
                         page.start_linked(start, None).await.unwrap();
@@ -2587,6 +2825,7 @@ mod stale_tests {
                             stored,
                             user: Some("tester".into()),
                             plex_token: None,
+                            media_is_engine: false,
                         };
                         core.seerr_move_to_https(start, None, None).await.unwrap();
                     }
@@ -2652,6 +2891,8 @@ mod stale_tests {
             stored: Some(old()),
             user: Some("tester".into()),
             plex_token: None,
+            media_is_engine: false,
+            own_account: false,
         };
         page.start_linked(start, None).await.unwrap();
         assert!(page.info().moved);

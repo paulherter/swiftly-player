@@ -232,10 +232,8 @@ impl<T: HttpTransport + 'static> Calls<'_, T> {
 
 async fn library_page_with<T: HttpTransport + 'static>(
     c: &Calls<'_, T>,
-    a: &ImageAddress,
-    words: &Words,
     args: &LegacyPageArgs,
-) -> Result<LegacyGridPage, ErrorKind> {
+) -> Result<(Vec<Item>, i64), ErrorKind> {
     let s = Sorting::from_raw(&args.sorting).unwrap_or(Sorting::Name);
     let f = LibraryFilter::from_raw(&args.filter).unwrap_or(LibraryFilter::All);
     let art = Some(args.art.as_str());
@@ -256,15 +254,13 @@ async fn library_page_with<T: HttpTransport + 'static>(
             ..ItemsQuery::default()
         })
         .await?;
-    Ok(grid(&answer.items, answer.total_record_count, a, words))
+    Ok((answer.items, answer.total_record_count))
 }
 
 async fn watchlist_with<T: HttpTransport + 'static>(
     c: &Calls<'_, T>,
-    a: &ImageAddress,
-    words: &Words,
     args: &LegacyPageArgs,
-) -> Result<LegacyGridPage, ErrorKind> {
+) -> Result<(Vec<Item>, i64), ErrorKind> {
     let kind = RememberGenre::toward((!args.genre.is_empty()).then_some(args.genre.as_str()));
     let s = Sorting::from_raw(&args.sorting).unwrap_or(Sorting::Latest);
     let types: Vec<String> = kind.types().into_iter().map(String::from).collect();
@@ -276,7 +272,20 @@ async fn watchlist_with<T: HttpTransport + 'static>(
     } else {
         answer.items.clone()
     };
-    Ok(grid(&items, answer.total_record_count, a, words))
+    Ok((items, answer.total_record_count))
+}
+
+/// Taken before a list is asked for: what it says of its titles is kept under it ([`note`]).
+pub(crate) fn tile_ticket(host: &Host, account: &AccountRef) -> Option<swiftly_cache::Ticket> {
+    let cache = host.cache.as_ref()?;
+    Some(cache.ticket(&crate::cache::ViewCache::scope(account)))
+}
+
+/// Keeps what a list said of its titles ([`crate::cache::ViewCache::note_tiles`]).
+pub(crate) fn note(host: &Host, ticket: Option<&swiftly_cache::Ticket>, items: &[Item]) {
+    if let (Some(cache), Some(ticket)) = (host.cache.as_ref(), ticket) {
+        cache.note_tiles(ticket, items);
+    }
 }
 
 /// Which call.
@@ -302,14 +311,22 @@ pub async fn legacy_library_json<T: HttpTransport + 'static>(
     let a = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
     let words = Words::new(host.locale.clone());
     let c = Calls(&source);
+    // What a list says of its titles seeds the page and the hold menu of its tiles, as the home rows do: without it the menu
+    // offered to put a title on the watchlist that is on it.
+    let ticket = tile_ticket(host, account);
+    let page = |(items, total): (Vec<Item>, i64)| {
+        note(host, ticket.as_ref(), &items);
+        to_json(&grid(&items, total, &a, &words))
+    };
     match call {
-        LegacyLibraryCall::Page => to_json(&library_page_with(&c, &a, &words, args).await?),
-        LegacyLibraryCall::Watchlist => to_json(&watchlist_with(&c, &a, &words, args).await?),
+        LegacyLibraryCall::Page => page(library_page_with(&c, args).await?),
+        LegacyLibraryCall::Watchlist => page(watchlist_with(&c, args).await?),
         LegacyLibraryCall::Genre(name) => {
             let items = c
                 .title_genre(&name)
                 .await
                 .ok_or(ErrorKind::Network { code: -1005 })?;
+            note(host, ticket.as_ref(), &items);
             to_json(&keyed(
                 items
                     .iter()
@@ -318,8 +335,7 @@ pub async fn legacy_library_json<T: HttpTransport + 'static>(
             ))
         }
         LegacyLibraryCall::GenrePage(name) => {
-            let (items, total) = c.genre_page(&name, args.since, args.count).await?;
-            to_json(&grid(&items, total, &a, &words))
+            page(c.genre_page(&name, args.since, args.count).await?)
         }
         LegacyLibraryCall::Genres => to_json(&c.genres().await?),
     }

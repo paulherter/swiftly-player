@@ -81,6 +81,13 @@ pub struct SeerrLinkStart {
     /// The media server account's name.
     pub user: Option<String>,
     pub plex_token: Option<String>,
+    /// The media server is a Swiftly Engine: it answers requests itself, nothing is looked for next to it.
+    #[uniffi(default = false)]
+    pub media_is_engine: bool,
+    /// The person signed in to Seerr with a Seerr account of its own (`swiftly_seerr::own_account_slot`): the media server
+    /// account does not sign in by itself.
+    #[uniffi(default = false)]
+    pub own_account: bool,
 }
 
 /// The mode stored in the setting `seerrModus` (`None` or anything unknown: automatic).
@@ -226,7 +233,11 @@ impl SeerrSetupScreen {
             stored,
             user,
             plex_token,
+            media_is_engine,
+            own_account,
         } = start;
+        self.vm.set_engine(media_is_engine);
+        self.vm.set_own_account(own_account);
         let config = config.and_then(|c| SeerrServerConfig::from_json(c.as_bytes()));
         let stored = stored.map(|c| SeerrAccess::new(&c.address, &c.cookie, &c.headers));
         let store = secret.clone();

@@ -178,6 +178,8 @@ const NOT_ASSETS: &[&str] = &[
     // Key of the icon's frame in the hand-over menu (`player_handover_icons.rs` asks for it), no picture name.
     "pm-device-icon",
     "pip",
+    // Key of "Abspielen" on a playlist with nothing to play (`pages_screen.rs`); its symbol "play.fill" is checked by itself.
+    "play.off",
     "plexstart",
     "sel.go",
     "sel.retry",
@@ -211,6 +213,10 @@ const NOT_ASSETS: &[&str] = &[
     "offering",
     "wordmark.letters",
     "wordmark.mark",
+    // Fields of the message to Discord (`discord_link.rs`), on lines that name its pictures.
+    "activity",
+    "args",
+    "assets",
 ];
 
 #[test]

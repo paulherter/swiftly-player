@@ -858,16 +858,24 @@ fn a_cache_event_of_the_account_refreshes_once_per_burst_and_other_accounts_do_n
         .apply_event(&scope, &changed(r#""f1""#));
     std::thread::sleep(std::time::Duration::from_millis(100));
     assert_eq!(path_count(&net, "/Items/f1"), before + 1);
+    // It is not lost: the page loads once more when the three seconds are over.
+    wait_for("the last message", || {
+        path_count(&net, "/Items/f1") == before + 2
+    });
     // A refresh does not load the bottom again.
     assert_eq!(path_count(&net, "/Items/f1/Similar"), 1);
 
-    // Once the page is gone its watcher is gone: a dropped scope and later events reload nothing.
+    // Once the page is gone its watcher is gone: what still waited, a dropped scope and later events reload nothing.
+    cache
+        .entity_cache()
+        .apply_event(&scope, &changed(r#""f1""#));
     drop(vm);
     cache.entity_cache().drop_scope(&scope);
     cache
         .entity_cache()
         .apply_event(&scope, &changed(r#""f1""#));
-    assert_eq!(path_count(&net, "/Items/f1"), before + 1);
+    std::thread::sleep(std::time::Duration::from_millis(3500));
+    assert_eq!(path_count(&net, "/Items/f1"), before + 2);
 }
 
 /// A film on the device, the server away: the error page would lie over the only button that works.

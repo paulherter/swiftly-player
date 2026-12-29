@@ -71,6 +71,13 @@ public actor RemoteControl {
     private var handoffNextGift: (@Sendable (String) -> Void)?
     /// Who opens a title another device sent here, see ``playHear(_:)``.
     private var playNextGift: (@Sendable (PlayOrder) -> Void)?
+    /// Who hears that titles or their watched state changed on the server, see ``libraryHear(_:)``.
+    private var libraryNextGift: (@Sendable (String) -> Void)?
+    /// Who hears that messages may have been missed, see ``missedHear(_:)``.
+    private var missedNextGift: (@Sendable () -> Void)?
+    private var absence = LinkAbsence()
+    /// Seconds on the clock that stops in sleep and on the one that does not. Tests pass their own.
+    private let clocks: @Sendable () -> (awake: Double, wall: Double)
     /// How many times in a row the connection has dropped. Controls the wait before
     /// the next attempt and is reset on success.
     private var teardowns = 0
@@ -107,6 +114,15 @@ public actor RemoteControl {
 
     public init(base: URL, token: String, devicesIdentifier: String, credential: String,
                 session: URLSession = RemoteControl.durationSession) {
+        self.init(base: base, token: token, devicesIdentifier: devicesIdentifier, credential: credential, session: session) {
+            (ProcessInfo.processInfo.systemUptime, Date().timeIntervalSince1970)
+        }
+    }
+
+    init(base: URL, token: String, devicesIdentifier: String, credential: String,
+         session: URLSession = RemoteControl.durationSession,
+         clocks: @escaping @Sendable () -> (awake: Double, wall: Double)) {
+        self.clocks = clocks
         self.base = base
         self.token = token
         self.devicesIdentifier = devicesIdentifier
@@ -133,6 +149,18 @@ public actor RemoteControl {
     /// every exhaustive `switch` over the commands on every platform.
     public func playHear(_ nextGift: (@Sendable (PlayOrder) -> Void)?) {
         playNextGift = nextGift
+    }
+
+    /// Sets who receives `LibraryChanged` and `UserDataChanged`, as the server sent them: the Rust core reads the
+    /// message itself and marks the account's lists stale. Called off the main thread.
+    public func libraryHear(_ nextGift: (@Sendable (String) -> Void)?) {
+        libraryNextGift = nextGift
+    }
+
+    /// Sets who hears that the connection is back after a real outage (``LinkAbsence``), so changes may have been missed.
+    /// Called off the main thread.
+    public func missedHear(_ nextGift: (@Sendable () -> Void)?) {
+        missedNextGift = nextGift
     }
 
     /// Connects and calls `at` for every incoming command.
@@ -269,6 +297,7 @@ public actor RemoteControl {
         syncPlayWire = nil
         tornDownReported = false
         standsAlready = false
+        absence = LinkAbsence()
         nextGift = nil          // blocks the reconnect
         teardowns = 0
         listener?.cancel(); listener = nil
@@ -328,8 +357,11 @@ public actor RemoteControl {
 
     /// The first frame can already be a group update. Signal recovery before it.
     func received(_ text: String?) {
+        let now = clocks()
+        let missed = absence.received(awake: now.awake, wall: now.wall, again: !standsAlready && tornDownReported)
         firstResponseReport()
         if let text { process(text) }
+        if missed { missedNextGift?() }
         teardowns = 0
         lineSetupFailures = 0
     }
@@ -348,6 +380,7 @@ public actor RemoteControl {
 
     func connectionLost() async {
         standsAlready = false
+        absence.lost(awake: clocks().awake)
         // SyncPlay learns of it the same way on every platform: the server drops a
         // session without a connection from the group, and the session rejoins after
         // the reconnect.
@@ -379,7 +412,7 @@ public actor RemoteControl {
                 // go out after stopping.
                 guard !Task.isCancelled, let self else { return }
                 TrackSupport.sag("[Fernsteuerung] Lebenszeichen")
-                await self.dispatch(#"{"MessageType":"KeepAlive"}"#)
+                await self.dispatch(#"{"MessageType":"KeepAlive"}"#, regular: true)
             }
         }
     }
@@ -393,7 +426,7 @@ public actor RemoteControl {
     /// `send(_:) async throws` exists on both sides and on Apple as well. The
     /// result is discarded as before: a keep-alive that does not arrive is not
     /// resent; the other end notices the drop from the missing answer.
-    private func dispatch(_ text: String) {
+    private func dispatch(_ text: String, regular: Bool = false) {
         guard let task else {
             TrackSupport.sag("[Fernsteuerung] nichts zu senden — keine Leitung")
             return
@@ -408,6 +441,7 @@ public actor RemoteControl {
         Task {
             do {
                 try await task.dispatch(text)
+                if regular { absence.keptUp(wall: clocks().wall) }
             } catch {
                 TrackSupport.sag("[Fernsteuerung] senden fehlgeschlagen: \(error)")
             }
@@ -431,6 +465,9 @@ public actor RemoteControl {
             } else {
                 TrackSupport.sag("[SyncPlay] nicht lesbar: \(text.prefix(300))")
             }
+
+        case "LibraryChanged", "UserDataChanged":
+            libraryNextGift?(text)
 
         case "GeneralCommand":
             if let device = Self.handoffHint(raw) { handoffNextGift?(device) }
@@ -487,7 +524,9 @@ extension JellyfinClient {
     ///
     /// Without this call the dashboard only shows the session; the buttons for
     /// pausing and stopping stay gray.
-    public func reportCapabilities() async throws {
+    ///
+    /// `connected: false` (Swiftly Connect off): the device takes no commands, so no other one offers it.
+    public func reportCapabilities(connected: Bool) async throws {
         struct Capabilities: Encodable {
             let PlayableMediaTypes: [String]
             let SupportedCommands: [String]
@@ -515,7 +554,7 @@ extension JellyfinClient {
                                 "DisplayMessage", "SetAudioStreamIndex",
                                 "SetSubtitleStreamIndex", "Mute", "Unmute",
                                 "ToggleMute", "SetVolume"],
-            SupportsMediaControl: true,
+            SupportsMediaControl: connected,
             SupportsPersistentIdentifier: true)
 
         let req = try rawRequest("Sessions/Capabilities/Full", method: "POST")
@@ -523,7 +562,7 @@ extension JellyfinClient {
         withBody.setValue("application/json", forHTTPHeaderField: "Content-Type")
         withBody.httpBody = try JSONEncoder().encode(body)
 
-        let (_, answer) = try await rawSession.data(for: withBody)
+        let (_, answer) = try await rawSession.signedData(for: withBody)
         guard let http = answer as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw JellyfinError.transport(translated("Fähigkeiten konnten nicht gemeldet werden."))
         }

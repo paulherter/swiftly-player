@@ -46,6 +46,15 @@ final class AppCore {
         case account
     }
 
+    /// The core's own network. A debug build can close it for a self-test or a test (``NetworkLock``).
+    private static func network() -> URLSessionConfiguration {
+        let configuration = URLSessionHttpClient.defaultConfiguration()
+        #if DEBUG
+        configuration.protocolClasses = [NetworkLock.self] + (configuration.protocolClasses ?? [])
+        #endif
+        return configuration
+    }
+
     /// The stores are the app's own: same Keychain service and UserDefaults keys as the Swift code
     ///.
     private init() {
@@ -57,6 +66,7 @@ final class AppCore {
             store: store,
             // The user's own gateway headers go to the own server, like every other request of the app.
             http: URLSessionHttpClient(
+                configuration: Self.network(),
                 prepare: {
                     TestPublicHosts.stopBeforeRealPlex($0.url)
                     $0.ownHeadersSet()
@@ -68,6 +78,8 @@ final class AppCore {
         // What the core takes from the saved settings (the core's own switches: empty series, delete lock) counts from the
         // first list on: the settings page is not needed for a saved value to apply after a relaunch.
         applyStoredSettings(store: UserDefaultsSettingsStore())
+        // Before the first report: the core tells the server about this device at the start of every film.
+        raw.setSwiftlyConnect(on: UserDefaults.standard.object(forKey: "swiftlyConnect") as? Bool ?? true)
         // A Plex picture that is not on the device waits until the core knows where the server is asked.
         HeldPicture.settle { url in
             (try? await SwiftlyCore.settledPicture(address: url.absoluteString)).flatMap { URL(string: $0) }

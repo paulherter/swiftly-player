@@ -18,15 +18,18 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -63,7 +66,6 @@ internal fun TvGiftLayer(app: SwiftlyApplication) {
     val close = {
         sharing[0] = true
         FocusRemember.lastOne = origin
-        FocusRemember.backGive()
         app.looks.tvGift.value = null
     }
     // The pick-up leads to the looks page, which hands the focus back to where it was before the gift.
@@ -73,24 +75,25 @@ internal fun TvGiftLayer(app: SwiftlyApplication) {
         app.looks.tvGift.value = null
         tvLooksOpen(app)
     }
+    var inside by remember { mutableStateOf(false) }
     BackHandler { if (stage.claiming) land() else close() }
-    Box(Modifier.fillMaxSize().background(Theme.reason)
+    Box(Modifier.fillMaxSize().background(Theme.reason).onFocusChanged { inside = it.hasFocus }
             .focusProperties { exit = { if (sharing[0]) FocusRequester.Default else FocusRequester.Cancel } }.focusGroup(),
         contentAlignment = Alignment.Center) {
         TvGlow(app, Modifier.align(Alignment.TopCenter), strength = tvSoftGlow(app))
-        CompositionLocalProvider(LocalWithinPanel provides true) {
+        TvWindowContent(app) {
             val look = app.looks.info(stage.lookId)
-            if (stage.claiming) TvGiftClaiming(app, look, land) else TvGiftOffer(app, look, close)
+            if (stage.claiming) TvGiftClaiming(app, look, { inside }, land) else TvGiftOffer(app, look, { inside }, close)
         }
     }
 }
 
 @Composable
-private fun TvGiftOffer(app: SwiftlyApplication, look: Looks.LookInfo, close: () -> Unit) {
+private fun TvGiftOffer(app: SwiftlyApplication, look: Looks.LookInfo, inside: () -> Boolean, close: () -> Unit) {
     val context = LocalContext.current
     val calm = motionReduced()
     val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) { delay(2 * TvTheme.focusDeadline); runCatching { first.requestFocus() } }
+    TvHoldFocus(first, inside)
     val space = SwiftlyTokens.TV.Spacing
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         LookTileView(app.looks.tileIcon(look), tvDp(200f))
@@ -109,11 +112,12 @@ private fun TvGiftOffer(app: SwiftlyApplication, look: Looks.LookInfo, close: ()
 
 /** The icon grows and a thin ring runs out; the app already wears the look. */
 @Composable
-private fun TvGiftClaiming(app: SwiftlyApplication, look: Looks.LookInfo, land: () -> Unit) {
+private fun TvGiftClaiming(app: SwiftlyApplication, look: Looks.LookInfo, inside: () -> Boolean, land: () -> Unit) {
     val ring = remember { Animatable(0f) }
     val spot = remember { FocusRequester() }
     val label = translated("%@ gehört dir.", look.name)
     LaunchedEffect(Unit) { runCatching { spot.requestFocus() }; ring.animateTo(1f, SwiftlyMotion.spec(SwiftlyMotion.Role.Emphasized)) }
+    TvHoldFocus(spot, inside)
     LaunchedEffect(Unit) { delay(GIFT_CLAIM_MS); land() }
     // Holds the focus while there is nothing to press, so no key reaches the page below.
     Box(Modifier.focusRequester(spot).focusable().semantics { contentDescription = label }, contentAlignment = Alignment.Center) {

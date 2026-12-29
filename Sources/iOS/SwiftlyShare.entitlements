@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)de.paulherter.swiftly</string>
+	</array>
+	<!-- With SWIFTLY_SHARE_FLAG=SWIFTLY_SHARE: the link in the QR code of another device opens the app. -->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:swiftlyplayer.com</string>
+	</array>
+</dict>
+</plist>

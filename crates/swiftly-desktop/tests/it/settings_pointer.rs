@@ -1,4 +1,4 @@
-//! The suite forwards the pointer to the settings page in front (hover surfaces on rows).
+//! The suite forwards the pointer to the settings window in front (hover surfaces on its areas).
 
 use swiftly_desktop::suite::Suite;
 use swiftly_layout::Size;
@@ -27,16 +27,17 @@ fn suite_pointer_reaches_the_settings_page() {
     now += 1000.0;
     let base = shot(&mut suite, now);
     let mut lit = false;
+    let window = swiftly_ui::window_rows::window_rect(Size::new(1280.0, 800.0));
     for y in (100..500).step_by(10) {
         now += 1000.0;
-        suite.pointer_move(200.0, y as f32, now);
+        suite.pointer_move(window.x + 60.0, y as f32, now);
         now += 1000.0;
         if base.diff(&shot(&mut suite, now)).0 > 0 {
             lit = true;
             break;
         }
     }
-    assert!(lit, "the pointer lights a row of the settings page");
+    assert!(lit, "the pointer lights an area of the settings window");
     now += 1000.0;
     suite.pointer_leave(now);
     now += 1000.0;

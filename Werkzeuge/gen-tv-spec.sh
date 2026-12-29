@@ -92,6 +92,12 @@ for name, val in (("tvFocusScale", spec["scales"]["focusMagnifierTile"]), ("tvRi
     m = re.search(r"static let " + name + r": \w+ = ([\d.]+)", tile)
     if not m or float(m.group(1)) != float(val): bad.append(f"Tile.swift {name} does not match tv-spec.json")
 
+# The package's focus white and its scale are the spec's too (buttons, chips, rows and menus are drawn there).
+theme = (root / "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/PartsTheme.swift").read_text()
+for name, val in (("tvFocusWhiteOpacity", spec["opacities"]["focusPillWhite"]), ("tvButtonFocusScale", spec["scales"]["focusPillMagnifier"])):
+    m = re.search(r"static let " + name + r": \w+ = ([\d.]+)", theme)
+    if not m or float(m.group(1)) != float(val): bad.append(f"PartsTheme.swift {name} does not match tv-spec.json")
+
 # Guarded views: no literal of a spec number. Lengths below 13 dp are too common to mean anything.
 lengths = sorted({dp(v) for v in spec["lengths"].values() if v / 2 >= 13})
 ms = sorted({int(round(v * 1000)) for k, v in spec["durations"].items() if v >= 0.1})

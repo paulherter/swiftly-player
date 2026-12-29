@@ -77,7 +77,7 @@ struct HomeView: View {
             } else if state.disrupted, !noticeOverRows {
                 // Same wording as on every other device: names the server address and asks the
                 // question that helps, which "check the connection" does not.
-                let words = state.trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"))
+                let words = state.trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"), at: model.session?.serverURL)
                 SwiftlyStatusPage(.offline, symbol: "externaldrive.badge.xmark",
                             title: words.title,
                             text: words.text,

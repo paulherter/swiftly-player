@@ -134,6 +134,10 @@ pub struct Ring {
 pub struct Interact {
     /// Press look (default `Button`; used when the node takes taps).
     pub press: PressStyle,
+    /// No press in this node or anywhere inside it changes a size ([`Node::without_press_scale`]).
+    ///
+    /// [`Node::without_press_scale`]: crate::Node::without_press_scale
+    pub press_still: bool,
     /// Scale at full hover (1.0 = none).
     pub hover_scale: Option<f32>,
     /// Surface behind the node for hover, focus, pressed row and selected.
@@ -142,6 +146,10 @@ pub struct Interact {
     pub ring: Option<Ring>,
     /// Tracks the pointer even without a scale or surface (the paging arrows of a row appear while it is on the row).
     pub hoverable: bool,
+    /// Drawn only while the pointer is on the nearest node above that tracks it, or only while it is not ([`Node::under_pointer`]).
+    ///
+    /// [`Node::under_pointer`]: crate::Node::under_pointer
+    pub under_pointer: Option<bool>,
     /// Motion of the hover amount (`None` = `feel::hover()`); the row arrows use `feel::arrow()`.
     pub hover_motion: Option<crate::anim::Motion>,
     /// Reported when the pointer enters and leaves.
@@ -220,5 +228,44 @@ mod tests {
         assert!(way > 0.05 && way < 0.95, "{way}");
         assert_eq!(red(&mut u, 1000.0), 0.0);
         assert!(!u.needs_frame());
+    }
+
+    /// What shows only under the pointer comes and goes with the picture; the tree is not built again.
+    #[test]
+    fn the_pointer_changes_the_picture_and_not_the_tree() {
+        use crate::{Cx, Env, Idiom, Node, Ui};
+        use swiftly_layout::Alignment;
+        let env = Env::new(swiftly_layout::Size::new(40.0, 40.0), 1.0, Idiom::Desktop);
+        let built = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = std::rc::Rc::clone(&built);
+        let mut u = Ui::new(
+            move |_: &(), _: &Env, _: &Cx| {
+                count.set(count.get() + 1);
+                let grey = |v: f32| Node::rect(Color::new(v, v, v, 1.0), 0.0);
+                Node::zstack(
+                    Alignment::CENTER,
+                    vec![
+                        grey(0.2).under_pointer(false),
+                        grey(1.0).under_pointer(true),
+                    ],
+                )
+                .hoverable()
+            },
+            (),
+            env,
+            Cx::deterministic(),
+        );
+        let reds = |u: &mut Ui<()>, t: f64| -> Vec<f32> {
+            u.frame(t).quads().iter().map(|q| q.color.r).collect()
+        };
+        assert_eq!(reds(&mut u, 0.0), [0.2]);
+        let before = built.get();
+        u.pointer_move(20.0, 20.0, 10.0);
+        assert_eq!(reds(&mut u, 100.0).len(), 2, "both on the way");
+        assert_eq!(reds(&mut u, 2000.0), [1.0]);
+        u.pointer_leave(2010.0);
+        reds(&mut u, 2020.0);
+        assert_eq!(reds(&mut u, 4000.0), [0.2]);
+        assert_eq!(built.get(), before);
     }
 }

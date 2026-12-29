@@ -443,7 +443,8 @@ fn a_search_that_finds_nothing_stops_waiting_and_rings() {
     let seen = r.vm.version();
     r.fake.gate(0).open();
     wait_for("the answer", || !r.vm.state().search_hits().waiting);
-    assert!(r.vm.version() > seen);
+    // The answer comes on another thread: the state is there first, the bell rings right after it.
+    wait_for("the bell", || r.vm.version() > seen);
     // A later refresh with channels on screen is no reason to wait again.
     r.vm.send(Do::Refresh);
     assert!(!r.vm.state().search_hits().waiting);

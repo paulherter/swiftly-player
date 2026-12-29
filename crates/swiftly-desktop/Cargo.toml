@@ -130,6 +130,8 @@ ash = { version = "0.38", default-features = false }
 souvlaki = { version = "0.9", default-features = false }
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_System_Power", "Win32_System_Threading"] }
+# The version the transport reads the proxy of the system with: whether there are exceptions from it; MIT OR Apache-2.0.
+windows-registry = "0.6"
 [target.'cfg(target_os = "linux")'.dependencies]
 # Text paste from the running Wayland or X11 session, even on systems without clipboard CLI tools.
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }

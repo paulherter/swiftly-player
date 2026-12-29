@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use swiftly_model::parse_timestamp;
+use swiftly_model::{UserItemData, parse_timestamp};
 use swiftly_net::{ErrorKind, HttpTransport};
 
 use crate::client::JellyfinClient;
@@ -25,6 +25,8 @@ pub struct PendingReport {
     pub ticks: i64,
     /// When it happened, seconds since 1970.
     pub moment: f64,
+    /// It comes from the app before this one and may be long outdated: see [`PostReportRules::applies`].
+    pub taken_over: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -36,6 +38,12 @@ struct PendingWire {
     ticks: i64,
     #[serde(rename = "wann")]
     moment: f64,
+    #[serde(
+        rename = "uebernommen",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    taken_over: bool,
 }
 
 impl From<PendingWire> for PendingReport {
@@ -45,6 +53,7 @@ impl From<PendingWire> for PendingReport {
             account: w.account,
             ticks: w.ticks,
             moment: w.moment + REFERENCE_DATE,
+            taken_over: w.taken_over,
         }
     }
 }
@@ -56,11 +65,15 @@ impl From<PendingReport> for PendingWire {
             account: p.account,
             ticks: p.ticks,
             moment: p.moment - REFERENCE_DATE,
+            taken_over: p.taken_over,
         }
     }
 }
 
 impl PendingReport {
+    /// The `moment` of a position whose time is not known: any time on the server is newer.
+    pub const UNKNOWN_MOMENT: f64 = REFERENCE_DATE;
+
     /// A report.
     pub fn new(item_id: &str, account: &str, ticks: i64, moment: f64) -> Self {
         Self {
@@ -68,6 +81,7 @@ impl PendingReport {
             account: account.into(),
             ticks,
             moment,
+            taken_over: false,
         }
     }
 
@@ -122,6 +136,20 @@ impl PostReportRules {
     /// timestamp (never played) it goes through.
     pub fn dispatch(m: &PendingReport, server_last: Option<f64>) -> bool {
         server_last.is_none_or(|last| m.moment > last)
+    }
+
+    /// Whether the position still counts against the state the server has: by time ([`Self::dispatch`]). Where the server has no
+    /// time it goes through, also for a title that is watched or further along there: it may be watched once more. Only one that
+    /// was taken over from the app before gives way then.
+    pub fn applies(m: &PendingReport, state: &UserItemData) -> bool {
+        match state.last_played_date.as_deref().and_then(parse_timestamp) {
+            Some(last) => Self::dispatch(m, Some(last)),
+            None => {
+                !m.taken_over
+                    || (state.played != Some(true)
+                        && state.playback_position_ticks.is_none_or(|at| at <= m.ticks))
+            }
+        }
     }
 
     /// A report did get through after all: the stored one for the same title of this account
@@ -179,7 +207,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// A leftover position to the server, if it still applies (`reportLater`,
     /// PendingReport.swift:117-140).
     ///
-    /// First read the state on the server, then decide ([`PostReportRules::dispatch`]), then
+    /// First read the state on the server, then decide ([`PostReportRules::applies`]), then
     /// report as the **end** of a playback so the server applies its own thresholds and marks
     /// "watched" like with network. Afterwards the time is set on top, because an end without
     /// a start sets no `LastPlayedDate`; if only that fails, the position has arrived anyway.
@@ -192,13 +220,14 @@ impl<T: HttpTransport> JellyfinClient<T> {
             Err(ErrorKind::Http { status: 404, .. }) => return Ok(PostReportOutput::Discarded),
             Err(e) => return Err(e),
         };
-        let server_last = state.last_played_date.as_deref().and_then(parse_timestamp);
-        if !PostReportRules::dispatch(m, server_last) {
+        if !PostReportRules::applies(m, &state) {
             return Ok(PostReportOutput::Discarded);
         }
         self.report_stopped(&m.item_id, &ReportPlan::from_file(), m.ticks)
             .await?;
-        let _ = self.last_play_set(&m.item_id, m.moment).await;
+        if m.moment > PendingReport::UNKNOWN_MOMENT {
+            let _ = self.last_play_set(&m.item_id, m.moment).await;
+        }
         Ok(PostReportOutput::Sent)
     }
 

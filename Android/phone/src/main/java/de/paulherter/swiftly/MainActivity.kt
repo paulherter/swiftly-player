@@ -31,18 +31,20 @@ import kotlinx.coroutines.future.await
 sealed interface Phase {
     data object Server : Phase
     data object Start : Phase
-    /** The core's start state "an account needs sign-in": the accounts page with the notice and the rows (u7-5). */
-    data object SignInAgain : Phase
-    /** The row of `kind` was tapped: that server's sign-in. */
-    data class SignInKind(val kind: ServerKind, val address: String? = null, val user: String? = null) : Phase
 }
 
-/** Which of the three roots stands (iOS `phaseStage`): the key of the fade between them. */
-private enum class PhaseStage { First, SignIn, Ready }
+/** The page of a start phase. An account that needs its sign-in again has no page of its own: its row stands over the server choice
+ *  (iOS `RootView`), so another person or another server is never out of reach. */
+internal fun firstPage(start: StartPhase): Phase = when (start) {
+    StartPhase.Main -> Phase.Start
+    StartPhase.SignInAgain, StartPhase.FirstRun -> Phase.Server
+}
+
+/** Which of the roots stands (iOS `phaseStage`): the key of the fade between them. */
+private enum class PhaseStage { First, Ready }
 
 private val Phase.stage: PhaseStage get() = when (this) {
     Phase.Server -> PhaseStage.First
-    Phase.SignInAgain, is Phase.SignInKind -> PhaseStage.SignIn
     Phase.Start -> PhaseStage.Ready
 }
 
@@ -59,6 +61,13 @@ internal fun ComponentActivity.entrySwitch(target: Class<*>) {
 }
 
 class MainActivity : ComponentActivity() {
+    /** Every way out to another app runs through here: the launcher icon must not change then (`IconSwitchMoment`). */
+    @Suppress("DEPRECATION")
+    override fun startActivityForResult(intent: android.content.Intent, requestCode: Int, options: Bundle?) {
+        if (!BuildConfig.BETA_REDIRECT && intent.component?.packageName != packageName) (application as SwiftlyApplication).looks.iconMoment.onSentAway()
+        super.startActivityForResult(intent, requestCode, options)
+    }
+
     /** Back in front: ask the store again (a purchase may have finished elsewhere, or been refunded). */
     override fun onResume() {
         super.onResume()
@@ -145,7 +154,7 @@ class MainActivity : ComponentActivity() {
         val asksWho = WhoWatches.opensAtLaunch(app, startPhase == StartPhase.Main, BuildConfig.DEBUG && intent?.getBooleanExtra("openWho", false) == true)
         setInterContent {
             var whoOpen by remember { mutableStateOf(asksWho) }
-            var phase by remember { mutableStateOf<Phase>(when (startPhase) { StartPhase.Main -> Phase.Start; StartPhase.SignInAgain -> Phase.SignInAgain; StartPhase.FirstRun -> Phase.Server }) }
+            var phase by remember { mutableStateOf<Phase>(firstPage(startPhase)) }
             // The first sign-in's hand-over: the flow stays drawn over Start while Start builds (see below).
             var handOverHold by remember { mutableStateOf(false) }
             val handOverScope = androidx.compose.runtime.rememberCoroutineScope()
@@ -153,23 +162,18 @@ class MainActivity : ComponentActivity() {
             androidx.compose.runtime.LaunchedEffect(phase == Phase.Start) { if (phase != Phase.Start) de.paulherter.swiftly.design.parts.SwiftlyVeilGate.release() }
             // Only after the player, with a short delay, as in `RootView`: the prompt comes when someone
             // has just finished watching, not in the middle of playback.
-            androidx.compose.runtime.LaunchedEffect(app.ratingDue.value, app.play.value == null) {
-                if (!app.ratingDue.value || app.play.value != null) return@LaunchedEffect
-                app.ratingDue.value = false
+            OnceDue(app.ratingDue, false, ready = app.play.value == null) {
                 kotlinx.coroutines.delay(1500)
                 runCatching {
                     val handler = com.google.android.play.core.review.ReviewManagerFactory.create(this@MainActivity)
-                    val job = handler.requestReview()
-                    handler.launchReview(this@MainActivity, job)
-                }
+                    val job = handler.requestReview();
+                    { runCatching { handler.launchReviewFlow(this@MainActivity, job) }; Unit }
+                }.getOrNull()
             }
             // The one-time hint, same delay, same "only after the player".
-            androidx.compose.runtime.LaunchedEffect(app.discordHintDue.value, app.play.value == null) {
-                if (!app.discordHintDue.value || app.play.value != null) return@LaunchedEffect
-                app.discordHintDue.value = false
-                kotlinx.coroutines.delay(1500)
-                if (app.play.value != null) { app.discordHintDue.value = true; return@LaunchedEffect }
-                discordHintShow(app, this@MainActivity)
+            OnceDue(app.discordHintDue, false, ready = app.play.value == null) {
+                kotlinx.coroutines.delay(1500);
+                { discordHintShow(app, this@MainActivity) }
             }
             // Debug builds only: sign in to a test Emby by launch extras (`testServer`, `testUser`, `testPassword`).
             androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -238,20 +242,14 @@ class MainActivity : ComponentActivity() {
                 if (app.signedOut.intValue > 0) {
                     val again = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.rk.startNeedsSignIn() } }.getOrDefault(false)
                     app.signedOutAgain(again)
-                    phase = if (again) Phase.SignInAgain else Phase.Server
-                }
-            }
-            // After "sign in again": the new account makes the app start.
-            (phase as? Phase.SignInKind)?.let {
-                androidx.compose.runtime.LaunchedEffect(it) {
-                    while (app.accountId().isEmpty()) kotlinx.coroutines.delay(500)
-                    phase = Phase.Start
+                    phase = firstPage(startPhaseFor(signedIn = false, needsSignIn = again))
                 }
             }
             // Server names for the picker, kept per address (a session has none).
             androidx.compose.runtime.LaunchedEffect(app.serverName.value) { ProfilePickerRule.remember(app, app.serverName.value) }
             // The picker belongs to Start: when a refused sign-in takes Start away, it goes too.
             val asking = whoOpen && phase == Phase.Start
+            androidx.compose.runtime.SideEffect { app.looks.pickerOpen.value = asking }
             androidx.compose.runtime.LaunchedEffect(asking) {
                 if (!asking) { whoOpen = false; de.paulherter.swiftly.design.parts.LaunchEntrance.ensureReleased() }
             }
@@ -269,17 +267,10 @@ class MainActivity : ComponentActivity() {
                 val wide = rememberWide(app)
                 androidx.compose.runtime.CompositionLocalProvider(LocalWide provides wide) {
                 // Each phase fades over into the next (iOS `RootView`: every root is `.transition(.opacity)` on `standard`), signing out
-                // and signing in again too. What happens inside a phase (the row's sign-in page, an account switch) is not part of it.
-                var signInPage by remember { mutableStateOf(phase) }
-                if (phase.stage == PhaseStage.SignIn && signInPage != phase) signInPage = phase
+                // too. What happens inside a phase (an account switch) is not part of it.
                 SwiftlyCrossfade(phase.stage, Modifier.fillMaxSize(), label = "phase", role = SwiftlyMotion.Role.Standard) { stage ->
                     when (stage) {
                         PhaseStage.First -> Unit  // drawn below, so its hello page stays over Start during the hand-over
-                        // The page that fades out stays the one it was, and what it still answers changes nothing.
-                        PhaseStage.SignIn -> when (val p = signInPage) {
-                            is Phase.SignInKind -> AddServerFlow(app, p.kind, p.address, presetUser = p.user, back = { if (phase == p) phase = Phase.SignInAgain })
-                            else -> SignInAgainStart(app) { kind, address, user -> if (phase == Phase.SignInAgain) phase = Phase.SignInKind(kind, address, user) }
-                        }
                         // Fresh after an account switch: stack, sections and pages belong to the previous account.
                         PhaseStage.Ready -> androidx.compose.runtime.key(app.accountSwitch.intValue) { MainScreen(app) }
                     }

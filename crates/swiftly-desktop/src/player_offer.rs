@@ -56,6 +56,20 @@ fn content(c: &Ctx<'_>, text: &str, ink: Color) -> (Node, f32) {
     )
 }
 
+/// What the offer takes from the pill row, its gap included: nothing while none is there, and nothing in a window so narrow
+/// that it stands over the timeline.
+pub(super) fn row_share(c: &Ctx<'_>) -> f32 {
+    let m = &c.m;
+    let above = m.bottom + m.bar_h + m.over_bar;
+    let in_row = player_sheet_layout::offer_bottom(c.env.size.w, BAR_ROW_BOTTOM, above) < above;
+    match &c.p.offer_last {
+        Some((text, _)) if in_row && shows(c.p) => {
+            LEAD + m.glyph + dtok::SPACE_SM + pill_word(c, text, ON_GLASS).1 + TRAIL + CAP_GAP
+        }
+        _ => 0.0,
+    }
+}
+
 /// The desktop's offer pill in its slot.
 pub(super) fn pill(c: &Ctx<'_>) -> Node {
     let (p, m) = (c.p, &c.m);

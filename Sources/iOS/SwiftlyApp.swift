@@ -39,6 +39,9 @@ struct SwiftlyApp: App {
             WhoWatchesAtLaunch.decideBeforeFirstFrame(AppModel.only)
         }
         TestPublicHosts.apply(); CorruptBundleHook.apply()
+        #if DEBUG && SWIFTLY_FIXTURE_TRUST
+        FixtureTrustLaunch.apply()
+        #endif
         #if DEBUG || DEVLOG
         // Ghost-tap proof on the device: every touch and the zoom close's steps go to swiftly.log (fetch-log.sh).
         // No touch trace any more: it swapped UIApplication.sendEvent (titles open as covers since 09.12., no gate to watch).
@@ -213,7 +216,12 @@ enum CatalystTitleBar {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard let window = touch.window else { return false }
-        return touch.location(in: window).y < Self.strip
+        let at = touch.location(in: window)
+        // Beside the sidebar the top row's buttons reach into the strip: two quick clicks on them are no title bar click. The strip
+        // above the row stays.
+        let side = SwiftlyTokens.Size.sidebarIpad * MacScale.factor
+        let overSidebar = window.effectiveUserInterfaceLayoutDirection == .rightToLeft ? at.x > window.bounds.width - side : at.x < side
+        return at.y < (overSidebar ? Self.strip : SwiftlyTopRow.edge * MacScale.factor)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

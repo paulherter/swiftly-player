@@ -748,13 +748,19 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
     }
 
     /// One request, no second try. A non-2xx answer is an error; `401` also tells the
-    /// unauthorized observer once and becomes "not authenticated" (:~285).
+    /// unauthorized observer once and becomes "not authenticated" (:~285). Another server's answer is no refusal
+    /// ([`swiftly_net::HttpResponse::of_server`]).
     pub(crate) async fn fetch_once(&self, request: HttpRequest) -> Result<Vec<u8>, PlexError> {
-        let response = self.transport.send(request).await?;
+        let method = request.method;
+        let response = self
+            .transport
+            .send(request)
+            .await?
+            .of_server(method, &[401, 404])?;
         if response.is_success() {
             return Ok(response.body);
         }
-        if response.status == 401 {
+        if response.refuses_sign_in() {
             let observer = {
                 let mut s = lock(&self.state);
                 if s.unauthorized_told {

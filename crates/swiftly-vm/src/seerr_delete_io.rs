@@ -11,7 +11,7 @@ use std::time::Duration;
 use swiftly_net::HttpTransport;
 use swiftly_seerr::{CookieJar, SeerrState};
 
-use crate::seerr_delete::{DeleteAction, SeerrDeleteInfo, SeerrDeleteVm, delete_offered};
+use crate::seerr_delete::{DeleteAction, SeerrDeleteInfo, SeerrDeleteVm};
 use crate::seerr_io::SeerrHub;
 use crate::seerr_title::ask_text;
 
@@ -80,8 +80,12 @@ impl<T: HttpTransport, J: CookieJar> SeerrDeleteScreen<T, J> {
         four_k_size: Option<String>,
     ) -> Option<SeerrDeleteInfo> {
         let c = self.hub.client().filter(|_| self.hub.available())?;
-        // The core's one rule: the right to manage requests and no "Löschen vom Server sperren" on this device.
-        if !delete_offered(lock(self.hub.vm()).perms().can_manage_requests()) {
+        // The core's one rule: the right, no lock on this device, and a connection files may be deleted over.
+        // Where no Engine is known the sheet opens without an answer; every delete asks itself.
+        if !c.far_from_engines() {
+            self.hub.ask_deletes().await;
+        }
+        if !self.hub.may_delete() {
             return None;
         }
         let media = c.title(&art, tmdb).await.ok()?.media?;
@@ -121,9 +125,21 @@ impl<T: HttpTransport, J: CookieJar> SeerrDeleteScreen<T, J> {
         self.info()
     }
 
+    /// A sheet that was open when the lock went on, or when an Engine took the connection's place, does not run.
+    fn stopped(&self) -> bool {
+        swiftly_model::switches::server_delete_locked()
+            || self.hub.client().is_some_and(|c| !c.deletes_files())
+    }
+
+    /// Asked before every single delete: the connection, the lock or the sheet may have changed since the step before.
+    /// A no fails the step like any other error, so the sheet says so and "Erneut versuchen" asks again.
+    async fn may_go_on(&self) -> bool {
+        self.hub.ask_deletes().await;
+        !self.stopped() && lock(&self.state).is_some()
+    }
+
     /// Deletes these lanes (`true` = 4K) and runs every step; returns when the flow is done or a step failed.
     pub async fn run(&self, lanes: &[bool]) -> SeerrDeleteInfo {
-        // A sheet that was open when the lock went on does not run.
         if swiftly_model::switches::server_delete_locked() {
             return self.info();
         }
@@ -189,6 +205,13 @@ impl<T: HttpTransport, J: CookieJar> SeerrDeleteScreen<T, J> {
             return Err(None);
         };
         let t = swiftly_l10n::Translator::new(self.hub.locale_of());
+        let deletes = matches!(
+            action,
+            DeleteAction::DeleteFiles { .. } | DeleteAction::ForgetMedia
+        );
+        if deletes && !self.may_go_on().await {
+            return Err(None);
+        }
         match action {
             DeleteAction::DeleteFiles { is4k } => c
                 .delete_media_file(media_id, is4k)

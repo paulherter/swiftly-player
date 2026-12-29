@@ -1,6 +1,7 @@
 package de.paulherter.swiftly.support
 
 import android.app.Activity
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -81,6 +82,12 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
     private var connected = false
     /** How many product queries have answered (two are sent); prices count as missing only after both. */
     private var queriesAnswered = 0
+    /** Product queries on their way; while one is, nobody asks a second time. */
+    private var queriesRunning = 0
+    /** When Play was last asked for products, on the clock that only runs forward; null = not yet. */
+    private var askedAt: Long? = null
+    /** The page with the plans stands (`areaShown`). */
+    private var areaOpen = false
     override val offers: State<List<TipOffer>> get() = offersState
 
     private var details: Map<String, ProductDetails> = emptyMap()
@@ -123,7 +130,8 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
                         if (result.responseCode == BillingClient.BillingResponseCode.OK) {
                             Support.log("Billing verbunden")
                             connected = true
-                            loadProducts(); refresh()
+                            queriesRunning = 0 // what the last connection still owed does not come any more
+                            loadProducts(allIds); refresh()
                         } else if (result.responseCode == BillingClient.BillingResponseCode.DEVELOPER_ERROR) {
                             // "Already connecting": a second attempt overlapped; the first one answers.
                             Support.log("Billing: ${result.debugMessage}")
@@ -142,16 +150,18 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
         }.onFailure { Support.log("Billing-Verbindung: $it"); availableState.value = false; simulate() }
     }
 
-    private fun loadProducts() {
+    /** Asks for the products in [wanted]. The answers keep counting up, so the "unavailable" card stands until a price is there. */
+    private fun loadProducts(wanted: Set<String>) {
         val c = client ?: return
-        queriesAnswered = 0
+        if (wanted.isNotEmpty()) askedAt = SystemClock.elapsedRealtime()
         fun query(ids: List<String>, type: String) {
             if (ids.isEmpty()) return
+            queriesRunning++
             val products = ids.map { QueryProductDetailsParams.Product.newBuilder().setProductId(it).setProductType(type).build() }
             runCatching {
                 c.queryProductDetailsAsync(QueryProductDetailsParams.newBuilder().setProductList(products).build()) { result, found ->
                     main.post {
-                        queriesAnswered++
+                        queryAnswered()
                         if (result.responseCode != BillingClient.BillingResponseCode.OK) {
                             Support.log("Produkte: ${result.responseCode} ${result.debugMessage}")
                             publish()
@@ -162,10 +172,15 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
                         publish()
                     }
                 }
-            }.onFailure { Support.log("Produkte: $it"); queriesAnswered++; publish() }
+            }.onFailure { Support.log("Produkte: $it"); queryAnswered(); publish() }
         }
-        query(support.tips.map { it.productId } + LIFETIME, BillingClient.ProductType.INAPP)
-        query(listOf(MONTHLY), BillingClient.ProductType.SUBS)
+        query((support.tips.map { it.productId } + LIFETIME).filter { it in wanted }, BillingClient.ProductType.INAPP)
+        query(listOf(MONTHLY).filter { it in wanted }, BillingClient.ProductType.SUBS)
+    }
+
+    private fun queryAnswered() {
+        queriesAnswered++
+        queriesRunning = (queriesRunning - 1).coerceAtLeast(0)
     }
 
     /** The subscription's offer for the base plan `monthly`. */
@@ -192,9 +207,20 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
 
     private val allIds: Set<String> get() = support.tips.map { it.productId }.toSet() + MONTHLY + LIFETIME
 
-    override fun refresh() {
+    override fun areaShown(open: Boolean) { areaOpen = open }
+
+    override fun askAgain() { connect(); askPlay(pressed = true) }
+
+    override fun refresh() { askPlay(pressed = false) }
+
+    /** What the account owns, every time; the missing prices as often as `pricesToAsk` allows. */
+    private fun askPlay(pressed: Boolean) {
         val c = client ?: return
         if (!c.isReady) return
+        // `connect` does nothing on a connection that stands, so "Google Play erneut fragen" gets its prices here.
+        val priced = (offersState.value.map { it.productId } + plansState.value.map { it.productId }).toSet()
+        loadProducts(PlayPurchases.pricesToAsk(allIds, priced, asking = queriesRunning > 0, pressed = pressed, areaOpen = areaOpen,
+                                               now = SystemClock.elapsedRealtime(), askedAt = askedAt))
         val found = mutableListOf<Purchase>()
         var failed = false
         var pending = 2
@@ -322,6 +348,19 @@ internal object PlayChannelIds {
 internal object PlayPurchases {
     data class Seen(val products: List<String>, val purchased: Boolean)
     data class Summary(val owned: Set<String>, val relevant: Set<Int>, val statusGone: Boolean)
+
+    /** Without the page with the plans on screen, Play is asked for missing prices once in this time at most (ms). */
+    const val PRICES_PAUSE = 60_000L
+
+    /**
+     * The products to ask Play for once more, only ever those without a price. "Google Play erneut fragen" ([pressed]) always asks.
+     * The return to the app asks while the page with the plans is open, else once in [PRICES_PAUSE], and never while an answer is
+     * still on its way. [now] and [askedAt] are times of the clock that only runs forward (`elapsedRealtime`).
+     */
+    fun pricesToAsk(all: Set<String>, priced: Set<String>, asking: Boolean, pressed: Boolean, areaOpen: Boolean, now: Long, askedAt: Long?): Set<String> {
+        val due = areaOpen || askedAt == null || now - askedAt >= PRICES_PAUSE
+        return if (pressed || (!asking && due)) all - priced else emptySet()
+    }
 
     /** Higher is better: lifetime, then the subscription; a tip is 0 and unlocks nothing. */
     fun rank(products: List<String>): Int = when {

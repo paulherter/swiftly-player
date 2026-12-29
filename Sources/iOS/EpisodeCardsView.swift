@@ -56,7 +56,7 @@ struct EpisodeNextLayer: View {
     private func card(_ g: GeometryProxy) -> CGRect {
         let safe = safe(g)
         let safeWidth = g.size.width - safe.leading - safe.trailing
-        let width = min(SwiftlyPending.playerNextWidth, safeWidth * 0.6)
+        let width = SwiftlyPlayerNextCard.width(safeWidth: safeWidth, page: page)
         let height = SwiftlyPlayerNextCard.height
         return CGRect(x: g.size.width - safe.trailing - page - width,
                       y: g.size.height - safe.bottom - SwiftlyPending.playerBottom - height,

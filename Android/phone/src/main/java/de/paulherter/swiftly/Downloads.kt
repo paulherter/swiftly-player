@@ -41,7 +41,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.coroutines.coroutineContext
 
@@ -160,7 +159,7 @@ class DownloadManager(private val app: SwiftlyApplication) {
      * started on mobile data at launch and the callback stopped it again right away.
      */
     private var wLAN = false
-    private var account = ""
+    @Volatile private var account = ""
     private var accountClient = false
 
     /** Titles whose subtitle fetch met a silent server. */
@@ -247,7 +246,9 @@ class DownloadManager(private val app: SwiftlyApplication) {
         run.launch { show(list) }
     }
 
-    private fun show(list: List<DownloadItem>) {
+    /** [all]: what the core listed. A list read just before a switch comes late: only the titles of the person in front count. */
+    internal fun show(all: List<DownloadItem>) {
+        val list = all.filter { it.account == account }
         val before = entries.value
         entries.value = list
         // The legacy estimator of the progress rows (`DownloadsPage`) follows what the core reports.
@@ -292,7 +293,10 @@ class DownloadManager(private val app: SwiftlyApplication) {
     fun accountSet(new: String) {
         val client = app.rk.account() != null
         if (new == account && client == accountClient) return
+        // The core's list for the new account comes a moment later: until then nobody's titles, not the ones of the person before.
+        val other = new != account
         account = new; accountClient = client
+        if (other) show(emptyList())
         send(DownloadsIntent.SignIn(new.ifEmpty { null }, client))
     }
 
@@ -321,9 +325,7 @@ class DownloadManager(private val app: SwiftlyApplication) {
         if (target.exists()) return true
         return runCatching {
             val real = HeldPicture.real(address)
-            val v = URL(real).openConnection() as HttpURLConnection
-            v.connectTimeout = 15000; v.readTimeout = 30000
-            ownHeadersFields(real).forEach { (name, value) -> v.setRequestProperty(name, value) }
+            val v = de.paulherter.swiftly.rustcore.host.RedirectWay.open(real, emptyMap(), own = ownHeadersFields(real)) { it.connectTimeout = 15000; it.readTimeout = 30000 }
             val new = File(target.path + ".neu")
             val went = v.responseCode in 200..299 && v.inputStream.use { on -> new.outputStream().use { on.copyTo(it) } } > 0
             v.disconnect()
@@ -372,6 +374,7 @@ class DownloadManager(private val app: SwiftlyApplication) {
     fun offerAgain() {
         val offers = orphans.value.offers
         if (offers.isEmpty()) return
+        val asked = account
         run.launch(io) {
             val detail = app.rk.detail() ?: return@launch
             val answer = runCatching { JSONArray(detail.downloadItem(offers.map { it.id })) }.getOrNull() ?: return@launch
@@ -381,7 +384,8 @@ class DownloadManager(private val app: SwiftlyApplication) {
                 val container = offers.firstOrNull { it.id == item.id }?.container ?: return@mapNotNull null
                 item.copy(container = container).request()
             }
-            if (requests.isNotEmpty()) send(DownloadsIntent.Reclaim(requests))
+            // The answer belongs to the person who asked: after a switch nobody takes it.
+            if (requests.isNotEmpty() && asked == account) send(DownloadsIntent.Reclaim(requests))
         }
     }
 

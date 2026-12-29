@@ -239,7 +239,27 @@ final class VLCPlayerView: BaseView {
 
     // MARK: Volume
 
+    #if targetEnvironment(macCatalyst)
+    // The Mac player's speaker button keeps its level between films (`PlayerMacVolume`); every new surface starts with it.
+    var requestVolume: Int32? = VLCPlayerView.storedVolume
+
+    private static let volumeKey = "playerLautstaerke"
+    private static let volumePriorKey = "playerLautstaerkeDavor"
+
+    /// The kept volume in percent, `nil` while none was ever set.
+    static var storedVolume: Int32? {
+        (UserDefaults.standard.object(forKey: volumeKey) as? Double).map { Int32((min(max($0, 0), 1) * 100).rounded()) }
+    }
+    /// The volume before a kept mute, 0 to 1.
+    static var storedVolumePrior: Double { min(max(UserDefaults.standard.double(forKey: volumePriorKey), 0), 1) }
+
+    static func storeVolume(_ level: Double, prior: Double) {
+        UserDefaults.standard.set(level, forKey: volumeKey)
+        UserDefaults.standard.set(prior, forKey: volumePriorKey)
+    }
+    #else
     var requestVolume: Int32?
+    #endif
 
     func volumeSet(_ percent: Int) {
         requestVolume = Int32(min(max(percent, 0), 100))

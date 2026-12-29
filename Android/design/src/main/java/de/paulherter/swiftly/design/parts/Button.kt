@@ -7,9 +7,10 @@
 // hover works the same (Chromebook, desktop windowing); the iOS-only `Mac` press look keeps its name.
 package de.paulherter.swiftly.design.parts
 
+import de.paulherter.swiftly.design.R
 import de.paulherter.swiftly.design.smoothRoundedShape
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,11 +23,13 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -39,7 +42,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -51,10 +56,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawOutline
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -439,17 +441,26 @@ private fun SwiftlyTVButtonBody(
     }
 }
 
-/** The play triangle with softened corners, in the label colour (`LocalContentColor`). */
+/**
+ * The app's own play icon in the label colour (`LocalContentColor`), [SwiftlyPartsTheme.playGlyph] tall as drawn and framed by
+ * its drawn edges, so the gap to the label is the gap one sees. The drawable lies in this module: there is no stand-in.
+ */
 @Composable
 fun SwiftlyPlayGlyph(modifier: Modifier = Modifier) {
-    val color = LocalContentColor.current
-    Canvas(modifier.size((SwiftlyPartsTheme.playGlyph * 0.85f).dp, SwiftlyPartsTheme.playGlyph.dp).padding(SwiftlyTokens.Size.playGlyphInset.dp)) {
-        val p = Path().apply {
-            moveTo(0f, 0f); lineTo(size.width, size.height / 2); lineTo(0f, size.height); close()
-        }
-        drawPath(p, color)
-        drawPath(p, color, style = Stroke(width = SwiftlyTokens.Size.playGlyphStroke.dp.toPx(), join = StrokeJoin.Round))
+    val box = SwiftlyPartsTheme.playGlyph / PlayInk.HEIGHT
+    Box(modifier.size((box * PlayInk.WIDTH).dp, SwiftlyPartsTheme.playGlyph.dp), contentAlignment = Alignment.Center) {
+        Image(
+            painterResource(R.drawable.ic_play_fill), contentDescription = null, colorFilter = ColorFilter.tint(LocalContentColor.current),
+            modifier = Modifier.absoluteOffset(x = (-box * PlayInk.SHIFT).dp).requiredSize(box.dp),
+        )
     }
+}
+
+/** The drawn shape of `ic_play_fill` as shares of its 24 unit box: height, width, and how far its middle sits right of the box's. */
+private object PlayInk {
+    const val HEIGHT = 19.96f / 24f
+    const val WIDTH = 17.9f / 24f
+    const val SHIFT = 1f / 24f
 }
 
 // MARK: The composable that wraps a button (title, glyph, accessibility in one place)
@@ -542,9 +553,9 @@ class SwiftlyTitleActionField(
     val action: () -> Unit,
 )
 
-/** `style(selected, open)` gives the app's look for one field. At large text sizes the fields go two by two. */
+/** `style(selected, open)` gives the app's look for one field. At large text sizes [across] of them stand side by side. */
 @Composable
-fun SwiftlyTitleActionRow(fields: List<SwiftlyTitleActionField>, style: (Boolean, Boolean) -> SwiftlyButtonStyle, modifier: Modifier = Modifier) {
+fun SwiftlyTitleActionRow(fields: List<SwiftlyTitleActionField>, style: (Boolean, Boolean) -> SwiftlyButtonStyle, modifier: Modifier = Modifier, across: Int = 2) {
     val accessibilitySize = LocalDensity.current.fontScale >= 1.5f
     @Composable
     fun field(f: SwiftlyTitleActionField, m: Modifier) {
@@ -556,7 +567,7 @@ fun SwiftlyTitleActionRow(fields: List<SwiftlyTitleActionField>, style: (Boolean
     if (accessibilitySize) {
         val gap = SwiftlyPartsTheme.columnGap.dp
         Column(modifier, verticalArrangement = Arrangement.spacedBy(gap)) {
-            fields.chunked(2).forEach { pair ->
+            fields.chunked(across).forEach { pair ->
                 Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     pair.forEach { field(it, Modifier.weight(1f).fillMaxHeight()) }
                 }

@@ -2,28 +2,106 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Swiftly verfolgt niemanden und sammelt nichts. Die App spricht
-	     ausschliesslich mit dem Server, den der Nutzer selbst eintraegt. -->
+	<!-- No tracking and no advertising. The app talks to the server the user enters.
+	     Connecting devices ("Geraet verbinden") is the one thing that leaves it for our own
+	     service: the purchase, an id of the device and the name of the device, kept there
+	     under the purchase, so linked, and used for nothing but that feature. -->
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
 	<key>NSPrivacyCollectedDataTypes</key>
-	<array/>
+	<array>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypePurchaseHistory</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeDeviceID</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<!-- The name of the device. -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeOtherDataTypes</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+	</array>
 
-	<!-- Schnittstellen, die Apple begruenden laesst. Nur eine wird benutzt:
-	     die Voreinstellungen, und zwar fuer die eigenen Einstellungen der
-	     App (Direct Play, Sprachen, Sprungweiten) sowie die Geraetekennung,
-	     unter der Jellyfin die Sitzung im Dashboard fuehrt.
-	     CA92.1 = Zugriff nur auf Daten der eigenen App. -->
+	<!-- Schnittstellen, die Apple begruenden laesst. Eine Datei fuer iPhone,
+	     iPad, Mac und Apple TV, auch Swiftly Music nimmt sie. Der Rust-Kern und AetherEngine sind fest in
+	     die App gebunden und zaehlen darum hier mit; die FFmpeg-Frameworks
+	     bringen ihr eigenes Manifest mit. Die Top-Shelf-Erweiterung benutzt
+	     keine dieser Schnittstellen und braucht keins. Nichts davon verlaesst
+	     das Geraet. -->
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
+		<!-- CA92.1 = nur Daten der eigenen App: die Einstellungen (Direct Play,
+		     Sprachen, Sprungweiten) und die Geraetekennung, unter der Jellyfin
+		     die Sitzung im Dashboard fuehrt. -->
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>CA92.1</string>
+			</array>
+		</dict>
+		<!-- 85F4.1 = dem Nutzer anzeigen: "Danach frei" vor dem Laden und der
+		     Speicherbalken der Downloads (nicht auf dem Apple TV).
+		     E174.1 = pruefen, ob der Platz reicht: vor einem Download und fuer
+		     den Zwischenspeicher der Wiedergabe. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>85F4.1</string>
+				<string>E174.1</string>
+			</array>
+		</dict>
+		<!-- C617.1 = Dateien im eigenen Bereich der App: Alter und Groesse der
+		     zwischengespeicherten Bilder, die Datenbank des Kerns, Reste der
+		     Wiedergabe. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+		<!-- 35F9.1 = vergangene Zeit in der App messen: Verbindung zum Server,
+		     Takt beim Spulen, Fristen der Wiedergabe. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
 			</array>
 		</dict>
 	</array>

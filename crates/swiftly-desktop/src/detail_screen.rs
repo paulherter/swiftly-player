@@ -322,9 +322,11 @@ impl Art {
         let hub = self.hub.borrow().clone();
         match hub.filter(|_| !self.blank.get()) {
             Some(hub) => {
-                let slot = hub.slot_with(Some(logo), w, h, swiftly_images::Priority::Visible, 0.0);
+                // The logo is shown whole, whatever its shape (F-665: cut to the column's shape it lost its top and foot).
+                let visible = swiftly_images::Priority::Visible;
+                let (slot, lw, lh) = hub.slot_fit_with(Some(logo), (w, h), visible, 0.0);
                 let name = || name().frame(Some(w), Some(h), Alignment::LEADING);
-                crate::hub::remote_node(slot, w, h, 0.0, name)
+                crate::hub::remote_node(slot, lw, lh, 0.0, name)
             }
             None => self.node_for(Some(logo), true, id, w, h, 0.0),
         }
@@ -432,7 +434,8 @@ impl Art {
     ///
     /// A tile may name no head picture and know only the poster (its answer carries no thumbnail). When the title then names
     /// another picture than the one the hues are of, they are taken anew once, and the page goes over to them softly
-    /// ([`HeadGlow::before`]).
+    /// ([`HeadGlow::before`]). The same with a picture lent from another item ([`Head::lent`]): the poster's hues only stand
+    /// until the lent picture's own are known.
     pub(crate) fn glow_for_head(&self, head: &Head) -> HeadGlow {
         let hub = self.hub.borrow().clone();
         let stand = &head.stand;
@@ -453,8 +456,14 @@ impl Art {
                 tones,
                 before: None,
             };
+            // The hues of a poster do not settle a lent picture.
+            let of_image = !head.lent
+                || head.image.as_ref().is_some_and(|i| {
+                    hub.tones(i).is_some()
+                        || tile.as_ref().is_some_and(|t| crate::hub::same_source(t, i))
+                });
             let of = HeadHues {
-                image: head.image.clone(),
+                image: head.image.clone().filter(|_| of_image),
                 tile,
                 blur: stand.blur.clone(),
                 glow: glow.clone(),
@@ -469,9 +478,8 @@ impl Art {
         let stays = match &kept.image {
             Some(of) => same(of),
             None => {
-                stand.blur.is_none()
-                    || stand.blur == kept.blur
-                    || kept.tile.as_ref().is_some_and(same)
+                kept.tile.as_ref().is_some_and(same)
+                    || (!head.lent && (stand.blur.is_none() || stand.blur == kept.blur))
             }
         };
         if !stays {
@@ -479,7 +487,15 @@ impl Art {
             let tile = stand.pictures.iter().find(|p| same(p));
             let tones = hub.tones(image).or_else(|| {
                 let of_tile = tile.and_then(|p| hub.tones(p)).filter(|t| !t.is_empty());
-                of_tile.or_else(|| hues_of_hash(&hub, stand))
+                // An unchanged hash is still the poster's, not the lent picture's.
+                let of_poster = head.lent && stand.blur == kept.blur;
+                of_tile.or_else(|| {
+                    if of_poster {
+                        None
+                    } else {
+                        hues_of_hash(&hub, stand)
+                    }
+                })
             });
             // Not known yet: the old ones stand until they are.
             let Some(tones) = tones else {
@@ -706,7 +722,7 @@ pub(crate) fn look(env: &Env) -> Look {
             form,
             pad,
             // Catalyst: `Theme.margin(wide:)` = 28 (the iPad's page margin), not the native Mac's 36.
-            edge: 28.0,
+            edge: crate::desk::EDGE,
             sections: 24.0,
             // Catalyst rails: `Theme.railsWidth(wide:)` 172 x 258 posters, `tileSpacing` 12 apart.
             tile_gap: 12.0,
@@ -1167,6 +1183,11 @@ impl<D: Clone + PartialEq + Headed + 'static> Pushed<D> {
             .map_or_else(|| self.nav.depth(), |t| 1 + usize::from(t.open))
     }
 
+    /// The data the page shows.
+    pub(crate) fn data(&self) -> &D {
+        &self.data
+    }
+
     /// Takes the UI's events; the back swipe is handled here, taps are returned.
     pub(crate) fn drain(&mut self, now: f64) -> Vec<Action> {
         let width = self.ui.env().size.w;
@@ -1309,6 +1330,9 @@ pub(crate) struct Head {
     /// The title as a logo picture, if the server has one (`titelAlsLogo` draws it instead of the name).
     pub logo: Option<swiftly_vm::ImageRef>,
     pub image: Option<swiftly_vm::ImageRef>,
+    /// The picture belongs to another item (a series without one shows its next episode's still): the title's own poster and
+    /// BlurHash are not of it.
+    pub lent: bool,
     pub stand: Stand,
     pub title: String,
     pub secondary: String,
@@ -2950,9 +2974,12 @@ pub(crate) fn sized_tile(k: &Kit, t: &Tile, key: &str, landscape: bool, size: Si
     .key(key)
     .on_tap(Action::from(format!("tile:{}", t.row_key).as_str()));
     if lk.form == Form::Desktop {
-        // No menu: the Mac's rails of a title page (similar, extras, collection) have none. Picture and caption grow together
-        // under the pointer (`SwiftlyTileButtonStyle`).
+        // Picture and caption grow together under the pointer (`SwiftlyTileButtonStyle`). A similar title and one of the
+        // collection have the tile menu of every other page; an extra is no title of its own and has none.
         n = n.hover_grow();
+        if !landscape {
+            n = n.on_secondary(Action::from(format!("tilemenu:{}", t.row_key).as_str()));
+        }
     } else {
         n = n.on_long_press(Action::from(format!("tilemenu:{}", t.row_key).as_str()));
     }
@@ -3720,31 +3747,10 @@ fn sheet_with(k: &Kit, title: &str, rows: &[(String, bool)], prefix: &str) -> No
     fill_frame(panel, place).background(scrim, Alignment::CENTER)
 }
 
-/// The back button and the title that fades in with the scroll (`DetailHeaderReader`); on tv there is none (Menu goes back). `mood`
-/// is the bar's edge where a page has its own, `None` the plain veil. Design name: DetailHeader
-///
-/// With `share` the share button stands on the right (Catalyst `DetailHeader`'s `right`): the back disc's twin, the same
-/// glass disc 40, its centre on the same line, the same distance from the right edge.
-pub(crate) fn top_bar_share(
-    k: &Kit,
-    title: &str,
-    bar: HeadBar,
-    mood: Option<Node>,
-    share: bool,
-) -> Node {
-    top_bar_back(k, title, bar, mood, share, true)
-}
-
-/// As [`top_bar_share`], with `back` false for a page opened from a sidebar bookmark (`SidebarTitle`:
-/// `.environment(\.swiftlyBackHidden, true)`): the disc is not drawn, the rest of the bar is.
-pub(crate) fn top_bar_back(
-    k: &Kit,
-    title: &str,
-    bar: HeadBar,
-    mood: Option<Node>,
-    share: bool,
-    back: bool,
-) -> Node {
+/// The bar of a pushed page: on touch the back button and the title that fades in with the scroll (`DetailHeaderReader`), on the
+/// desktop only the veil under the window's top row, on tv nothing (Menu goes back). `mood` is the bar's edge where a page has its own,
+/// `None` the plain veil. Design name: DetailHeader
+pub(crate) fn top_bar(k: &Kit, title: &str, bar: HeadBar, mood: Option<Node>) -> Node {
     let lk = &k.lk;
     if lk.form == Form::Tv {
         return Node::fixed(0.0, 0.0);
@@ -3786,93 +3792,10 @@ pub(crate) fn top_bar_back(
             .overlay(back, Alignment::TOP_LEADING);
     }
     if lk.form == Form::Desktop {
-        // The Catalyst `DetailHeader` (`StylePlayer.swift`): the back arrow on the player's glass disc (40, `SwiftlyBackButton(surface:
-        // .glass)`), its centre on the top row's line (54), its edge 2 before the page margin; the small title stands centred
-        // between the two ends and fades in with the scroll. There are no history arrows in the window.
-        let s = bar.title_alpha();
-        let disc = 40.0;
-        let left = 28.0 - 2.0;
-        // The 44 hit area reaches 2 past the margin, the 40 disc stands ON it (`DetailHeader`: margin - (44 - 40) / 2 + the
-        // 2 of the centred disc): its edge is 28 from the window edge, as measured on the Catalyst picture (reference is now
-        // Catalyst build 61: back disc 1.75 pt further in than the old 26).
-        let disc_edge = 28.0;
-        let down = crate::desk::TOP_CENTER - disc / 2.0;
-        // `SwiftlyHeaderGlyph`: `iconGlyph` 20 semibold; a chevron's weight sits right of its box, so on the disc it moves left by
-        // `chevronOptical` (1.5), the share glyph up by `shareOptical` (1.5).
-        let back_shown = back;
-        let glyph = |asset: &str, optical: EdgeInsets| {
-            let ink = color(swiftly_ui::components::ON_GLASS);
-            crate::forms::header_glyph(
-                k.icons.node(asset, 20.0, true, ink).padding(optical).frame(
-                    Some(disc),
-                    Some(disc),
-                    Alignment::CENTER,
-                ),
-                Some(crate::desk::knob_glass(disc)),
-            )
-        };
-        let back = glyph("caret-left", ins(0.0, 0.0, 0.0, 3.0))
-            .a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Zurück"))
-            .tooltip(swiftly_l10n::tr("Zurück"))
-            .key("back-button")
-            .on_tap(Action::from("back"))
-            .padding(ins(down, disc_edge, 0.0, 0.0));
-        // The title is only read once it is visible: before, the large title of the page says the same. One line between the two
-        // discs (12 clear of each, 10 more for the ellipsis): centred while it fits, started at the left edge of the room and cut
-        // with an ellipsis when it does not (a centred line that is too long runs over the discs).
-        let room = (k.env.size.w - 2.0 * (left + disc + 22.0)).max(40.0);
-        let style = TextStyle::from(weight(lk.body, 15.0, 600)).onest();
-        let natural =
-            k.cx.measure_text(title, &style, Some(1), swiftly_layout::Proposal::NIL)
-                .w;
-        let fits = natural <= room;
-        let name = Node::text(
-            k.cx,
-            title,
-            &style,
-            rgba(color::TEXT_PRIMARY, s),
-            Some(1),
-            if fits {
-                swiftly_text::Align::Center
-            } else {
-                swiftly_text::Align::Start
-            },
-        )
-        .frame(
-            Some(room),
-            Some(2.0 * crate::desk::TOP_CENTER),
-            if fits {
-                Alignment::CENTER
-            } else {
-                Alignment::LEADING
-            },
-        );
-        let name = if bar.title == 0 {
-            name.a11y_hidden()
-        } else {
-            name
-        };
-        let name = wide(name, Alignment::CENTER);
+        // The window's one row stands over every page (`desk::TopRow`: way back, search, share, profile), so the page itself only
+        // brings the veil under it. The search field takes the middle: no small title comes there (`DetailHeader` with `pushedTopRow`).
         let edge = mood.unwrap_or_else(|| bar.backdrop());
-        let mut layers = vec![edge, name];
-        if back_shown {
-            layers.push(back);
-        }
-        if share {
-            let disc_node = glyph("share", ins(0.0, 0.0, 3.0, 0.0))
-                .a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Teilen"))
-                .tooltip(swiftly_l10n::tr("Teilen"))
-                .key("share-button")
-                .on_tap(Action::from("share"))
-                .padding(ins(down, 0.0, 0.0, disc_edge));
-            layers.push(wide(disc_node, Alignment::TOP_TRAILING));
-        }
-        // One stack, so the title and the disc stand even while the edge is empty (no tones yet).
-        return wide(
-            Node::zstack(Alignment::TOP_LEADING, layers),
-            Alignment::TOP_LEADING,
-        )
-        .frame(
+        return wide(edge, Alignment::TOP_LEADING).frame(
             None,
             Some(2.0 * crate::desk::TOP_CENTER),
             Alignment::TOP_LEADING,
@@ -4010,6 +3933,7 @@ fn head_of(h: &HeroPart, a: &ActionsPart, trailer: bool) -> Head {
         id: h.id.clone(),
         logo: h.logo.clone(),
         image: h.image.clone(),
+        lent: false,
         stand: Stand {
             pictures: h.tile_images.clone(),
             blur: h.image_blur_hash.clone(),
@@ -4059,10 +3983,7 @@ fn head_of(h: &HeroPart, a: &ActionsPart, trailer: bool) -> Head {
 /// like Catalyst's `DetailHeader`: the native Mac's mood-colour edge (`MoodHeaderEdge`) is not part of the Catalyst app, and at rest
 /// it painted a red band along the top (reference is now Catalyst build 61: at (300,60) 26,14,19, the band made it 38,15,25).
 pub(crate) fn title_top_bar(k: &Kit, h: &Head, _hold_mood: bool, sx: &UiState) -> Node {
-    // A page opened from a sidebar bookmark has no back button (`SidebarTitle`).
-    let back = crate::desk::marked_title().as_deref() != Some(h.id.as_str());
-    top_bar_back(k, &h.title, sx.header, None, h.share.is_some(), back)
-        .driven_by(Rc::new(sx.title_header.clone()))
+    top_bar(k, &h.title, sx.header, None).driven_by(Rc::new(sx.title_header.clone()))
 }
 
 /// The message of a title page (a failed Merken, a refused plan) as the app's toast over the page.
@@ -4192,7 +4113,7 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
     page = page.overlay(title_top_bar(&k, h, d.hold_mood, sx), Alignment::TOP);
     if let (Some(failure), Form::Desktop) = (d.hero.failure, lk.form) {
         // The fresh title never came (`page.trouble`): the whole page says so, with a way to ask again.
-        let (title, text) = failure.copy(&crate::desk::card().server_name());
+        let (title, text) = crate::net::failure_copy(failure, &crate::desk::card().server_name());
         page = page.overlay(
             fill_frame(
                 crate::pages_screen::empty_state(
@@ -4679,7 +4600,7 @@ impl DetailScreen {
                     &mut self.seerr_asked,
                     &w.core,
                     tmdb,
-                    || w.core.seerr_stored(),
+                    || w.core.seerr_access(),
                 );
             }
             let options = title_data::live_detail_options(&w);
@@ -4988,6 +4909,9 @@ impl DetailScreen {
                 self.vm.send(DetailIntent::DownloadPressed);
             } else if is("load.close") {
                 self.host.sx.sheet = 0;
+            } else if desktop && let Some(id) = pressed {
+                self.tile_id = Some(id);
+                self.pop_tile_menu();
             } else if let Some(id) = pressed {
                 self.tile_id = Some(id);
                 self.host.sx.sheet = 3;
@@ -5006,10 +4930,11 @@ impl DetailScreen {
                 self.vm.send(DetailIntent::RetrySimilar);
                 self.vm.send(DetailIntent::Load);
             } else {
-                self.tile_menu_taps(&a);
                 if desktop {
                     self.host.sx.menu.close();
                 }
+                // After the menu closed: the devices of "Abspielen auf" open in its place.
+                self.tile_menu_taps(&a);
                 for i in 0..self.menu.len() {
                     if is(&format!("menu:{i}")) {
                         self.host.sx.sheet = 0;
@@ -5053,7 +4978,29 @@ impl DetailScreen {
         std::mem::take(&mut self.requests)
     }
 
-    /// Picks of the tile menu on a rail (sheet 3) and of its device list (sheet 4); same entries as Library and Home.
+    /// The menu of the tile a right click (or the menu key) named, at the pointer: the same as on Start and in a library.
+    fn pop_tile_menu(&mut self) {
+        let tile = self.tile_id.as_ref().and_then(|id| self.rail_tile(id));
+        let mcx = crate::tile_menu::context_for(tile.as_ref());
+        let items = crate::tile_menu::pop_items(Form::Desktop, &mcx, tile.as_ref());
+        self.open_at_pointer(items);
+    }
+
+    fn open_at_pointer(&mut self, items: Vec<popover::MenuEntry>) {
+        if items.is_empty() {
+            return;
+        }
+        let (x, y) = self.host.pointer;
+        self.host.sx.menu_for(false).open(
+            items,
+            Anchor::Pointer(swiftly_layout::Point::new(x, y)),
+            swiftly_ui::feel::DROPDOWN_WIDTH,
+            false,
+        );
+    }
+
+    /// Picks of the tile menu on a rail (the popover, sheet 3 on touch) and of its device list (sheet 4); same entries as
+    /// Library and Home.
     fn tile_menu_taps(&mut self, a: &Action) {
         use crate::tile_menu::Entry;
         let Some(id) = self.tile_id.clone() else {
@@ -5079,6 +5026,9 @@ impl DetailScreen {
                         tile.as_ref().map_or("", |t| t.title.as_str()),
                     );
                     self.host.sx.sheet = 5;
+                }
+                Entry::PlayOn if form == Form::Desktop => {
+                    self.open_at_pointer(crate::desk::device_menu(&mcx.host.play_on, "tdev:"));
                 }
                 Entry::PlayOn => self.host.sx.sheet = 4,
                 Entry::Together => self
@@ -5240,6 +5190,23 @@ impl DetailScreen {
         took
     }
 
+    /// The menu key and Shift+F10: the menu of the tile or button that has the keyboard focus, its first row highlighted.
+    /// False when nothing opened.
+    pub fn open_menu_at_focus(&mut self, now: f64) -> bool {
+        if self.host.sx.menu.is_open()
+            || self.host.sx.sheet != 0
+            || !self.host.ui().secondary_at_focus(now)
+        {
+            return false;
+        }
+        self.drain(now);
+        if !self.host.sx.menu.is_open() {
+            return false;
+        }
+        let _ = self.host.sx.menu.key(popover::MenuKey::Down, now);
+        true
+    }
+
     /// A mouse wheel step scrolls the page under the pointer.
     pub fn wheel_scroll(&mut self, x: f32, y: f32, dx: f32, dy: f32, now: f64) -> bool {
         self.host.ui().wheel_scroll(x, y, dx, dy, now)
@@ -5258,6 +5225,16 @@ impl DetailScreen {
     /// Closes the anchored panel: the sheet that came from it is up (or gone), and the Mac shows no menu there.
     pub fn close_menu(&mut self) {
         self.host.sx.menu.close();
+    }
+
+    /// Whether the page has a link to share (the window's top row shows the button).
+    pub fn can_share(&self) -> bool {
+        self.host.data.head.share.is_some()
+    }
+
+    /// The top row's share button was pressed.
+    pub(crate) fn press_share(&mut self) {
+        self.host.injected.push(Action::from("share"));
     }
 
     /// The anchored panel (More, tile menu) is open.
@@ -5449,6 +5426,58 @@ mod round2_tests {
             let play = s.take_play().unwrap_or_else(|| panic!("tile {n} plays"));
             assert_eq!(play.item_id, "x1");
         }
+    }
+
+    /// F-596: a similar title has the tile menu of every other page: at the pointer, with its entries carried out here, and
+    /// "Abspielen auf" opens the devices in its place.
+    #[test]
+    fn a_similar_title_has_the_tile_menu() {
+        use crate::tile_menu::{self, Entry};
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
+        let mut s = DetailScreen::new(env, Cx::deterministic(), Scenario::Ready);
+        let _ = s.frame(0.0);
+        s.open(0.0);
+        let mut now = settle(&mut s, 0.0);
+        now = settle(&mut s, now);
+        for _ in 0..80 {
+            if s.frame_of("similar:0")
+                .is_some_and(|f| f[1] > 120.0 && f[1] + f[3] < 760.0)
+            {
+                break;
+            }
+            s.wheel_scroll(640.0, 400.0, 0.0, 120.0, now);
+            now = settle(&mut s, now);
+        }
+        let f = s.frame_of("similar:0").expect("the tile");
+        let (x, y) = (f[0] + f[2] / 2.0, f[1] + 40.0);
+        let tile = s.vm.bottom().similar[0].clone();
+        let mcx = tile_menu::context_for(Some(&tile));
+        let list = tile_menu::entries(Form::Desktop, &mcx, Some(&tile));
+        let row = |e: Entry| list.iter().position(|x| *x == e).expect("its row");
+        let pick = |s: &mut DetailScreen, e: Entry, now: f64| {
+            assert!(s.secondary_click(x, y, now), "the tile takes the click");
+            assert!(s.host.sx.menu.is_open() && s.host.sx.menu.boxed().is_none());
+            assert_eq!(s.host.sx.sheet, 0, "no touch sheet");
+            let a = Action::from(format!("tmenu:{}", row(e)).as_str());
+            s.host.injected.push(a);
+            let _ = settle(s, now);
+        };
+        pick(&mut s, Entry::Play, now);
+        assert!(!s.host.sx.menu.is_open());
+        assert_eq!(s.take_play().map(|p| p.item_id), Some(tile.id.clone()));
+        now += 1000.0;
+        pick(&mut s, Entry::PlayOn, now);
+        assert!(s.host.sx.menu.is_open(), "the devices");
+        s.host.injected.push(Action::from("tdev:0"));
+        let _ = settle(&mut s, now + 500.0);
+        assert!(!s.host.sx.menu.is_open());
+        assert_eq!(
+            s.take_requests(),
+            [swiftly_vm::TileRequest::PlayOn {
+                id: tile.id.clone(),
+                device: mcx.host.play_on[0].0.clone(),
+            }]
+        );
     }
 
     fn three_versions() -> Vec<swiftly_vm::VersionOption> {
@@ -5855,6 +5884,32 @@ mod round3_tests {
             swiftly_images::tone::tones_from_blurhash(HASH_B)
         );
         assert_eq!(then.before, Some(first.tones));
+    }
+
+    /// A series without a picture of its own shows its next episode's still: the poster's hues only stand until the still is
+    /// loaded, whether the still was named from the start or later, and then the glow stays.
+    #[test]
+    fn the_glow_of_a_lent_picture_is_its_own_and_not_the_posters() {
+        for named_at_once in [true, false] {
+            let w = world(true);
+            let mut head = head_with(Some("still1"), Some(HASH_A));
+            head.lent = true;
+            let first = w.art.glow_for_head(&if named_at_once {
+                head.clone()
+            } else {
+                head_with(None, Some(HASH_A))
+            });
+            assert!(!first.tones.is_empty(), "the poster's stand at once");
+            assert_eq!(w.art.glow_for_head(&head), first, "nothing better yet");
+
+            load(&w, &head);
+            let own = w.art.tones_for(head.image.as_ref(), &head.id);
+            assert!(!own.is_empty() && own != first.tones);
+            let then = w.art.glow_for_head(&head);
+            assert_eq!(then.tones, own, "named at once: {named_at_once}");
+            assert_eq!(then.before, Some(first.tones));
+            assert_eq!(w.art.glow_for_head(&head), then, "once and no more");
+        }
     }
 
     /// The title names the picture the tile's BlurHash was of: nothing changes, not even when it is loaded.

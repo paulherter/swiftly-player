@@ -5,6 +5,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import de.paulherter.swiftly.shared.translated
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.future.await
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 // MARK: - How a server kind presents itself (`ServerKindLook.swift`)
 
@@ -24,6 +29,48 @@ enum class ServerKind(val raw: String, val displayName: String) {
         fun from(raw: String?): ServerKind = entries.firstOrNull { it.raw == raw } ?: Jellyfin
     }
 }
+
+/** The connected server as the pages name it: its name, its version ("" while unknown) and its kind, [shownName] with the "(Beta)" of Plex and Emby. */
+data class ServerShown(val name: String, val version: String, val kindName: String, val shownName: String) {
+    /** "Plex (Beta) 1.41"; `null` without a version. */
+    val shownLine: String? get() = version.takeIf { it.isNotEmpty() }?.let { "$shownName $it" }
+}
+
+/** What a page calls the connected server's kind before the server has answered (iOS `serverKindName`). */
+internal fun SwiftlyApplication.serverKindName(): String = if (seerrAtEngine()) ENGINE_NAME else ServerKind.from(kind()).displayName
+
+private const val ENGINE_NAME = "Swiftly Engine"
+
+/**
+ * Asks the connected server for its name and version (iOS `connectionCheck`); throws when it does not answer. An Engine answers the public
+ * question as "Jellyfin 10.x": its own name and version come from the core's check, also for an account stored as Jellyfin before the two
+ * were told apart. A known Engine that does not answer the core's check keeps its name, with the version of the public answer.
+ */
+internal suspend fun SwiftlyApplication.serverShown(): ServerShown = withContext(Dispatchers.IO) {
+    val stored = ServerKind.from(kind())
+    val said = JSONObject(rk.serverInfo().await())
+    val own = if (stored == ServerKind.Jellyfin) rk.account()?.let { rk.serverCheck(it.baseUrl) } else null
+    val engine = own?.kind == de.paulherter.swiftly.rustcore.ServerKind.SWIFTLY || seerrStoredAtEngine() || own == null && seerrAtEngine()
+    if (engine) ServerShown(own?.name?.takeIf { it.isNotEmpty() } ?: said.optString("name"),
+        own?.version?.takeIf { it.isNotEmpty() } ?: said.optString("version"), ENGINE_NAME, ENGINE_NAME)
+    else ServerShown(said.optString("name"), said.optString("version"), stored.displayName, stored.shownName)
+}
+
+/**
+ * What a list calls the server kind of the account [id] at [address] (iOS `serverKindShownName`). [art] is the overview's kind, which has no
+ * word for an Engine: the account's own session knows it, or the note of an earlier connect for an account stored as Jellyfin.
+ */
+internal fun SwiftlyApplication.accountKindShown(bundle: String, id: String, address: String, art: String): String {
+    val kind = ServerKind.from(art)
+    if (kind != ServerKind.Jellyfin) return kind.shownName
+    val stored = runCatching { JSONObject(KernRules.bundleActive(KernRules.bundleSwitch(bundle, id))).optString("kind") }.getOrNull()
+    val engine = stored == "swiftly" || store.rememberValue(seerrEngineMark(address.lowercase().trimEnd('/'))) == "true"
+    return if (engine) ENGINE_NAME else kind.shownName
+}
+
+/** The answer to "check the connection" ("Erreichbar — Plex 1.41"), "?" without a version (iOS `connectionCheck`). */
+internal fun reachableLine(server: ServerShown): String =
+    translated("Erreichbar — %@ %@", server.kindName, server.version.ifEmpty { "?" })
 
 // MARK: - The flows that tie the kinds to their sign-in (`ServerFlows.swift`)
 

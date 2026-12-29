@@ -388,7 +388,9 @@ enum PlexTransport {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: req)
+            (data, response) = try await session.signedData(for: req, refusals: [401, 404])
+        } catch let error as JellyfinError {
+            throw error
         } catch {
             throw JellyfinError(petition: error)
         }

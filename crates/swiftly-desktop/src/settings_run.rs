@@ -118,8 +118,8 @@ impl Watch {
         changed
     }
 
-    /// [`Self::changed`] for an account that signed out: what the sign-out itself took away is no change of the person's.
-    fn changed_before_leaving(&mut self, store: &dyn KeyValueStore, suffix: &str) -> bool {
+    /// [`Self::changed`] next to a sign-out or a new sign-in: what the sign-out itself took away is no change of the person's.
+    fn changed_but_for_a_sign_out(&mut self, store: &dyn KeyValueStore, suffix: &str) -> bool {
         let now = snapshot(store, suffix);
         if let Some(last) = &mut self.last {
             last.retain(|name, _| {
@@ -213,7 +213,10 @@ fn sync_loop(core: &Arc<crate::live::Core>) {
             // The pages do this as well; whoever comes first.
             core.seerr_suffix_renew();
             // Looked at before the run below, which may wait long for the server: what the new profile changes meanwhile counts.
-            let changed = watch.changed(&active);
+            // Is it back after its sign-out, its Seerr settings are gone, and the run brings them.
+            let changed = watch
+                .of(&active)
+                .changed_but_for_a_sign_out(&active.mine, &active.suffix);
             // A change made just before the switch (up to AFTER_CHANGE ago, or too fresh to be stamped) is pushed for
             // the account it belongs to before the new one takes over (u4-6).
             if let Some(leaving) = previous.take()
@@ -226,7 +229,7 @@ fn sync_loop(core: &Arc<crate::live::Core>) {
                 } else {
                     watch
                         .of(&leaving)
-                        .changed_before_leaving(&leaving.mine, &leaving.suffix)
+                        .changed_but_for_a_sign_out(&leaving.mine, &leaving.suffix)
                 };
                 if fresh {
                     stamp_change_for(&store, &leaving.key, now_seconds());
@@ -286,6 +289,14 @@ impl Seerr {
         Self(["seerr", "seerrServer", "seerrModus"].map(|n| who.mine.get(&Self::key(n, who))))
     }
 
+    /// When the session last changed (milliseconds; below zero: the app's own doing).
+    fn time(who: &Synced) -> Option<f64> {
+        match who.mine.get(&Self::key("seerrSyncTime", who)) {
+            Some(Value::Double(ms)) => Some(ms),
+            _ => None,
+        }
+    }
+
     /// A run stores the session it brings also when the values of the same answer have to wait, because somebody changed a
     /// setting here meanwhile. Without the address nobody knows that the session has to move, so it takes the address and
     /// the mode of its answer now. `self` is from before the run: what somebody chose here stays.
@@ -298,8 +309,11 @@ impl Seerr {
             return;
         };
         let theirs = copy.custom_prefs();
+        let gone = swiftly_vm::seerr_settings_gone(&who.mine);
         for (at, name) in [(1, "seerrServer"), (2, "seerrModus")] {
-            let waits = ran == SyncRan::Nothing && now.0[at] == self.0[at];
+            // Entered here before the server's settings were taken: it is still to be sent.
+            let entered = gone && now.0[at].as_ref().is_some_and(|v| by_hand(name, v));
+            let waits = ran == SyncRan::Nothing && now.0[at] == self.0[at] && !entered;
             let Some(text) = theirs.get(&format!("swiftly.{name}")) else {
                 continue;
             };
@@ -314,6 +328,16 @@ impl Seerr {
             }
         }
     }
+}
+
+/// Whether a person entered `value` for the setting `name` of Seerr.
+fn by_hand(name: &str, value: &Value) -> bool {
+    let text = match value {
+        Value::Data(bytes) => String::from_utf8_lossy(bytes),
+        Value::Str(text) => text.into(),
+        _ => return false,
+    };
+    swiftly_vm::seerr_setting_is_by_hand(name, &text)
 }
 
 /// One run for `who`, which may be the one just left, on the app's runtime (blocking the sync thread only).
@@ -336,10 +360,14 @@ fn run_account(
     });
     if let Ok(sync) = swiftly_vm::SettingsSyncCore::new(&net, &core.host(), &who.account) {
         let before = Seerr::of(who);
+        let time_before = Seerr::time(who);
         // A Seerr session the run brings is not used before it is decided whether it moves to https.
         let taking = crate::seerr_start::Taking::new(core, store, &who.suffix);
         let into: Arc<dyn KeyValueStore> = Arc::<crate::seerr_start::Taking>::clone(&taking);
-        let run = StoreSync::new(sync, into, &who.suffix, &who.key).in_place();
+        let entry = core.accounts_list().into_iter().find(|e| e.key == who.key);
+        let run = StoreSync::new(sync, into, &who.suffix, &who.key)
+            .in_place()
+            .owner_noted_at(entry.and_then(|e| core.seerr_owner_mark(&e)));
         let handle = core.handle();
         crate::ui_thread::assert_not_ui_thread("settings sync");
         let ran = handle.block_on(run.run(now_seconds()));
@@ -359,6 +387,41 @@ fn run_account(
         }
         crate::sign_out::clear_late(core, &who.key, &who.suffix);
         taking.decide(core);
+        // Disconnected on another device: as after a disconnect here, nothing signs in by itself any more, and the next
+        // sign-in is no longer the one with an own Seerr account.
+        let time = Seerr::time(who);
+        let disconnected = time != time_before && time.is_some_and(|ms| ms > 0.0);
+        if disconnected
+            && Seerr::of(who).0[0].is_none()
+            && let Some(entry) = core.accounts_list().iter().find(|e| e.key == who.key)
+        {
+            core.seerr_own_account_forget(entry);
+            core.seerr_password_forget(&entry.server, &entry.name);
+        }
     }
     *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = false;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swiftly_settings::MemoryStore;
+
+    /// Signed out and in again without a restart: the Seerr settings the sign-out took are no change of the person's, which
+    /// would go to the server as the newer side. A setting changed meanwhile is one.
+    #[test]
+    fn what_a_sign_out_took_is_no_change_of_the_one_who_is_back() {
+        let suffix = "|https://home.example.de";
+        let store = MemoryStore::new();
+        let mode = format!("seerrModus{suffix}");
+        store.set(&mode, Value::Str("manual".into())).expect("mode");
+        store.set("vorSek", Value::Int(30)).expect("setting");
+        let mut watch = Watch::default();
+        assert!(!watch.changed(&store, suffix), "the first look");
+        store.remove(&mode).expect("sign-out");
+        assert!(!watch.changed_but_for_a_sign_out(&store, suffix));
+        assert!(!watch.changed(&store, suffix));
+        store.set("vorSek", Value::Int(10)).expect("setting");
+        assert!(watch.changed_but_for_a_sign_out(&store, suffix));
+    }
 }

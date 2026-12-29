@@ -113,13 +113,15 @@ internal fun ConnectPage(app: SwiftlyApplication, back: () -> Unit) {
     val run = Share.giveRun(app)
     var code by remember { mutableStateOf("") }
     val step = run.step
+    // The id of the device that leaves for the new one. Nobody is chosen beforehand.
+    var leaves by remember(step) { mutableStateOf<String?>(null) }
     DisposableEffect(Unit) { onDispose { run.close() } }
     Share.LinkTaker { link -> if (run.step !is ShareStep.Connecting) { code = typedCode(link); run.look(link) } }
     LaunchedEffect(step) { if (step.wantsNewCode) code = "" }
     Subpage(app, form = translated("Gerät verbinden"), back = back, dock = {
         when (step) {
             is ShareStep.Confirm -> {
-                LoginDock.Primary(translated("Verbinden")) { run.confirm() }
+                LoginDock.Primary(translated("Verbinden"), enabled = step.replaces.isEmpty() || leaves != null) { run.confirm(leaves) }
                 LoginDock.Quiet(translated("Abbrechen")) { code = ""; run.close() }
             }
             is ShareStep.Connecting -> LoginDock.Primary(translated("Verbinden"), busy = true) {}
@@ -132,8 +134,17 @@ internal fun ConnectPage(app: SwiftlyApplication, back: () -> Unit) {
         Column(Modifier.fillMaxWidth().padding(top = SwiftlyTokens.Spacing.cardGap.dp), horizontalAlignment = Alignment.CenterHorizontally,
                verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.blockGap.dp)) {
             when (step) {
-                is ShareStep.Confirm -> Question(step.device, step.name, step.replaces)
-                is ShareStep.Connecting -> Question(step.device, step.name, null)
+                is ShareStep.Confirm -> {
+                    Question(step.device, step.name, step.replaces.isNotEmpty())
+                    if (step.replaces.isNotEmpty()) SettingGroup("") {
+                        step.replaces.forEach { device ->
+                            SwiftlyRow(SwiftlyRowMode.Action, device.name, icon = AppRow.icon(device.device.glyph), under = translated("Verbunden am %@", day(device.since)),
+                                       trailingIcon = if (leaves == device.id) AppLogin.glyph(Glyph.Checkmark) else null, look = AppRow.look,
+                                       selected = leaves == device.id, action = { leaves = device.id })
+                        }
+                    }
+                }
+                is ShareStep.Connecting -> Question(step.device, step.name, false)
                 is ShareStep.Done -> SwiftlyStatusPage(SwiftlyStatusMode.Empty, placement = SwiftlyStatusPlacement.Inline,
                     symbol = AppLogin.glyph(step.device.glyph), title = translated("Verbunden"),
                     text = translated("%@ hat jetzt deine Looks und Icons.", step.name), look = AppLogin.status)
@@ -152,7 +163,7 @@ internal fun ConnectPage(app: SwiftlyApplication, back: () -> Unit) {
 }
 
 @Composable
-private fun Question(device: ShareDevice, name: String, replaces: Double?) =
+private fun Question(device: ShareDevice, name: String, replaces: Boolean) =
     SwiftlyStatusPage(SwiftlyStatusMode.Empty, placement = SwiftlyStatusPlacement.Inline, symbol = AppLogin.glyph(device.glyph),
                       title = translated("Dieses Gerät verbinden?"), text = question(name, replaces), look = AppLogin.status)
 

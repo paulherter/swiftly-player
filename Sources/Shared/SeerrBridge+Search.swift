@@ -79,6 +79,9 @@ final class SeerrSearchFlow {
     /// Connected, but the server does not answer at all (no session to read yet).
     private(set) var unreachable = false
     private(set) var rails: SwiftlyCore.SeerrDiscoverRails?
+    /// There are rails to draw. **They stay when Seerr fails afterwards**: its session or a later read may be gone for a
+    /// moment, what stands on the page is still true.
+    var railsStand: Bool { model.seerr.connected && rails?.load == .content }
     /// Seerr's genres (films and series merged by the core) for the idle page; empty until read, or when Seerr gives none.
     private(set) var genres: [SwiftlyCore.SeerrGenre] = []
     private var answer = SearchAnswer<SwiftlyCore.SeerrSearchInfo>()
@@ -145,11 +148,23 @@ final class SeerrSearchFlow {
         guard await prepare() else { return }
         let screen = lists
         guard let loaded = try? await screen.loadDiscover(), screen === lists else { return }
+        let next = Self.standing(rails, loaded)
+        guard next == loaded else { return }
         rails = loaded
         // A title the library has only in part (some seasons) opens the library's page too: the season chooser
         // there requests the rest. Every film and series is asked, not only those Seerr marks as on the server:
         // Seerr learns about the library only on its own sync, so a title can stand on the server unmarked.
         await resolve(Self.titles(loaded))
+    }
+
+    /// What the page shows after a read: a read that failed never takes the place of rails that stand.
+    nonisolated static func standing(_ old: SwiftlyCore.SeerrDiscoverRails?,
+                                     _ loaded: SwiftlyCore.SeerrDiscoverRails) -> SwiftlyCore.SeerrDiscoverRails {
+        guard let old, old.load == .content else { return loaded }
+        switch loaded.load {
+        case .content, .empty: return loaded
+        case .idle, .loading, .offline, .failed: return old
+        }
     }
 
     /// The film and series tiles of the rails, the ones that can have a library page.

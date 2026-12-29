@@ -73,8 +73,9 @@ A frame of a poster grid (about 30 labels) therefore costs well under 1 ms of te
 
 - P2: no Noto Arabic, Hebrew or CJK is bundled. Windows, Linux (fontconfig) and Android (system fonts) must be
   checked on the device; `missing_glyphs()` tells the UI when a script has no font. Architecture D2 plans Noto Arabic and
-  Hebrew in the bundle; add them with `FontSystem::register_font`.
-- The Arabic/Japanese goldens are compared on macOS only (system fonts differ elsewhere).
+  Hebrew in the bundle; add them with `FontSystem::register_fallback`.
+- The Japanese golden is compared on macOS only (system fonts differ elsewhere). The Arabic and Hebrew one has its own
+  fonts in `tests/fonts`, for tests only.
 - Parley's Arabic shaping is checked by eye only (A4); no diacritics, no mixed-direction digits test.
 - Locale-aware line breaking (`Locale` for ja/zh) is not set; parley guesses from the script.
 - No text editing state yet (selection anchor, IME composition); `hit_test`, `caret_rect`, `selection_rects` are the base.

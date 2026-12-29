@@ -127,13 +127,15 @@ public struct SwiftlySheetCancel: View {
                 .partText(SwiftlyTokens.TypeScale.labelButton)
                 .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
                 .frame(maxWidth: .infinity, minHeight: SwiftlyTokens.Size.rowPick)
+                // The whole row takes the finger, not only the word (measured 25.12.: 20 pt beside or above it nothing happened).
+                .contentShape(Rectangle())
         }
         .buttonStyle(SwiftlyRowPressStyle())
         #if os(macOS)
         button.keyboardShortcut(.cancelAction)
         #else
         // The cancel row of a card from below: Esc closes this card only, not the page under it (`EscapeLayers`).
-        button.swiftlyEscapeLayer(perform)
+        button.swiftlyEscapeLayer(card: true, perform)
         #endif
     }
 }
@@ -395,7 +397,9 @@ extension View {
     public func swiftlySheet<Body: View>(opened: Binding<Bool>, dimmed: Bool = true, light: AnyView? = nil,
                                          onGone: (() -> Void)? = nil, centeredOnMac: Bool = false,
                                          @ViewBuilder content: @escaping () -> Body) -> some View {
-        modifier(SwiftlySheetCarrier(opened: opened, dimmed: dimmed, light: light, onGone: onGone, centered: centeredOnMac, sheetContent: content))
+        // A sheet keeps its own rows, also over a page of the settings window.
+        modifier(SwiftlySheetCarrier(opened: opened, dimmed: dimmed, light: light, onGone: onGone, centered: centeredOnMac,
+                                     sheetContent: { content().environment(\.swiftlyRowSize, nil) }))
     }
 }
 
@@ -425,7 +429,7 @@ private struct SwiftlySheetCarrier<SheetContent: View>: ViewModifier {
                 .frame(width: SwiftlyPartsTheme.sheetWidthTV)
                 .padding(SwiftlyPartsTheme.sheetPanelPad)
                 .background(SwiftlyTokens.Colors.surfaceControl.color,
-                            in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .rowTypeface(look.typeface)
         }
@@ -459,6 +463,10 @@ private struct CardFromBelow<SheetContent: View>: ViewModifier {
     @State private var owesGone = false
     @State private var cardsHeight: CGFloat = 400
     @State private var pull: CGFloat = 0
+    /// The finger is on the card. It falls back by itself when the system takes the touch away, without `onEnded`.
+    @GestureState private var held = false
+    /// This drag has not ended yet.
+    @State private var dragging = false
     /// The content's own height and the height the carrier has: the card never grows past the window (the report sheet in
     /// landscape once ran below the screen edge with its cancel row), so taller content scrolls inside the card.
     @State private var contentHeight: CGFloat = 10_000
@@ -617,6 +625,12 @@ private struct CardFromBelow<SheetContent: View>: ViewModifier {
             // The whole card pulls while the content fits. Once it scrolls (the report sheet in the landscape player), the
             // scroll view owns the finger's travel over the content and the handle strip above it pulls the card.
             .gesture(drag, including: scrolls ? .subviews : .all)
+            // A call or Control Center cancelled the drag: the card springs back instead of standing half pulled.
+            .onChange(of: held) { _, on in
+                guard !on, dragging else { return }
+                dragging = false
+                if opened { withAnimation(spring(to: 0, with: 0)) { pull = 0 } }
+            }
             // Closed means gone, for VoiceOver too; open, `isModal` keeps the focus in the card.
             .accessibilityElement(children: .contain)
             .accessibilityHidden(!opened)
@@ -647,12 +661,15 @@ private struct CardFromBelow<SheetContent: View>: ViewModifier {
 
     private var drag: some Gesture {
         DragGesture()
+            .updating($held) { _, on, _ in on = true }
             .onChanged { value in
+                dragging = true
                 let distance = value.translation.height
                 // Downward one to one, upward with resistance.
                 pull = distance >= 0 ? distance : -rubber(-distance)
             }
             .onEnded { value in
+                dragging = false
                 let fast = value.velocity.height
                 if value.translation.height > cardsHeight * SwiftlyPartsTheme.sheetCloseShare || fast > SwiftlyPartsTheme.sheetFlick {
                     close(with: fast)
@@ -754,7 +771,7 @@ private struct MenuAtPointer<SheetContent: View>: View {
                         .onTapGesture { withAnimation(SwiftlyMotion.quick) { opened = false } }
                     // Esc closes the menu, as every Mac menu does, and only the menu (`EscapeLayers`; Pruefer Mac, sort menu).
                     Color.clear.frame(width: .zero, height: .zero).accessibilityHidden(true)
-                        .swiftlyEscapeLayer { withAnimation(SwiftlyMotion.quick) { opened = false } }
+                        .swiftlyEscapeLayer(card: true) { withAnimation(SwiftlyMotion.quick) { opened = false } }
                     let at = place(in: geo.size, origin: origin)
                     let cardSize = CGSize(width: cardWidth(in: geo.size), height: min(boxSize.height, geo.size.height - 2 * SwiftlyTokens.Spacing.md))
                     ScrollView {
@@ -766,10 +783,10 @@ private struct MenuAtPointer<SheetContent: View>: View {
                     .scrollBounceBehavior(.basedOnSize)
                     .frame(width: cardSize.width, height: cardSize.height)
                     .background(SwiftlyTokens.Colors.surfaceControl.color,
-                                in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous)
+                                in: RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous)
                         .strokeBorder(SwiftlyTokens.Colors.borderEdge.color, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous))
                     .shadow(color: SwiftlyTokens.Shadows.popover.color.color, radius: SwiftlyTokens.Shadows.popover.blur, y: SwiftlyTokens.Shadows.popover.y)
                     .offset(x: at.x, y: at.y)
                     // A menu grows out of the spot it was opened from; the centred panel (looks) has no such spot and grows

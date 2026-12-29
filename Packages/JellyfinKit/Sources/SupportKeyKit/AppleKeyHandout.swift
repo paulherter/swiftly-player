@@ -82,8 +82,8 @@ extension SupportCopy {
     public static let handoutSandbox = SupportCopy(de: "Im TestFlight-Test gibt es keinen Schlüssel.",
                                                    en: "There is no key in the TestFlight test.")
     public static let handoutExpired = SupportCopy(
-        de: "Dein Monatsabo ist abgelaufen. Mit der Verlängerung gibts wieder einen Schlüssel.",
-        en: "Your monthly plan has run out. Renew it and you get a key again.")
+        de: "Dein Abo ist abgelaufen. Mit der Verlängerung gibts wieder einen Schlüssel.",
+        en: "Your subscription has run out. Renew it and you get a key again.")
     public static let handoutRevoked = SupportCopy(de: "Dieser Kauf wurde erstattet. Dafür gibt es keinen Schlüssel.",
                                                    en: "This purchase was refunded. There is no key for it.")
     public static let handoutTooMany = SupportCopy(

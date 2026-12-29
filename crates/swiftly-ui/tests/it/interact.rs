@@ -910,3 +910,48 @@ fn a_tip_hidden_on_the_page_before_stays_hidden_until_the_pointer_leaves() {
     let _ = u.frame(1700.0);
     assert!(u.visible_tooltip(1700.0).is_some(), "earned again");
 }
+
+/// Two blocks lie on top of each other in the layout; the second is drawn 100 to the right and 60 down.
+fn moved(_: &Scene, _: &Env, _: &Cx) -> Node {
+    Node::zstack(
+        Alignment::TOP_LEADING,
+        vec![
+            block(40.0, 40.0, None).on_tap("still").key("still"),
+            Node::hstack(
+                Align::Start,
+                Some(0.0),
+                vec![block(40.0, 40.0, None).on_tap("moved").key("moved")],
+            )
+            .offset(100.0, 60.0, swiftly_ui::Motion::Instant),
+        ],
+    )
+    .frame(Some(400.0), Some(300.0), Alignment::TOP_LEADING)
+}
+
+#[test]
+fn a_moved_node_is_met_where_it_is_drawn() {
+    let env = Env::new(swiftly_layout::Size::new(400.0, 300.0), 1.0, Idiom::Desktop);
+    let scene = Scene {
+        menu: MenuController::new(),
+    };
+    let mut ui = Ui::new(moved, scene, env, Cx::deterministic());
+    let _ = ui.frame(0.0);
+    let _ = ui.frame(1000.0);
+    assert_eq!(ui.frame_of("moved"), Some([100.0, 60.0, 40.0, 40.0]));
+    let mut tapped = |x: f32, y: f32, now: f64| {
+        ui.touch_down(x, y, now);
+        ui.touch_up(x, y, now + 40.0);
+        let taps: Vec<Action> = ui
+            .take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                UiEvent::Tap(a) => Some(a),
+                _ => None,
+            })
+            .collect();
+        taps
+    };
+    assert_eq!(tapped(120.0, 80.0, 1010.0), [Action::from("moved")]);
+    assert_eq!(tapped(20.0, 20.0, 2010.0), [Action::from("still")]);
+    assert!(tapped(120.0, 20.0, 3010.0).is_empty());
+}

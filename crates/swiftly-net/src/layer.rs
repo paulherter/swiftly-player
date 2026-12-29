@@ -18,6 +18,9 @@
 //! * **Retry with jitter** for GET only: transient network failures and 408/429/502/503/504,
 //!   `Retry-After` honoured (capped), exponential backoff with jitter.
 //! * **Total deadline** per request including retries.
+//! * **Rationed addresses** ([`RequestOptions::rationed`]): a server that counts calls. A 429 holds every rationed
+//!   call to the host for as long as the server says (what somebody waits for goes on afterwards, the rest is
+//!   answered 429 without a call), and background work stays well below the server's count.
 //! * **Conditional requests.** A GET whose earlier answer carried `ETag`/`Last-Modified` is sent
 //!   with `If-None-Match`/`If-Modified-Since`; a 304 is turned back into the stored 200. Servers
 //!   that never send validators (most Jellyfin JSON) are never asked conditionally.
@@ -87,6 +90,8 @@ pub struct RequestOptions {
     pub retry: bool,
     /// Use `If-None-Match`/`If-Modified-Since` when a validator is known (GET only).
     pub conditional: bool,
+    /// The server counts these calls and refuses them with 429 (GET only): see the module text.
+    pub rationed: bool,
 }
 
 impl Default for RequestOptions {
@@ -96,6 +101,7 @@ impl Default for RequestOptions {
             dedup: true,
             retry: true,
             conditional: true,
+            rationed: false,
         }
     }
 }
@@ -129,6 +135,11 @@ impl<F: Future> Future for Scoped<F> {
         AMBIENT.with(|a| a.set(previous));
         out
     }
+}
+
+/// The options of the [`scoped`] pass this thread is in (the defaults outside of one).
+pub fn scoped_options() -> RequestOptions {
+    AMBIENT.with(Cell::get).unwrap_or_default()
 }
 
 /// Runs `future` so that every request it sends through a [`LayeredTransport`] uses `options`.
@@ -430,6 +441,94 @@ impl Drop for Acquire {
     }
 }
 
+// ------------------------------------------------------------- the ration
+
+/// How many calls the lower classes may add to what the host already got: in ten seconds and in a minute. Servers count
+/// per account and minute (120 is usual), so work nobody waits for leaves the larger part to what somebody taps.
+const BACKGROUND_RATION: (usize, usize) = (20, 40);
+/// The same for what stands around the thing somebody asked for. It counts only for a host that has refused a call: most
+/// servers count nothing, and nobody should miss a thing there.
+const PREFETCH_RATION: (usize, usize) = (60, 100);
+/// The longest a server may hold the calls back.
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+/// The pause after a 429 that names none.
+const PLAIN_PAUSE: Duration = Duration::from_secs(5);
+/// The longest pause a call sits through. A longer one is answered at once, so a page can say so instead of staying blank.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// How often one call waits for a pause to end before its caller gets the 429.
+const PAUSES: u32 = 3;
+
+/// The calls of one host that counts them.
+#[derive(Default)]
+struct Ration {
+    paused_until: Option<Instant>,
+    /// It refused a call since the app started: it counts.
+    counts: bool,
+    sent: std::collections::VecDeque<Instant>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Leave {
+    Go,
+    Wait(Duration),
+    Refused,
+}
+
+impl Ration {
+    fn ask(&mut self, priority: Priority, now: Instant) -> Leave {
+        let waited_for = priority >= Priority::Normal;
+        if let Some(left) = self
+            .paused_until
+            .and_then(|until| until.checked_duration_since(now))
+            .filter(|left| !left.is_zero())
+        {
+            return if waited_for {
+                Leave::Wait(left)
+            } else {
+                Leave::Refused
+            };
+        }
+        let age = |t: &Instant| now.saturating_duration_since(*t);
+        while self
+            .sent
+            .front()
+            .is_some_and(|t| age(t) >= Duration::from_secs(60))
+        {
+            self.sent.pop_front();
+        }
+        if !waited_for {
+            let (burst, minute) = if priority == Priority::Prefetch {
+                if !self.counts {
+                    self.sent.push_back(now);
+                    return Leave::Go;
+                }
+                PREFETCH_RATION
+            } else {
+                BACKGROUND_RATION
+            };
+            let recent = self
+                .sent
+                .iter()
+                .rev()
+                .take_while(|t| age(t) < Duration::from_secs(10))
+                .count();
+            if recent >= burst || self.sent.len() >= minute {
+                return Leave::Refused;
+            }
+        }
+        self.sent.push_back(now);
+        Leave::Go
+    }
+
+    fn pause(&mut self, how_long: Duration, now: Instant) {
+        self.counts = true;
+        let until = now + how_long;
+        if self.paused_until.is_none_or(|t| t < until) {
+            self.paused_until = Some(until);
+        }
+    }
+}
+
 // ------------------------------------------------------------ validators
 
 struct Validated {
@@ -486,6 +585,7 @@ struct Core {
     metrics: Mutex<Option<Arc<dyn NetMetrics>>>,
     flights: Mutex<HashMap<String, FlightEntry>>,
     gates: Mutex<HashMap<String, Arc<Gate>>>,
+    rations: Mutex<HashMap<String, Arc<Mutex<Ration>>>>,
     validators: Mutex<Validators>,
     flight_ids: AtomicU64,
     jitter: AtomicU64,
@@ -506,6 +606,10 @@ impl Core {
                 Gate::new(self.config.max_per_host, self.config.visible_reserve)
             }),
         )
+    }
+
+    fn ration(&self, host: &str) -> Arc<Mutex<Ration>> {
+        Arc::clone(lock(&self.rations).entry(host.to_string()).or_default())
     }
 
     /// A number in `[lo, hi]` from a xorshift stream; spreads retries, needs no crate.
@@ -557,6 +661,7 @@ impl<T: HttpTransport + 'static> LayeredTransport<T> {
                 metrics: Mutex::new(None),
                 flights: Mutex::new(HashMap::new()),
                 gates: Mutex::new(HashMap::new()),
+                rations: Mutex::new(HashMap::new()),
                 validators: Mutex::new(Validators::default()),
                 flight_ids: AtomicU64::new(1),
                 jitter: AtomicU64::new(seed),
@@ -653,7 +758,7 @@ impl<T: HttpTransport + 'static> LayeredTransport<T> {
 
 impl<T: HttpTransport + 'static> HttpTransport for LayeredTransport<T> {
     fn send(&self, request: HttpRequest) -> impl Future<Output = Answer> + Send {
-        let options = AMBIENT.with(Cell::get).unwrap_or_default();
+        let options = scoped_options();
         self.start(request, options)
     }
 
@@ -737,7 +842,8 @@ impl Drop for FlightGuard {
 
 fn transient(answer: &Answer) -> bool {
     match answer {
-        Ok(r) => matches!(r.status, 408 | 429 | 502 | 503 | 504),
+        // A server that is starting takes longer than the retries here: the page says so and asks again by itself.
+        Ok(r) => matches!(r.status, 408 | 429 | 502 | 503 | 504) && !crate::says_starting(r),
         Err(ErrorKind::Network { code }) => !matches!(
             *code,
             url_error::CANCELLED
@@ -775,19 +881,20 @@ async fn run<T: HttpTransport + 'static>(
 ) -> Answer {
     let started = Instant::now();
     let mut guard = guard;
-    let work = attempts(&core, &inner, &request, &host, options, &priority, started);
-    let deadline = core.timer.sleep(core.config.deadline);
-    let outcome = match select(Box::pin(work), deadline).await {
-        Either::Left((answer, _)) => answer,
-        Either::Right(((), _)) => (
-            Err(ErrorKind::Network {
-                code: url_error::TIMED_OUT,
-            }),
-            1,
-            Duration::ZERO,
-        ),
+    let call = Call {
+        core: &core,
+        inner: &inner,
+        request: &request,
+        host: &host,
+        options,
+        priority: &priority,
+        started,
     };
-    let (answer, tries, queued) = outcome;
+    let (answer, tries, queued) = if options.rationed && matches!(request.method, Method::Get) {
+        rationed(&call).await
+    } else {
+        within_deadline(&call).await
+    };
     if let Some(g) = guard.as_mut() {
         g.done = true;
     }
@@ -813,15 +920,93 @@ async fn run<T: HttpTransport + 'static>(
     answer
 }
 
-async fn attempts<T: HttpTransport + 'static>(
-    core: &Core,
-    inner: &Arc<T>,
-    request: &HttpRequest,
-    host: &str,
+/// What one request is sent with.
+struct Call<'a, T> {
+    core: &'a Core,
+    inner: &'a Arc<T>,
+    request: &'a HttpRequest,
+    host: &'a str,
     options: RequestOptions,
-    priority: &Arc<AtomicU8>,
+    priority: &'a Arc<AtomicU8>,
     started: Instant,
+}
+
+/// The tries of one request, all of them within the deadline.
+async fn within_deadline<T: HttpTransport + 'static>(
+    call: &Call<'_, T>,
 ) -> (Answer, u32, Duration) {
+    let deadline = call.core.timer.sleep(call.core.config.deadline);
+    match select(Box::pin(attempts(call)), deadline).await {
+        Either::Left((answer, _)) => answer,
+        Either::Right(((), _)) => (
+            Err(ErrorKind::Network {
+                code: url_error::TIMED_OUT,
+            }),
+            1,
+            Duration::ZERO,
+        ),
+    }
+}
+
+/// A request to a host that counts its calls: it goes out when the host takes calls, and a 429 holds the ones after it
+/// back. The time a pause takes is not part of the deadline (the server named it).
+async fn rationed<T: HttpTransport + 'static>(call: &Call<'_, T>) -> (Answer, u32, Duration) {
+    let ration = call.core.ration(call.host);
+    let mut tries = 0;
+    let mut queued = Duration::ZERO;
+    let mut pauses = 0;
+    loop {
+        let priority = Priority::from_u8(call.priority.load(Ordering::Relaxed));
+        let leave = lock(&ration).ask(priority, Instant::now());
+        match leave {
+            Leave::Wait(left) if pauses < PAUSES && left <= PATIENCE => {
+                pauses += 1;
+                call.core.timer.sleep(left).await;
+                queued += left;
+                continue;
+            }
+            Leave::Wait(_) | Leave::Refused => {
+                return (Ok(too_many_calls(call.request)), tries, queued);
+            }
+            Leave::Go => {}
+        }
+        let (answer, t, q) = within_deadline(call).await;
+        tries += t;
+        queued += q;
+        if !answer.as_ref().is_ok_and(|r| r.status == 429) {
+            return (answer, tries, queued);
+        }
+        let pause = retry_after(&answer, LONGEST_PAUSE)
+            .map_or(PLAIN_PAUSE, |d| d.max(Duration::from_secs(1)));
+        lock(&ration).pause(pause, Instant::now());
+        if pauses >= PAUSES || !call.options.retry {
+            return (answer, tries, queued);
+        }
+        // Round again: what somebody waits for waits out the pause, the rest gets the 429.
+    }
+}
+
+/// The answer of a call that was not sent because the host takes none now.
+fn too_many_calls(request: &HttpRequest) -> HttpResponse {
+    HttpResponse {
+        status: 429,
+        headers: Vec::new(),
+        body: Vec::new(),
+        url: Some(request.url.clone()),
+        elsewhere: false,
+    }
+}
+
+async fn attempts<T: HttpTransport + 'static>(call: &Call<'_, T>) -> (Answer, u32, Duration) {
+    let Call {
+        core,
+        inner,
+        request,
+        host,
+        options,
+        priority,
+        started,
+    } = *call;
     let idempotent = matches!(request.method, Method::Get);
     let gate = core.gate(host);
     let vkey = (options.conditional
@@ -890,7 +1075,14 @@ async fn attempts<T: HttpTransport + 'static>(
             }
         }
 
-        if idempotent && options.retry && tries <= core.config.max_retries && transient(&answer) {
+        // A rationed call that was refused waits in `rationed`, not here.
+        let refused = options.rationed && answer.as_ref().is_ok_and(|r| r.status == 429);
+        if idempotent
+            && options.retry
+            && !refused
+            && tries <= core.config.max_retries
+            && transient(&answer)
+        {
             let backoff = core.config.retry_base * 2u32.saturating_pow(tries - 1);
             let delay = retry_after(&answer, core.config.retry_after_cap)
                 .unwrap_or_else(|| core.jittered(backoff));
@@ -904,5 +1096,54 @@ async fn attempts<T: HttpTransport + 'static>(
             continue;
         }
         return (answer, tries, queued);
+    }
+}
+
+#[cfg(test)]
+mod ration_tests {
+    use super::*;
+
+    #[test]
+    fn work_nobody_waits_for_leaves_most_of_the_minute_free() {
+        let start = Instant::now();
+        let mut ration = Ration::default();
+        let mut gone = 0;
+        // A minute of asking twenty times a second.
+        for tick in 0..1200u64 {
+            let now = start + Duration::from_millis(tick * 49);
+            if ration.ask(Priority::Background, now) == Leave::Go {
+                gone += 1;
+            }
+        }
+        assert_eq!(gone, 40);
+        // The tapped title still goes out, and what stands around it until the server has said that it counts.
+        let now = start + Duration::from_secs(59);
+        assert_eq!(ration.ask(Priority::Visible, now), Leave::Go);
+        for _ in 0..200 {
+            assert_eq!(ration.ask(Priority::Prefetch, now), Leave::Go);
+        }
+        ration.pause(Duration::from_secs(1), now);
+        let after = now + Duration::from_secs(1);
+        assert_eq!(ration.ask(Priority::Prefetch, after), Leave::Refused);
+        assert_eq!(ration.ask(Priority::Visible, after), Leave::Go);
+    }
+
+    #[test]
+    fn a_pause_holds_everything_and_ends_when_the_server_said() {
+        let start = Instant::now();
+        let mut ration = Ration::default();
+        ration.pause(Duration::from_secs(9), start);
+        // A shorter word that comes later does not end it early.
+        ration.pause(Duration::from_secs(1), start);
+        let now = start + Duration::from_secs(4);
+        assert_eq!(ration.ask(Priority::Background, now), Leave::Refused);
+        assert_eq!(
+            ration.ask(Priority::Visible, now),
+            Leave::Wait(Duration::from_secs(5))
+        );
+        assert_eq!(
+            ration.ask(Priority::Background, start + Duration::from_secs(9)),
+            Leave::Go
+        );
     }
 }

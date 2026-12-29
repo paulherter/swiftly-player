@@ -5,6 +5,7 @@ use swiftly_accounts::{MemorySecretStore, SecretRead, SecretStore};
 use swiftly_licence::codes;
 use swiftly_licence::device::{DeviceClass, DeviceId, DeviceKey, DeviceKeyError, KEY_NAME};
 use swiftly_licence::key::{Reason, Trust, read};
+use swiftly_licence::wire::AskingApp;
 
 use crate::shop::{self, DAY};
 
@@ -190,6 +191,17 @@ fn a_code_is_read_however_it_is_typed_but_only_from_our_link() {
     assert_eq!(codes::display("ABCD0123"), "ABCD-0123");
     assert_eq!(
         codes::from_text(&codes::qr_text("ABCD0123")).as_deref(),
+        Some("ABCD0123")
+    );
+    // The camera opens the app that shows the code.
+    let of = |app| codes::qr_text_of(app, "ABCD0123");
+    assert_eq!(of(AskingApp::Player), codes::qr_text("ABCD0123"));
+    assert_eq!(
+        of(AskingApp::Music),
+        "https://swiftlyplayer.com/t/music#ABCD0123"
+    );
+    assert_eq!(
+        codes::from_text(&of(AskingApp::Music)).as_deref(),
         Some("ABCD0123")
     );
 }

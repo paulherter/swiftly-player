@@ -281,9 +281,12 @@ struct LoginAddressPage: View {
                 loginField($address, icon: "globe", placeholder: "Adresse", address: true) { connect(headers) }
                     .onChange(of: address) { _, v in send(.editAddress(text: v)) }
                     .padding(.top, Gap.block).swiftlyShake(on: s.shake)
+                    .formFirstField(while: headers.isEmpty)
                 SwiftlyLoginText(s.error, role: .error, look: .app)
             }
+            // Opened over the keyboard, its fields come up above the button instead of standing behind it.
             AdvancedSection(rows: $headers, intro: s.headersIntro).padding(.top, Gap.small)
+                .formFirstField(while: !headers.isEmpty)
         } dock: {
             LoginDock.primary("Verbinden", busy: s.working) { connect(headers) }
         }

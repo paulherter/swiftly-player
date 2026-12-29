@@ -46,10 +46,10 @@ settings:
     # The counter applies per version (iOS, iPadOS, tvOS), so it restarts at 1 for a new version.
     # Before resetting it, check the highest build number already uploaded for
     # that version on all platforms in App Store Connect.
-    CURRENT_PROJECT_VERSION: "12"
+    CURRENT_PROJECT_VERSION: "40"
     # The one exception: Mac builds must be higher than every build ever uploaded for the Mac
-    # app, across versions (Apple TN2420). Highest Mac build so far: 59. Keep it above that.
-    "CURRENT_PROJECT_VERSION[sdk=macosx*]": "64"
+    # app, across versions (Apple TN2420). Highest Mac build so far: 64. Keep it above that.
+    "CURRENT_PROJECT_VERSION[sdk=macosx*]": "70"
     # Same identifier as in the free-account days: Apple converted the personal
     # team into the paid one instead of creating a second one.
     DEVELOPMENT_TEAM: 63L6TSM2Y9
@@ -113,9 +113,9 @@ targets:
         # iPad Pro does not need the key, according to Apple.
         CADisableMinimumFrameDurationOnPhone: true
         CFBundleDevelopmentRegion: en
-        CFBundleDisplayName: Swiftly
+        CFBundleDisplayName: Swiftly Player
         CFBundleShortVersionString: $(MARKETING_VERSION)
-        # The link of a scanned code (`swiftly://t#…`). Without the switch `SWIFTLY_SHARE_FLAG` the app only comes to the front.
+        # The link of a scanned code (`swiftly://t#…`). Without sharing (`SWIFTLY_SHARE_FLAG`) the app only comes to the front.
         CFBundleURLTypes:
           - CFBundleURLName: de.paulherter.swiftly
             CFBundleURLSchemes:
@@ -190,6 +190,8 @@ targets:
         LSApplicationCategoryType: public.app-category.entertainment
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SwiftlyCommit: $(SWIFTLY_COMMIT)
+        # Set only in the Mac app outside the App Store; `mac-dmg.sh` refuses a build without it.
+        SwiftlyDirectBuild: $(SWIFTLY_DIRECT_FLAG)
         # **Tips restore the supporter status from the purchase history.** The tips
         # are consumables, and without this key `Transaction.all` leaves finished
         # consumables out, so a reinstall or a new device would forget the supporter.
@@ -200,8 +202,6 @@ targets:
         # The Rust core (`Packages/SwiftlyCore`) is built for arm64 only. A generic build must not ask
         # for x86_64; Intel simulators are gone. Open for the Mac before release: add an x86_64 slice.
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-        # The texts of connecting devices are a file of their own; only a Debug build with the switch takes it (below).
-        EXCLUDED_SOURCE_FILE_NAMES: Share.xcstrings
         PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly
         # iPhone and iPad. The former reasons to exclude iPad are resolved:
         # PortraitUpsideDown is in the orientations above, and views read their
@@ -235,7 +235,16 @@ targets:
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-NeonNight AppIcon-Halloween AppIcon-Winter AppIcon-LookSunset AppIcon-LookAurora AppIcon-LookIce AppIcon-LookEmber AppIcon-LookGold AppIcon-LookEmerald AppIcon-LookSilver"
         # Without entitlements the keychain refuses writes (-34018) and the
         # login would be lost on every launch.
-        CODE_SIGN_ENTITLEMENTS: Sources/iOS/Swiftly.entitlements
+        # With connecting devices, the code scanned by the camera opens the app (Associated Domains).
+        SHARE_RIGHTS_: Sources/iOS/Swiftly.entitlements
+        SHARE_RIGHTS_SWIFTLY_SHARE: Sources/iOS/SwiftlyShare.entitlements
+        CODE_SIGN_ENTITLEMENTS: "$(SHARE_RIGHTS_$(SWIFTLY_SHARE_FLAG))"
+        # Connecting devices, in every build; needs a core with the feature `share` (the disk image: `share-mac`).
+        # `SWIFTLY_SHARE_FLAG=` on the command line leaves it out.
+        SWIFTLY_SHARE_FLAG: SWIFTLY_SHARE
+        SHARE_LEFT_OUT_: Share.xcstrings
+        SHARE_LEFT_OUT_SWIFTLY_SHARE: ""
+        EXCLUDED_SOURCE_FILE_NAMES: "$(SHARE_LEFT_OUT_$(SWIFTLY_SHARE_FLAG))"
       configs:
         # Hot reload (InjectionLite): Debug only. `-interposable` lets injected code replace final and struct methods;
         # EMIT_FRONTEND_COMMAND_LINES makes the build log hold the compile commands InjectionLite replays.
@@ -243,11 +252,10 @@ targets:
           OTHER_LDFLAGS: ["$(inherited)", "-Xlinker", "-interposable"]
           EMIT_FRONTEND_COMMAND_LINES: "YES"
           # Hot reload is off by default (see HotReload.swift): interactive use passes SWIFTLY_HOT_FLAG=SWIFTLY_HOT.
-          # Connecting devices is off as well: SWIFTLY_SHARE_FLAG=SWIFTLY_SHARE, with a core built with the feature `share`.
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(SWIFTLY_HOT_FLAG) $(SWIFTLY_SHARE_FLAG)"
-          SHARE_LEFT_OUT_: Share.xcstrings
-          SHARE_LEFT_OUT_SWIFTLY_SHARE: ""
-          EXCLUDED_SOURCE_FILE_NAMES: "$(SHARE_LEFT_OUT_$(SWIFTLY_SHARE_FLAG))"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(SWIFTLY_HOT_FLAG) $(SWIFTLY_SHARE_FLAG) $(SWIFTLY_DIRECT_FLAG)"
+        # The Mac app outside the App Store (Werkzeuge/mac-dmg.sh): SWIFTLY_DIRECT_FLAG=SWIFTLY_DIRECT, see DirectMac.swift.
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(SWIFTLY_SHARE_FLAG) $(SWIFTLY_DIRECT_FLAG)"
 
   Swiftly-tvOS:
     type: application
@@ -325,6 +333,7 @@ targets:
       - path: Sources/Shared/GridJump.swift
       # The flow around a purchase (looks panel, sheet, thank-you page) and SupportChoice.
       - path: Sources/Shared/SupportFlow.swift
+      - path: Sources/Shared/SupportLooks.swift
       - path: Sources/Shared/Keychain.swift
       - path: Sources/Shared/Marks.swift
       - path: Sources/Shared/Routes.swift
@@ -423,6 +432,8 @@ targets:
       - path: Sources/Shared/Version.swift
       # "Support Swiftly": StoreKit, watch time and when to ask; views per platform.
       - path: Sources/Shared/SupportModel.swift
+      - path: Sources/Shared/DirectMac.swift
+      - path: Sources/Shared/PassedOn.swift
       # Connecting devices, empty without the switch `SWIFTLY_SHARE_FLAG`.
       - path: Sources/Shared/ShareRun.swift
       - path: Sources/Shared/LibraryModel.swift
@@ -455,6 +466,7 @@ targets:
       - path: Sources/Shared/ReportRoute.swift
       - path: Sources/Shared/CoreAetherPort.swift
       - path: Sources/Shared/CorePlaybackBackend.swift
+      - path: Sources/Shared/PlayerComeBack.swift
       - path: Sources/Shared/VersionKeeping.swift
       - path: Sources/Shared/PlanFromCore.swift
       - path: Sources/Shared/HardwareAV1.swift
@@ -525,7 +537,7 @@ targets:
         # Not via `options.developmentLanguage`: that is the project's source
         # language and stays German.
         CFBundleDevelopmentRegion: en
-        CFBundleDisplayName: Swiftly
+        CFBundleDisplayName: Swiftly Player
         # The app's typeface (Inter, variable): `Font.app` uses it.
         UIAppFonts:
           - InterVariable.ttf
@@ -596,7 +608,11 @@ targets:
         # The Rust core (`Packages/SwiftlyCore`) is built for arm64 only. A generic build must not ask
         # for x86_64; Intel simulators are gone. Open for the Mac before release: add an x86_64 slice.
         "EXCLUDED_ARCHS[sdk=appletvsimulator*]": x86_64
-        EXCLUDED_SOURCE_FILE_NAMES: Share.xcstrings
+        # Connecting devices, as on the iPhone.
+        SWIFTLY_SHARE_FLAG: SWIFTLY_SHARE
+        SHARE_LEFT_OUT_: Share.xcstrings
+        SHARE_LEFT_OUT_SWIFTLY_SHARE: ""
+        EXCLUDED_SOURCE_FILE_NAMES: "$(SHARE_LEFT_OUT_$(SWIFTLY_SHARE_FLAG))"
         PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly
         # Same reason as on iOS: without the access group the keychain refuses
         # writes (-34018) and the login would be lost on every launch.
@@ -611,11 +627,9 @@ targets:
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: ""
       configs:
         Debug:
-          # Connecting devices, off as on the iPhone: SWIFTLY_SHARE_FLAG=SWIFTLY_SHARE with a core built with the feature `share`.
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(SWIFTLY_SHARE_FLAG)"
-          SHARE_LEFT_OUT_: Share.xcstrings
-          SHARE_LEFT_OUT_SWIFTLY_SHARE: ""
-          EXCLUDED_SOURCE_FILE_NAMES: "$(SHARE_LEFT_OUT_$(SWIFTLY_SHARE_FLAG))"
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(SWIFTLY_SHARE_FLAG)"
 
   # The row above the app icon on the Apple TV home screen.
   #
@@ -827,6 +841,8 @@ targets:
       - path: Sources/Shared/Version.swift
       # "Support Swiftly": StoreKit, watch time and when to ask; views per platform.
       - path: Sources/Shared/SupportModel.swift
+      - path: Sources/Shared/DirectMac.swift
+      - path: Sources/Shared/PassedOn.swift
       # Empty without the switch `SWIFTLY_SHARE_FLAG`, which this target never gets.
       - path: Sources/Shared/ShareRun.swift
       # Series, seasons and episodes in memory - shared once instead of built
@@ -875,8 +891,8 @@ targets:
       - path: Sources/Shared/WhatsNewSheet.swift
       # The supporter views: the same files as on iPhone.
       - path: Sources/Shared/SupportFlow.swift
+      - path: Sources/Shared/SupportLooks.swift
       - path: Sources/Shared/SupportGrowSheet.swift
-      - path: Sources/Shared/SupportProfileParts.swift
       - path: Sources/Shared/PlayButton.swift
       - path: Sources/Shared/RecentSearchesHeader.swift
       - path: Sources/Shared/LookAccentDots.swift
@@ -954,6 +970,7 @@ targets:
       - path: Sources/Shared/ReportRoute.swift
       - path: Sources/Shared/CoreAetherPort.swift
       - path: Sources/Shared/CorePlaybackBackend.swift
+      - path: Sources/Shared/PlayerComeBack.swift
       - path: Sources/Shared/VersionKeeping.swift
       - path: Sources/Shared/PlanFromCore.swift
       - path: Sources/Shared/HardwareAV1.swift
@@ -1189,6 +1206,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly.gates
+        SWIFTLY_SHARE_FLAG: SWIFTLY_SHARE
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "1"
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
@@ -1277,6 +1295,10 @@ schemes:
       targets:
         Swiftly-iOS: all
         SwiftlyGates-iOS: [test]
+    run:
+      config: Debug
+      # For runs from Xcode. `xcodebuild test` does not hand it to the simulator; the purchase tests skip themselves then.
+      storeKitConfiguration: StoreKit/Swiftly.storekit
     test:
       config: Debug
       targets:

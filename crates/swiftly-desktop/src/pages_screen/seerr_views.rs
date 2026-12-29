@@ -701,11 +701,16 @@ pub(crate) fn search_block(
     (!kids.is_empty()).then(|| Node::vstack(Align::Start, Some(0.0), kids))
 }
 
+/// The room between `LIB_TOP` and the first rail's title.
+pub(crate) const RAILS_AIR: f32 = 23.1;
+
 /// The discover rails of the empty search page (`DiscoverView`): a heading and a row of tiles each, keys `rail-{r}:{i}`.
+/// `air` is the room above the first title.
 pub(crate) fn discover_rails(
     k: &Kit,
     rails: &swiftly_vm::SeerrDiscoverRails,
     own: &Own,
+    air: f32,
 ) -> Option<Node> {
     let kids: Vec<Node> = rails
         .rails
@@ -735,9 +740,9 @@ pub(crate) fn discover_rails(
         })
         .collect();
     (!kids.is_empty()).then(|| {
-        // Measured against Catalyst build 61 with Onest as the one face: the first title 23.1 under the page's top, the rails
+        // Measured against Catalyst build 61 with Onest as the one face: the first title [`RAILS_AIR`] under `LIB_TOP`, the rails
         // 27.8 apart (their hover room included; the pictures 1.5 nearer their title, see `segment_row`).
-        Node::vstack(Align::Start, Some(27.8), kids).padding(ins(23.1, 0.0, 0.0, 0.0))
+        Node::vstack(Align::Start, Some(27.8), kids).padding(ins(air, 0.0, 0.0, 0.0))
     })
 }
 
@@ -1735,58 +1740,51 @@ fn settled(rows: Vec<Node>, key: &str) -> Vec<Node> {
     ]
 }
 
-/// The width of the management column in the profile place: `Theme.readWidth` (700) holds the page margin of both sides
-/// (`ManagementHubView`: `.frame(maxWidth: readWidth)` around the padded page), so the tab line and the cards are 644 wide.
+/// The width of the management column in the settings window: `Theme.readWidth` (700) holds the page margin of both sides
+/// (`ManagementHubView`: `.frame(maxWidth: readWidth)` around the padded page).
 pub(crate) fn place_column_width(window_w: f32) -> f32 {
     window_w.min(swiftly_design::tokens_generated::desktop::SIZE_READ_WIDTH)
         - 2.0 * crate::forms::PLACE_MARGIN
 }
 
-/// The width of the management page's lists: the reading column with the page margin inside it, in the profile place and on a
-/// page of its own alike.
+/// The margin of the management page as a page of its own.
+const HUB_MARGIN: f32 = 28.0;
+
+/// The width of the management page's lists: the reading column with the page margin inside it.
 fn hub_width(k: &Kit) -> f32 {
-    place_column_width(k.env.size.w)
+    if crate::forms::in_place_build() {
+        place_column_width(k.env.size.w)
+    } else {
+        k.env
+            .size
+            .w
+            .min(swiftly_design::tokens_generated::desktop::SIZE_READ_WIDTH)
+            - 2.0 * HUB_MARGIN
+    }
 }
 
-/// The same frame in the profile place (Catalyst `ManagementHubView` in `PadProfile`'s right column): the big place
-/// title (33) at the place's page top, the tab row, the section. The column the host hands over is the place's right
-/// column, so the paddings are the place's (28 at the sides, 64 from the top).
-fn place_hub_frame(
-    k: &Kit,
-    title: &str,
-    tabs: &[(String, bool)],
-    prefix: &str,
-    content: Vec<Node>,
-) -> Node {
-    let w = hub_width(k);
-    let mut kids = vec![crate::forms::place_pane_title(k.cx, title)];
+/// The management page in the settings window: the window has its title and the way back; here are the tab row and the
+/// section over the page's width.
+fn place_hub_frame(k: &Kit, tabs: &[(String, bool)], prefix: &str, content: Vec<Node>) -> Node {
+    use swiftly_ui::window_rows::metric;
+    let mut kids = Vec::new();
     if !tabs.is_empty() {
         kids.push(crate::forms::page_tabs(k.cx, tabs, prefix).padding(ins(
-            PLACE_TABS_TOP,
             0.0,
             0.0,
+            PLACE_SECTION_TOP,
             0.0,
         )));
     }
-    kids.push(
-        wide(
-            Node::vstack(Align::Start, Some(0.0), content),
-            Alignment::TOP_LEADING,
-        )
-        .padding(ins(PLACE_SECTION_TOP, 0.0, 0.0, 0.0)),
-    );
+    kids.push(wide(
+        Node::vstack(Align::Start, Some(0.0), content),
+        Alignment::TOP_LEADING,
+    ));
     Node::vstack(Align::Start, Some(0.0), kids)
-        .frame(Some(w), None, Alignment::TOP_LEADING)
-        .padding(ins(
-            crate::forms::PLACE_TOP_PAGE,
-            crate::forms::PLACE_MARGIN,
-            0.0,
-            crate::forms::PLACE_MARGIN,
-        ))
+        .frame(Some(hub_width(k)), None, Alignment::TOP_LEADING)
+        .padding(ins(metric::PAGE_TOP, metric::PAGE, 0.0, metric::PAGE))
 }
 
-/// The gap between the place title's line and the tab row.
-pub(crate) const PLACE_TABS_TOP: f32 = 12.5;
 /// The gap between the tab row and the section.
 pub(crate) const PLACE_SECTION_TOP: f32 = 16.0;
 
@@ -1800,7 +1798,7 @@ fn hub_frame(
     content: Vec<Node>,
 ) -> Node {
     if crate::forms::in_place_build() {
-        return place_hub_frame(k, title, tabs, prefix, content);
+        return place_hub_frame(k, tabs, prefix, content);
     }
     let mut column = Vec::new();
     if !tabs.is_empty() {
@@ -1817,7 +1815,7 @@ fn hub_frame(
     ));
     let column = Node::vstack(Align::Start, Some(0.0), column)
         .frame(Some(hub_width(k)), None, Alignment::TOP_LEADING)
-        .padding(ins(0.0, crate::forms::PLACE_MARGIN, 0.0, 0.0));
+        .padding(ins(0.0, HUB_MARGIN, 0.0, 0.0));
     Node::vstack(
         Align::Start,
         Some(18.0),
@@ -1931,7 +1929,7 @@ pub(crate) fn requests_page(
             let (r, own) = data.as_ref();
             let mut kids: Vec<Node> = Vec::new();
             // `MacSeerrRails` pads its block by `xl + sm` (32); `discover_rails` carries 30 of it.
-            kids.extend(discover_rails(k, r, own));
+            kids.extend(discover_rails(k, r, own, RAILS_AIR));
             // The rails bring their own margin at the sides (`segment_row`); the list takes the same one, as in Verwaltung
             // (`SeerrRequestsPlace`: `RequestsView` brings it itself, F-290).
             let w = hub_width(k);
@@ -2188,7 +2186,7 @@ const ARRIVAL_CARD_H: f32 = 90.0;
 /// The Mac's card (`DesktopArrival.card`): 84 high, a 40 x 60 cover.
 const MAC_CARD_H: f32 = 84.0;
 /// `Theme.cornerCard`, `ArrivalMotion.peek` and `ArrivalMotion.closedRoom`.
-const MAC_CARD_RADIUS: f32 = 26.0;
+const MAC_CARD_RADIUS: f32 = swiftly_ui::corner::CARD;
 const MAC_PEEK: f32 = 12.0;
 const MAC_CLOSED_ROOM: f32 = 8.0;
 const OPEN_GAP: f32 = 8.0;
@@ -3871,7 +3869,7 @@ fn issue_row(k: &Kit, r: &swiftly_vm::SeerrIssueRow) -> Node {
 
 /// The reading column of an opened request or report (`Theme.readWidth` with the page margin on both sides).
 fn detail_width(k: &Kit) -> f32 {
-    place_column_width(k.env.size.w)
+    hub_width(k)
 }
 
 /// A page over the list (`RequestDetailView`, `IssueDetailView`): the title with the way back over `body` in the reading column.
@@ -3903,12 +3901,11 @@ fn detail_page(k: &Kit, title: &str, body: Option<Node>, strength: u8) -> Node {
             .key("detail-scroll");
         fill_frame(scroll, Alignment::TOP_LEADING)
             .overlay(
-                crate::detail_screen::top_bar_share(
+                crate::detail_screen::top_bar(
                     k,
                     title,
                     crate::home::HeadBar::subpage(strength),
                     None,
-                    false,
                 ),
                 Alignment::TOP,
             )
@@ -3983,7 +3980,7 @@ fn detail_button(k: &Kit, label: &str, key: &str, primary: bool) -> Node {
     } else {
         (
             44.0,
-            swiftly_design::tokens_generated::desktop::RADIUS_CONTROL,
+            swiftly_ui::corner::CONTROL,
             15.0,
             color::TEXT_PRIMARY,
             color(color::SURFACE_CONTROL),
@@ -4141,7 +4138,7 @@ fn request_card(k: &Kit, c: &swiftly_vm::SeerrRequestCard, id: i64) -> Node {
                     Node::rect(
                         color(color::SURFACE_GROUP),
                         // `CardView`: `radius.card`.
-                        swiftly_design::tokens_generated::touch::RADIUS_CARD,
+                        swiftly_ui::corner::CARD,
                     ),
                     Alignment::CENTER,
                 ),
@@ -4292,10 +4289,7 @@ fn issue_thread(k: &Kit, d: &swiftly_vm::SeerrIssueDetail, b: &AdminBody) -> Nod
             )
             .padding(ins(8.0, 12.0, 8.0, 12.0))
             .background(
-                Node::rect(
-                    color(color::SURFACE_GROUP),
-                    swiftly_design::tokens_generated::desktop::RADIUS_CONTROL,
-                ),
+                Node::rect(color(color::SURFACE_GROUP), swiftly_ui::corner::CONTROL),
                 Alignment::CENTER,
             )
             .key(format!("msg:{}", m.id).as_str())
@@ -4863,7 +4857,10 @@ mod title_page_tests {
         assert!(second[0] > first[0] + first[2] && got[3].is_some());
         assert!(got[4].is_none(), "Extras only holds its place");
         let (one, two) = (got[5].expect("episode 1"), got[6].expect("episode 2"));
-        assert_eq!((one[0], one[2]), (0.0, 756.0));
+        assert_eq!(
+            (one[0], one[2]),
+            (0.0, crate::series_screen::CAT_EPISODE_COLUMN)
+        );
         assert!(one[1] > first[1] && two[1] > one[1]);
         assert!(got[7].is_none(), "only one season shows");
     }
@@ -4988,12 +4985,13 @@ mod issue_page_tests {
         assert!(has_key(&page(&b, &quiet), CARD_RETRY));
     }
 
-    /// F-346: in the profile place an opened report fills the right column only: back and X stand where the place has them.
+    /// In the settings window an opened report fills the page only: back and X stand where the window has them.
     #[test]
-    fn an_opened_report_stands_in_the_places_right_column() {
+    fn an_opened_report_stands_in_the_settings_window() {
         let window = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
         let mut env = window;
-        env.size.w = window.size.w - crate::forms::place_list_width(&window) - 0.5;
+        let page = swiftly_ui::window_rows::page_rect(window.size);
+        env.size = Size::new(page.w, page.h);
         let cx = Cx::deterministic();
         let (art, icons) = (Art::new(&cx), Icons::new(&cx, 1.0));
         let b = body(None);
@@ -5016,11 +5014,17 @@ mod issue_page_tests {
         );
         let _ = u.frame(0.0);
         let [x, y, _, _] = u.frame_of("back").expect("the way back");
-        assert!((x - crate::forms::PLACE_MARGIN).abs() < 0.6, "{x}");
-        assert!((y - crate::forms::PLACE_CLOSE_TOP).abs() < 0.6, "{y}");
-        let [x, y, w, _] = u.frame_of("place:close").expect("the X");
-        assert!((x + w - (env.size.w - 30.5)).abs() < 0.6, "{x} {w}");
-        assert!((y - crate::forms::PLACE_CLOSE_TOP).abs() < 0.6, "{y}");
+        assert!((0.0..crate::forms::PLACE_MARGIN).contains(&x), "{x}");
+        assert!((0.0..crate::forms::COLUMN_BODY_TOP).contains(&y), "{y}");
+        // Where the window has its own.
+        let round = swiftly_ui::window_rows::metric::ROUND.0;
+        let [x, y, w, h] = u.frame_of("place:close").expect("the X");
+        let end = env.size.w - swiftly_ui::window_rows::metric::HEADER_TRAIL;
+        assert!((x + w - end).abs() < 8.0 && w >= round, "{x} {w}");
+        assert!(
+            (y + h / 2.0 - crate::forms::COLUMN_BODY_TOP / 2.0).abs() < 0.6,
+            "{y}"
+        );
     }
 
     /// The page's header names the title; the thread under it does not say it again.
@@ -5259,8 +5263,8 @@ mod request_row_tests {
         let failed = frames(row(true, RowWork::Failed, None), true, &["row:0", "entry"]);
         assert!(failed[1].expect("the entry")[3] > failed[0].expect("the row")[3] + 16.0 + 8.0);
         // A running download reaches from the words to the list's end.
-        assert_eq!(place_column_width(1280.0), 644.0);
-        assert_eq!(place_column_width(600.0), 600.0 - 56.0);
+        assert_eq!(place_column_width(1280.0), 652.0);
+        assert_eq!(place_column_width(600.0), 600.0 - 48.0);
         // An own request keeps its verb under the row.
         let own = frames(
             row(false, RowWork::Idle, None),

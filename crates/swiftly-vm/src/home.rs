@@ -16,7 +16,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::pin::pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use futures_util::future::{AbortHandle, Abortable, maybe_done};
 use swiftly_jellyfin::{ClientConfig, JellyfinClient, Session};
@@ -140,6 +140,8 @@ struct Live<T: HttpTransport + 'static> {
     notice_seq: u64,
     notice_message: Option<String>,
     abort: Option<AbortHandle>,
+    /// The run whose rows are still on their way.
+    running: Option<HomeRun>,
     /// The chosen libraries and collections (`startBibliotheken`), set by the host; empty: no library rows.
     libraries: Vec<swiftly_library::start_libraries::StartLibrary>,
     /// The combined order of fixed, library and collection rows (`startReihenfolge`), set by the host; empty: the old
@@ -151,6 +153,15 @@ struct Live<T: HttpTransport + 'static> {
     libraries_off: Vec<String>,
     /// The titles downloaded to this device, set by the host; shown as the first row while the server does not answer.
     downloaded: Vec<Item>,
+}
+
+impl<T: HttpTransport + 'static> Live<T> {
+    /// The rows of `run` are up, or it was cut off: unless a newer one is on its way, the page can load again.
+    fn run_ended(&mut self, run: HomeRun) {
+        if self.running == Some(run) {
+            self.running = None;
+        }
+    }
 }
 
 struct Inner<T: HttpTransport + 'static> {
@@ -392,6 +403,7 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
             notice_seq: 0,
             notice_message: None,
             abort: None,
+            running: None,
             libraries: Vec::new(),
             row_order: Vec::new(),
             hidden_rails: Vec::new(),
@@ -423,8 +435,23 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
             return;
         };
         let weak = Arc::downgrade(&self.inner);
-        // A burst of events (marking a season watched) reloads once, not once per message.
-        let last = Mutex::new(f64::NEG_INFINITY);
+        let page = Weak::clone(&weak);
+        let pause = crate::reload_pause::ReloadPause::new(&self.inner.host, move |scope| {
+            let Some(inner) = page.upgrade() else {
+                return true;
+            };
+            {
+                let live = inner.live();
+                if live.account.as_ref().map(AccountRef::key).as_ref() != Some(&scope.0) {
+                    return true;
+                }
+                if live.running.is_some() {
+                    return false;
+                }
+            }
+            Inner::start(&inner, true);
+            true
+        });
         cache.watch(move |change| {
             let Some(inner) = weak.upgrade() else {
                 return false;
@@ -433,13 +460,15 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
             | swiftly_cache::CacheChange::WatchlistChanged(scope) = change
             {
                 let own = inner.live().account.as_ref().map(|a| a.key());
-                let now = inner.host.clock.now();
-                let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
-                let edit = matches!(change, swiftly_cache::CacheChange::WatchlistChanged(_));
-                if own.as_deref() == Some(scope.0.as_str()) && (edit || now - *last >= 3.0) {
-                    *last = now;
-                    drop(last);
-                    HomeVm { inner }.send(HomeIntent::Load);
+                if own.as_deref() != Some(scope.0.as_str()) {
+                    return true;
+                }
+                // The user's own edit of the watchlist shows at once.
+                if matches!(change, swiftly_cache::CacheChange::WatchlistChanged(_)) {
+                    pause.loaded();
+                    Inner::start(&inner, true);
+                } else {
+                    pause.heard(scope);
                 }
             }
             true
@@ -1033,6 +1062,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         };
         let (handle, registration) = AbortHandle::new_pair();
         live.abort = Some(handle);
+        live.running = Some(run);
         self.publish(live);
         let inner = Arc::clone(self);
         // The whole run, what it asks after the rows included, sends each call once (`one_try`).
@@ -1055,6 +1085,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     .is_ok()
                 {
                     guard.armed = false;
+                    page.live().run_ended(run);
                     // The rows are up: ask what the account offers around its titles (its collections) while nobody
                     // waits, so the first detail page finds it ready (`HomePageModel` -> `offeringLoad`).
                     // Not when the server did not answer: there is nothing to ask it, and the page says so already.
@@ -1088,6 +1119,9 @@ pub(crate) fn build_client<T: HttpTransport + 'static>(
     host: &Host,
     account: &AccountRef,
 ) -> Result<Client<T>, ErrorKind> {
+    if let Some(cache) = &host.cache {
+        cache.note_client(account);
+    }
     let config = ClientConfig::new(&account.device_id, &host.device_name, &host.client_version)
         .lean_tiles(true)
         .kind(account.server_kind);
@@ -1115,6 +1149,7 @@ impl<T: HttpTransport + 'static> Drop for RunGuard<T> {
     fn drop(&mut self) {
         if self.armed {
             let mut live = self.inner.live();
+            live.run_ended(self.run);
             let _ = live.state.views_ready(self.run, u64::MAX, true, true);
             self.inner.publish(&mut live);
         }

@@ -30,6 +30,7 @@ pub fn readable_error(tr: &Translator, error: &ErrorKind) -> String {
         ErrorKind::NotAuthenticated => tr.t("Nicht angemeldet."),
         ErrorKind::TwoFactor => tr.t("Dein Server verlangt eine Zwei-Faktor-Bestätigung."),
         ErrorKind::InvalidServerUrl => tr.t("Die Adresse konnte nicht gelesen werden."),
+        error if swiftly_net::is_starting(error) => tr.t("Der Server startet gerade"),
         ErrorKind::Http { status, .. } => match status {
             401 => tr.t("Benutzername oder Passwort stimmt nicht."),
             403 => tr.t("Dieses Konto darf das nicht."),

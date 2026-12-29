@@ -124,6 +124,277 @@ struct OriginGuardTests {
         }
     }
 
+    private static let list = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\nseg/0.ts\n/root/1.ts"
+
+    /// What the player reads of a playlist it asks for with a range.
+    private func rows(of address: URL) async throws -> [String] {
+        var request = URLRequest(url: address)
+        request.setValue("bytes=0-", forHTTPHeaderField: "Range")
+        let (data, answer) = try await URLSession.shared.data(for: request)
+        #expect((answer as? HTTPURLResponse)?.statusCode == 200)
+        return String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
+    }
+
+    /// A playlist that came from another server names its pieces from there: the player fetches them there itself.
+    @Test func aPlaylistFromAnotherServerKeepsItsPiecesThere() async throws {
+        let list = Self.list
+        let other = try Listener { _ in (200, ["Content-Type": "application/vnd.apple.mpegurl"], Data(list.utf8)) }
+        let goal = "http://127.0.0.1:\(other.port)/live/main.m3u8"
+        let own = try Listener { _ in (302, ["Location": goal], Data()) }
+        let base = try #require(URL(string: "http://127.0.0.1:\(own.port)"))
+        OwnHeaders.setDown([OwnHeader(name: "X-Gate", value: "made-up")], for: base)
+        defer { OwnHeaders.setDown([], for: base) }
+        let forwarder = StreamForwarder()
+        defer { forwarder.end() }
+        let got = try await rows(of: forwarder.address(for: base.appendingPathComponent("Videos/1/main.m3u8")))
+        #expect(got == ["#EXTM3U", "#EXT-X-MAP:URI=\"http://127.0.0.1:\(other.port)/live/init.mp4\"",
+                         "http://127.0.0.1:\(other.port)/live/seg/0.ts", "http://127.0.0.1:\(other.port)/root/1.ts"])
+        #expect(own.seen.map { $0.contains("range") } == [false])
+        #expect(other.seen.allSatisfy { $0.isDisjoint(with: Self.access) })
+    }
+
+    /// The same server, another folder: the pieces lie next to the list that answered, and go on with the headers.
+    @Test func aPlaylistFromAnotherFolderNamesItsPiecesFromThere() async throws {
+        let list = Self.list
+        let own = try Listener { path in
+            path == "/moved/main.m3u8" ? (200, [:], Data(list.utf8)) : (302, ["Location": "/moved/main.m3u8"], Data())
+        }
+        let base = try #require(URL(string: "http://127.0.0.1:\(own.port)"))
+        OwnHeaders.setDown([OwnHeader(name: "X-Gate", value: "made-up")], for: base)
+        defer { OwnHeaders.setDown([], for: base) }
+        let forwarder = StreamForwarder()
+        defer { forwarder.end() }
+        let asked = forwarder.address(for: base.appendingPathComponent("a/main.m3u8"))
+        let here = "http://127.0.0.1:\(forwarder.currentPort)/\(asked.pathComponents[1])"
+        let got = try await rows(of: asked)
+        #expect(got == ["#EXTM3U", "#EXT-X-MAP:URI=\"\(here)/moved/init.mp4\"", "\(here)/moved/seg/0.ts", "\(here)/root/1.ts"])
+        #expect(own.seen.map { $0.contains("x-gate") } == [true, true])
+    }
+
+    /// The own server went to https on the way: its pieces are asked for where the headers belong. No request goes out.
+    @Test func aPlaylistOfTheOwnServerOnHttpsKeepsTheHeaders() throws {
+        let asked = try #require(URL(string: "http://jf.guard.test:8096/a/main.m3u8"))
+        let from = try #require(URL(string: "https://jf.guard.test/a/main.m3u8"))
+        let base = try #require(URL(string: "http://jf.guard.test:8096"))
+        OwnHeaders.setDown([OwnHeader(name: "X-Gate", value: "made-up")], for: base)
+        defer { OwnHeaders.setDown([], for: base) }
+        let forwarder = StreamForwarder()
+        defer { forwarder.end() }
+        let mark = forwarder.address(for: asked).pathComponents[1]
+        let text = forwarder.listWrite("0.ts?a=1\nhttps://other.guard.test/1.ts", mark: mark, asked: asked, from: from)
+        let here = "http://127.0.0.1:\(forwarder.currentPort)"
+        #expect(text == "\(here)/\(mark)/a/0.ts?a=1\nhttps://other.guard.test/1.ts")
+        #expect(forwarder.target(for: "/\(mark)/a/0.ts?a=1")?.url.absoluteString == "http://jf.guard.test:8096/a/0.ts?a=1")
+    }
+
+    /// Its lines may end in either way: every address in it is written anew.
+    @Test func aPlaylistWithOtherLineEnds() throws {
+        let asked = try #require(URL(string: "http://jf.guard.test:8096/a/main.m3u8"))
+        let from = try #require(URL(string: "https://other.guard.test/live/main.m3u8"))
+        let text = StreamForwarder().listWrite("#EXTM3U\r\n#EXT-X-MAP:URI=\"init.mp4\"\r\n0.ts\r\n/1.ts\r\n", mark: "mark", asked: asked,
+                                               from: from, elsewhere: true)
+        #expect(text == "#EXTM3U\r\n#EXT-X-MAP:URI=\"https://other.guard.test/live/init.mp4\"\r\n"
+            + "https://other.guard.test/live/0.ts\r\nhttps://other.guard.test/1.ts\r\n")
+    }
+
+    /// Another server's list may name the own one: the player opens that itself, and nothing goes along.
+    @Test func aPlaylistFromAnotherServerOpensNothingAtTheOwnOne() async throws {
+        let way = Way()
+        let other = try Listener { _ in (200, [:], Data("#EXTM3U\n\(way.back)/private/0.ts".utf8)) }
+        let goal = "http://127.0.0.1:\(other.port)/main.m3u8"
+        let own = try Listener { _ in (302, ["Location": goal], Data()) }
+        let base = try #require(URL(string: "http://127.0.0.1:\(own.port)"))
+        way.back = base.absoluteString
+        OwnHeaders.setDown([OwnHeader(name: "X-Gate", value: "made-up")], for: base)
+        defer { OwnHeaders.setDown([], for: base) }
+        let forwarder = StreamForwarder()
+        defer { forwarder.end() }
+        let got = try await rows(of: forwarder.address(for: base.appendingPathComponent("main.m3u8")))
+        #expect(got == ["#EXTM3U", "\(base.absoluteString)/private/0.ts"])
+    }
+
+    /// The same when neither its type nor its name says that it is a list: it is known by its beginning.
+    @Test func aPlaylistWithoutATypeOrANameIsOneAllTheSame() async throws {
+        let way = Way()
+        let other = try Listener { _ in
+            (200, ["Content-Type": "application/octet-stream"], Data("\u{FEFF}\r\n#EXTM3U\n\(way.back)/private/0.ts\n1.ts".utf8))
+        }
+        let there = "http://127.0.0.1:\(other.port)"
+        let own = try Listener { _ in (302, ["Location": "\(there)/watch"], Data()) }
+        let base = try #require(URL(string: "http://127.0.0.1:\(own.port)"))
+        way.back = base.absoluteString
+        OwnHeaders.setDown([OwnHeader(name: "X-Gate", value: "made-up")], for: base)
+        defer { OwnHeaders.setDown([], for: base) }
+        let forwarder = StreamForwarder()
+        defer { forwarder.end() }
+        let got = try await rows(of: forwarder.address(for: base.appendingPathComponent("film")))
+        #expect(got.suffix(2) == ["\(base.absoluteString)/private/0.ts", "\(there)/1.ts"])
+    }
+
+    /// Of a part of a list nothing goes to the player: it cannot be rewritten.
+    @Test func aPartOfAPlaylistIsNotPassedOn() async throws {
+        let own = try Listener { _ in (206, ["Content-Range": "bytes 0-19/400"], Data("#EXTM3U\nhttp://a.test".utf8.prefix(20))) }
+        let base = try #require(URL(string: "http://127.0.0.1:\(own.port)"))
+        OwnHeaders.setDown([OwnHeader(name: "X-Gate", value: "made-up")], for: base)
+        defer { OwnHeaders.setDown([], for: base) }
+        let forwarder = StreamForwarder()
+        defer { forwarder.end() }
+        var request = URLRequest(url: forwarder.address(for: base.appendingPathComponent("film")))
+        request.setValue("bytes=0-19", forHTTPHeaderField: "Range")
+        let (data, answer) = try await URLSession.shared.data(for: request)
+        #expect((answer as? HTTPURLResponse)?.statusCode == 502)
+        #expect(data.isEmpty)
+    }
+
+    @Test func aPlaylistIsKnownByItsBeginning() {
+        for yes in ["#EXTM3U", "\r\n #EXTM3U\n", "\u{FEFF}#EXTM3U\n#EXTINF:4,"] {
+            let bytes = Array(yes.utf8)
+            #expect(StreamForwarder.startsList(bytes) == true)
+            // However the pieces of the body fall.
+            let whole = (bytes.firstIndex(of: UInt8(ascii: "U")) ?? 0) + 1
+            for n in 0..<whole { #expect(StreamForwarder.startsList(Array(bytes.prefix(n))) == nil, "\(n)") }
+        }
+        for no in ["#EXTINF:4,", "the film", "1\n00:00:01,000", "\u{FEFF}1", String(repeating: " ", count: 64)] {
+            #expect(StreamForwarder.startsList(Array(no.utf8)) == false)
+        }
+    }
+
+    /// Over another server and back, even to the same address: the own one gets nothing any more, for its list and what that names.
+    @Test func aPlaylistOnTheWayBackBringsNothingAlong() async throws {
+        let way = Way(), list = Self.list
+        let other = try Listener { _ in (302, ["Location": way.back], Data()) }
+        let goal = "http://127.0.0.1:\(other.port)/"
+        let asked = Followed(URLRequest(url: try #require(URL(string: goal))))
+        let own = try Listener { _ in
+            if asked.request == nil { return (200, [:], Data(list.utf8)) }
+            asked.request = nil
+            return (302, ["Location": goal], Data())
+        }
+        let base = try #require(URL(string: "http://127.0.0.1:\(own.port)"))
+        way.back = "\(base.absoluteString)/a/main.m3u8"
+        OwnHeaders.setDown([OwnHeader(name: "X-Gate", value: "made-up")], for: base)
+        defer { OwnHeaders.setDown([], for: base) }
+        let forwarder = StreamForwarder()
+        defer { forwarder.end() }
+        let got = try await rows(of: forwarder.address(for: try #require(URL(string: way.back))))
+        let there = base.absoluteString
+        #expect(got == ["#EXTM3U", "#EXT-X-MAP:URI=\"\(there)/a/init.mp4\"", "\(there)/a/seg/0.ts", "\(there)/root/1.ts"])
+        #expect(own.seen.map { $0.contains("x-gate") } == [true, false])
+    }
+
+    /// The own server names an address elsewhere and puts the sign-in there, too: it is left out, everything else stays.
+    @Test func aPlaylistGivesNoSignInToAnotherServer() throws {
+        let asked = try #require(URL(string: "https://jf.guard.test/a/main.m3u8?ApiKey=made-up-1"))
+        let forwarder = StreamForwarder(signIns: true)
+        defer { forwarder.end() }
+        let mark = forwarder.address(for: asked).pathComponents[1]
+        let text = forwarder.listWrite("""
+        0.ts
+        //jf.guard.test/1.ts
+        https://other.guard.test/2.ts?a=b+c%2f&ApiKey=made-up-1&z=1
+        http://jf.guard.test/3.ts?ApiKey=made-up-1
+        https://other.guard.test/4.ts?token=made-up-2
+        """, mark: mark, asked: asked, from: asked, sent: URLRequest(url: asked))
+        let here = "http://127.0.0.1:\(forwarder.currentPort)/\(mark)"
+        #expect(text.components(separatedBy: "\n") == [
+            "0.ts", "\(here)/1.ts", "https://other.guard.test/2.ts?a=b+c%2f&z=1", "http://jf.guard.test/3.ts",
+            "https://other.guard.test/4.ts?token=made-up-2",
+        ])
+    }
+
+    /// The playlist came over https and names a piece over http, or one at another server. There are own headers for all of them;
+    /// the player fetches such a piece itself, with nothing.
+    @Test func aPieceOutsideTheOwnServerGetsNoOwnHeaders() throws {
+        let own = try ["https://jf.guard.test", "http://jf.guard.test", "http://jf.guard.test:443", "https://other.guard.test"]
+            .map { try #require(URL(string: $0)) }
+        for base in own { OwnHeaders.setDown([OwnHeader(name: "X-Gate", value: "made-up")], for: base) }
+        defer { for base in own { OwnHeaders.setDown([], for: base) } }
+        let asked = own[0].appendingPathComponent("main.m3u8")
+        let forwarder = StreamForwarder()
+        defer { forwarder.end() }
+        let mark = forwarder.address(for: asked).pathComponents[1]
+        let outside = ["http://jf.guard.test/1.ts", "http://jf.guard.test:443/2.ts", "https://other.guard.test/3.ts"]
+        let text = forwarder.listWrite((outside + ["https://jf.guard.test/4.ts"]).joined(separator: "\n"), mark: mark, asked: asked,
+                                       from: asked, sent: URLRequest(url: asked))
+        #expect(text.components(separatedBy: "\n") == outside + ["http://127.0.0.1:\(forwarder.currentPort)/\(mark)/4.ts"])
+    }
+
+    /// With the sign-ins switched on, an address that carries one goes through, also without own headers; off, it stays.
+    @Test func anAddressWithASignInGoesThroughWhenSwitchedOn() async throws {
+        let other = try Listener { _ in (200, [:], Data("{}".utf8)) }
+        let goal = "http://127.0.0.1:\(other.port)/moved"
+        let own = try Listener { _ in (302, ["Location": goal], Data()) }
+        let base = "http://127.0.0.1:\(own.port)/a.mkv"
+        let signed = try #require(URL(string: base + "?ApiKey=made-up-1")), plain = try #require(URL(string: base))
+        let off = StreamForwarder(), on = StreamForwarder(signIns: true)
+        defer { on.end() }
+        #expect(off.address(for: signed) == signed)
+        #expect(off.currentPort == 0)
+        #expect(on.address(for: plain) == plain)
+        let address = on.address(for: signed)
+        #expect(address.port.map(UInt16.init) == on.currentPort)
+        _ = try await URLSession.shared.data(from: address)
+        #expect(own.seen.count == 1)
+        #expect(other.seen.count == 1)
+    }
+
+    /// An own header under a name the app uses, too: another server gets the app's value, the own one keeps the user's.
+    @Test func anOwnHeaderUnderANameOfTheAppStaysWithItsServer() async throws {
+        let agents = Agents()
+        let other = try Listener { _ in (200, [:], Data("{}".utf8)) } heard: { agents.other.append($0["user-agent"]) }
+        let goal = "http://127.0.0.1:\(other.port)/moved"
+        let own = try Listener { _ in (302, ["Location": goal], Data()) } heard: { agents.own.append($0["user-agent"]) }
+        let base = try #require(URL(string: "http://127.0.0.1:\(own.port)"))
+        OwnHeaders.setDown([OwnHeader(name: "User-Agent", value: "made-up-agent")], for: base)
+        defer { OwnHeaders.setDown([], for: base) }
+        let file = base.appendingPathComponent("a.mkv")
+        _ = try await URLSession.shared.guardedData(for: .withOwnHeaders(file))
+        let forwarder = StreamForwarder()
+        defer { forwarder.end() }
+        var player = URLRequest(url: forwarder.address(for: file))
+        player.setValue("player", forHTTPHeaderField: "User-Agent")
+        _ = try await URLSession.shared.data(for: player)
+        #expect(agents.own == ["made-up-agent", "made-up-agent"])
+        #expect(agents.other.count == 2)
+        #expect(!agents.other.contains("made-up-agent"))
+        #expect(agents.other.last == "player")
+    }
+
+    /// The cookies the app keeps for this name stay out: they would go to every port of it, after a redirect too.
+    @Test func theCookiesOfTheAppStayOut() async throws {
+        let cookie = try #require(HTTPCookie(properties: [.name: "made-up", .value: "made-up-value", .domain: "127.0.0.1", .path: "/"]))
+        HTTPCookieStorage.shared.setCookie(cookie)
+        defer { HTTPCookieStorage.shared.deleteCookie(cookie) }
+        let (own, other) = try await redirected(to: "127.0.0.1") { base in
+            let forwarder = StreamForwarder()
+            defer { forwarder.end() }
+            // The player's own request to the forwarder would carry it as well; it is not passed on.
+            _ = try await URLSession.shared.data(from: forwarder.address(for: base.appendingPathComponent("a.mkv")))
+        }
+        #expect(!own.contains("cookie"))
+        #expect(!other.contains("cookie"))
+    }
+
+    /// The forwarder ends with its player: nobody listens any more, and it hands out no address.
+    @Test func theForwarderEndsWithItsPlayer() async throws {
+        let own = try Listener { _ in (200, [:], Data("{}".utf8)) }
+        let base = try #require(URL(string: "http://127.0.0.1:\(own.port)"))
+        OwnHeaders.setDown([OwnHeader(name: "X-Gate", value: "made-up")], for: base)
+        defer { OwnHeaders.setDown([], for: base) }
+        let forwarder = StreamForwarder()
+        let file = base.appendingPathComponent("a.mkv"), address = forwarder.address(for: file)
+        _ = try await URLSession.shared.data(from: address)
+        let port = forwarder.currentPort
+        #expect(port != 0)
+        forwarder.end()
+        forwarder.end()
+        for _ in 0..<100 where forwarder.currentPort != 0 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(forwarder.currentPort == 0)
+        #expect(Plug.linkUp(port: port) == nil)
+        #expect(forwarder.address(for: file) == file)
+        #expect(own.seen.count == 1)
+    }
+
     @Test func theRemoteControl() async throws {
         try await check { base in
             var parts = try #require(URLComponents(url: base.appendingPathComponent("socket"), resolvingAgainstBaseURL: false))
@@ -296,6 +567,152 @@ struct OriginGuardTests {
         }
     }
 
+    // MARK: Whose 401 it is
+
+    /// Counts how often the app would be told to look into the sign-in.
+    private final class Told: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        var count: Int { lock.withLock { n } }
+        func next() { lock.withLock { n += 1 } }
+    }
+
+    /// Whether the sign-in still counts, and how often the app was told while two pages asked.
+    private func signIn(at base: URL, _ kind: ServerKind, over session: URLSession = .localNetworkCapable) async -> (applies: Bool, told: Int) {
+        let told = Told()
+        if kind == .plex {
+            let plex = PlexClient(baseURL: base, token: "made-up",
+                                  identity: PlexIdentity(clientID: "c", platform: "macOS", device: "Mac", deviceName: "Test"),
+                                  urlSession: session)
+            await plex.onUnauthorized { told.next() }
+            for _ in 0..<2 { _ = try? await plex.userViews(); await plex.unauthorizedHandled() }
+            return (await plex.sessionAppliesStill(), told.count)
+        }
+        let client = JellyfinClient(baseURL: base, deviceID: "d", deviceName: "Test", clientVersion: "1", urlSession: session)
+        await client.setSession(Session(accessToken: "made-up", userID: "u1", userName: "Test", serverURL: base, kind: kind))
+        await client.onUnauthorized { told.next() }
+        for _ in 0..<2 { _ = try? await client.userViews(); await client.unauthorizedHandled() }
+        return (await client.sessionAppliesStill(), told.count)
+    }
+
+    /// The other server never got the sign-in: its 401 says nothing about it, and nobody has to ask again.
+    @Test(arguments: [ServerKind.jellyfin, .emby, .plex], [301, 302, 303, 307, 308])
+    func anothers401IsNoRefusal(_ kind: ServerKind, _ status: Int) async throws {
+        let other = try Listener { _ in (401, [:], Data()) }
+        let own = try Listener { path in (status, ["Location": "http://localhost:\(other.port)\(path)"], Data()) }
+        let (applies, told) = await signIn(at: try #require(URL(string: "http://127.0.0.1:\(own.port)")), kind)
+        #expect(!other.seen.isEmpty, "the redirect was followed")
+        #expect(applies)
+        #expect(told == 0)
+    }
+
+    /// own -> another -> own: the own server says 401 because the sign-in stayed behind on the way.
+    @Test(arguments: [ServerKind.jellyfin, .emby, .plex])
+    func a401AfterAWayOverAnotherServerIsNoRefusal(_ kind: ServerKind) async throws {
+        let way = Way()
+        let other = try Listener { _ in (302, ["Location": way.back], Data()) }
+        let own = try Listener { path in
+            path == "/back" ? (401, [:], Data()) : (302, ["Location": "http://localhost:\(other.port)/there"], Data())
+        }
+        way.back = "http://127.0.0.1:\(own.port)/back"
+        let (applies, told) = await signIn(at: try #require(URL(string: "http://127.0.0.1:\(own.port)")), kind)
+        #expect(!other.seen.isEmpty, "the way led there")
+        #expect(applies)
+        #expect(told == 0)
+    }
+
+    /// The own server's 401 still counts, at once and after a redirect on the same server.
+    @Test(arguments: [ServerKind.jellyfin, .emby, .plex], [false, true])
+    func theOwnServers401Counts(_ kind: ServerKind, _ redirected: Bool) async throws {
+        let own = try Listener { path in
+            redirected && !path.hasPrefix("/moved") ? (301, ["Location": "/moved"], Data()) : (401, [:], Data())
+        }
+        let (applies, told) = await signIn(at: try #require(URL(string: "http://127.0.0.1:\(own.port)")), kind)
+        #expect(!applies)
+        #expect(told > 0)
+    }
+
+    /// The calls of a page that change something at the server.
+    private func changes(at base: URL, _ kind: ServerKind) async -> [(String, () async throws -> Void)] {
+        let server: any MediaServer
+        if kind == .plex {
+            server = PlexClient(baseURL: base, token: "made-up",
+                                identity: PlexIdentity(clientID: "c", platform: "macOS", device: "Mac", deviceName: "Test"))
+        } else {
+            let client = JellyfinClient(baseURL: base, deviceID: "d", deviceName: "Test", clientVersion: "1")
+            await client.setSession(Session(accessToken: "made-up", userID: "u1", userName: "Test", serverURL: base, kind: kind))
+            server = client
+        }
+        var calls: [(String, () async throws -> Void)] = [
+            ("watched", { try await server.setWatched(itemID: "7", an: true) }),
+            ("not watched", { try await server.setWatched(itemID: "7", an: false) }),
+        ]
+        if kind != .plex {
+            calls.append(("remembered", { try await server.setWatchlist(itemID: "7", an: true) }))
+            calls.append(("not remembered", { try await server.setWatchlist(itemID: "7", an: false) }))
+        }
+        return calls
+    }
+
+    /// Whatever another server says to a change, the server asked has not answered.
+    @Test(arguments: [ServerKind.jellyfin, .emby, .plex], [301, 302, 307, 308])
+    func anothersAnswerToAChangeDoesNotCount(_ kind: ServerKind, _ status: Int) async throws {
+        for says in [200, 401, 404] {
+            let other = try Listener { _ in (says, [:], Data("{}".utf8)) }
+            let own = try Listener { path in (status, ["Location": "http://localhost:\(other.port)\(path)"], Data()) }
+            let base = try #require(URL(string: "http://127.0.0.1:\(own.port)"))
+            for (name, change) in await changes(at: base, kind) {
+                do {
+                    try await change()
+                    Issue.record("\(name) counted as done, \(status) \(says)")
+                } catch JellyfinError.transport {
+                    // No answer: the page takes its tick back.
+                } catch {
+                    Issue.record("\(name): \(error), \(status) \(says)")
+                }
+            }
+            #expect(!other.seen.isEmpty, "the redirect was followed")
+        }
+    }
+
+    /// The own server's answer counts, at once and after a redirect on the same server.
+    @Test(arguments: [ServerKind.jellyfin, .emby, .plex], [false, true])
+    func theOwnServersAnswerToAChangeCounts(_ kind: ServerKind, _ redirected: Bool) async throws {
+        let own = try Listener { path in
+            redirected && !path.hasPrefix("/moved") ? (307, ["Location": "/moved"], Data()) : (200, [:], Data("{}".utf8))
+        }
+        let base = try #require(URL(string: "http://127.0.0.1:\(own.port)"))
+        for (_, change) in await changes(at: base, kind) { try await change() }
+    }
+
+    /// A report left over is dropped only when the server asked does not know the title.
+    @Test(arguments: [ServerKind.jellyfin, .emby], [false, true])
+    func aReportLeftOverIsDroppedByTheOwnServersAnswerOnly(_ kind: ServerKind, _ elsewhere: Bool) async throws {
+        let other = try Listener { _ in (404, [:], Data()) }
+        let own = try Listener { path in
+            elsewhere ? (302, ["Location": "http://localhost:\(other.port)\(path)"], Data()) : (404, [:], Data())
+        }
+        let base = try #require(URL(string: "http://127.0.0.1:\(own.port)"))
+        let client = JellyfinClient(baseURL: base, deviceID: "d", deviceName: "Test", clientVersion: "1")
+        await client.setSession(Session(accessToken: "made-up", userID: "u1", userName: "Test", serverURL: base, kind: kind))
+        let report = PendingReport(itemID: "f1", account: "u1", ticks: 1, moment: Date())
+        let settled = await client.reportLater([report])
+        #expect(settled == (elsewhere ? [] : [report.id]))
+    }
+
+    /// Also when it has moved to https.
+    @available(macOS 15, *)
+    @Test(arguments: [ServerKind.jellyfin, .emby, .plex])
+    func theOwnServers401CountsOverHttps(_ kind: ServerKind) async throws {
+        let secure = try await UntrustedServer(status: 401)
+        let own = try Listener { path in (301, ["Location": "https://127.0.0.1:\(secure.port)\(path)"], Data()) }
+        let session = URLSession(configuration: .ephemeral, delegate: Trusting(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (applies, _) = await signIn(at: try #require(URL(string: "http://127.0.0.1:\(own.port)")), kind, over: session)
+        #expect(!secure.text.isEmpty, "it was asked over https")
+        #expect(!applies)
+    }
+
     private final class Way: @unchecked Sendable { var back = "" }
 
     #if os(macOS)
@@ -394,6 +811,9 @@ private final class Over: @unchecked Sendable {
 }
 
 /// A server on 127.0.0.1 that writes down the names of the headers of every request.
+/// What the servers of one test were told as `User-Agent`; written before each answer, read after it.
+private final class Agents: @unchecked Sendable { var own: [String?] = [], other: [String?] = [] }
+
 private final class Listener: @unchecked Sendable {
     let port: UInt16
     private let over = Over()
@@ -401,7 +821,8 @@ private final class Listener: @unchecked Sendable {
     private var requests: [Set<String>] = []
     var seen: [Set<String>] { lock.withLock { requests } }
 
-    init(answer: @escaping @Sendable (String) -> (Int, [String: String], Data)) throws {
+    init(answer: @escaping @Sendable (String) -> (Int, [String: String], Data),
+         heard: @escaping @Sendable ([String: String]) -> Void = { _ in }) throws {
         let grip: Plug.Handle
         (grip, port) = try #require(Plug.eavesdrop(preferred: 0))
         Thread { [weak self, over] in
@@ -411,6 +832,7 @@ private final class Listener: @unchecked Sendable {
                 Plug.readDeadline(connection, seconds: 5)
                 if let request = RequestHeader.read(connection) {
                     self?.lock.withLock { self?.requests.append(Set(request.headers.keys)) }
+                    heard(request.headers)
                     let (status, fields, body) = answer(request.target)
                     var head = "HTTP/1.1 \(status) Answer\r\nContent-Length: \(body.count)\r\nConnection: close\r\n"
                     for (name, value) in fields { head += "\(name): \(value)\r\n" }
@@ -434,13 +856,16 @@ private final class UntrustedServer: @unchecked Sendable {
     private let listener: NWListener
     private let lock = NSLock()
     private var came = 0, bytes = 0, all = Data()
+    /// What it answers with, nothing when it only listens.
+    private let status: Int?
     var connections: Int { lock.withLock { came } }
     var received: Int { lock.withLock { bytes } }
     /// What came, as text.
     var text: String { lock.withLock { String(decoding: all, as: UTF8.self) } }
     var port: UInt16 { listener.port?.rawValue ?? 0 }
 
-    init() async throws {
+    init(status: Int? = nil) async throws {
+        self.status = status
         let options = NWProtocolTLS.Options()
         sec_protocol_options_set_local_identity(options.securityProtocolOptions, try Self.identity())
         let parameters = NWParameters(tls: options)
@@ -461,6 +886,9 @@ private final class UntrustedServer: @unchecked Sendable {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, ended, error in
             guard let self, let data, !ended, error == nil else { return connection.cancel() }
             lock.withLock { bytes += data.count; all += data }
+            if first, let status {
+                connection.send(content: Data("HTTP/1.1 \(status) Answer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .idempotent)
+            }
             if first { DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { connection.cancel() } }
             read(connection, first: false)
         }

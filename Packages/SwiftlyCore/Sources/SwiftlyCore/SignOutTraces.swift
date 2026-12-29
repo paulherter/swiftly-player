@@ -48,6 +48,7 @@ public struct SignOutTraces {
     private let names: KeychainSeerrNames
     private let protected: ProtectedSettings
     private let cookies: any SeerrCookieJar
+    private let start: StartPictures
     /// `nil` while the stored accounts cannot be read.
     private let staying: () -> Staying?
     /// Reads the stored headers when this launch could not yet, forgets those of the server and stores the rest. `false`: not now.
@@ -58,18 +59,19 @@ public struct SignOutTraces {
                 forgetPictures: @escaping (URL, [URL]) -> Void) {
         let service = ProofIsolation.keychainService()
         self.init(defaults: .standard, secrets: KeychainSecretStore(service: service), names: KeychainSeerrNames(service: service),
-                  protected: .shared, cookies: HTTPCookieSeerrJar(), staying: staying, forgetHeaders: forgetHeaders,
+                  protected: .shared, cookies: HTTPCookieSeerrJar(), start: StartPictures(), staying: staying, forgetHeaders: forgetHeaders,
                   forgetPictures: forgetPictures)
     }
 
     init(defaults: UserDefaults, secrets: KeychainSecretStore, names: KeychainSeerrNames, protected: ProtectedSettings,
-         cookies: any SeerrCookieJar, staying: @escaping () -> Staying?, forgetHeaders: @escaping (URL, [URL]) -> Bool,
+         cookies: any SeerrCookieJar, start: StartPictures, staying: @escaping () -> Staying?, forgetHeaders: @escaping (URL, [URL]) -> Bool,
          forgetPictures: @escaping (URL, [URL]) -> Void) {
         self.defaults = defaults
         self.secrets = secrets
         self.names = names
         self.protected = protected
         self.cookies = cookies
+        self.start = start
         self.staying = staying
         self.forgetHeaders = forgetHeaders
         self.forgetPictures = forgetPictures
@@ -88,12 +90,22 @@ public struct SignOutTraces {
     public func clearSeerr(_ leaving: LeavingAccount, last: Bool) {
         var slots = [seerrSessionSlot(server: leaving.identity, user: leaving.user),
                      seerrPasswordSlot(server: leaving.identity, user: leaving.user)]
-        var settings = [seerrSessionTimeSlot(server: leaving.identity, user: leaving.user)]
+        var settings = [seerrSessionTimeSlot(server: leaving.identity, user: leaving.user),
+                        // The core's `own_account_slot`.
+                        "seerrOwnAccount|\(leaving.identity)|" + leaving.user.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
         if last {
             let server = "seerr|" + leaving.identity
             slots += (names.names() ?? []).filter { $0 == server || $0.hasPrefix(server + "|") }
-            settings += defaults.dictionaryRepresentation().keys.filter { Self.isSeerr($0, of: leaving) }
-            for key in protected.keys() ?? [] where Self.isSeerr(key, of: leaving) { protected.set(nil, key) }
+            let own = defaults.dictionaryRepresentation().keys.filter { Self.isSeerr($0, of: leaving) }
+            let secret = (protected.keys() ?? []).filter { Self.isSeerr($0, of: leaving) }
+            settings += own
+            for key in secret { protected.set(nil, key) }
+            // The server's copy still has them, with the time these accounts know already. The minus sign tells the settings sync
+            // to take that copy after a new sign-in all the same (the core's `forget_seerr`).
+            for account in Set([leaving.key] + (own + secret).compactMap(Self.parkedFor)) {
+                let key = Self.serverTimeKey(account)
+                if let time = defaults.object(forKey: key) as? Double, time > 0 { defaults.set(-time, forKey: key) }
+            }
         }
         for slot in Set(slots) {
             if let session = try? secrets.get(name: slot), let access = try? JSONDecoder().decode(SeerrAccess.self, from: Data(session.utf8)) {
@@ -125,6 +137,9 @@ public struct SignOutTraces {
         for leaving in unfinished.values { finish(leaving, headersSeen: OwnHeaders.changes) }
     }
 
+    /// The pictures of Start for the launch picker, at once and whatever the server says. `signedIn`: who is left on this device.
+    public func clearStart(signedIn: [JellyfinKit.Session]) { start.forget(signedIn: signedIn) }
+
     // MARK: Parts
 
     /// Somebody signed in there again (or waits to) before the sign-out was finished. Only that: who was the last one is the
@@ -145,12 +160,21 @@ public struct SignOutTraces {
     private static func isSeerr(_ key: String, of leaving: LeavingAccount) -> Bool {
         let parts = key.split(separator: "|", omittingEmptySubsequences: false)
         guard parts.count >= 2, !parts[1].isEmpty else { return false }
-        if parts[0] == "seerrSyncZeit" { return parts[1] == leaving.identity }
+        if ["seerrSyncZeit", "seerrOwnAccount"].contains(parts[0]) { return parts[1] == leaving.identity }
         var name = String(parts[0])
         for ending in ["Parked", "Kept"] where name.hasSuffix(ending) { name.removeLast(ending.count); break }
         return ["seerrServer", "seerrModus", "droppedneedleServer"].contains(name)
             && written(parts[1]) == written(leaving.suffix.drop(while: { $0 == "|" }))
     }
+
+    /// The account whose setting is put aside under `key` (`seerrModusParked|<server>|<account key>`).
+    private static func parkedFor(_ key: String) -> String? {
+        let parts = key.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
+        return parts.count == 3 && parts[0].hasSuffix("Parked") ? String(parts[2]) : nil
+    }
+
+    /// Where the settings sync keeps the server's time `account` last agreed on (milliseconds).
+    nonisolated public static func serverTimeKey(_ account: String) -> String { "einstellungenSyncServer|" + account }
 
     var unfinished: [String: LeavingAccount] {
         defaults.data(forKey: Self.unfinishedKey).flatMap { try? JSONDecoder().decode([String: LeavingAccount].self, from: $0) } ?? [:]

@@ -30,7 +30,7 @@ final class SettingsSyncRun {
     private static let changedByKey = "einstellungenSyncVorKonto"
     /// The time of a waiting change while another account is signed in, and the server's time an account last agreed on.
     private static func parkedTimeKey(_ account: String) -> String { timeKey + "Parked|" + account }
-    private static func remoteKey(_ account: String) -> String { remoteKey + "|" + account }
+    private static func remoteKey(_ account: String) -> String { SignOutTraces.serverTimeKey(account) }
 
     /// The switch in the settings. **On by default.**
     var on: Bool {
@@ -62,6 +62,10 @@ final class SettingsSyncRun {
     func attach(_ model: AppModel) {
         self.model = model
         model.seerr.changed = { [weak self] in self?.seerrChanged() }
+        model.seerr.settingsAwaited = { [weak self] in
+            guard let self, let session = self.session else { return false }
+            return self.awaitsSeerr(session.accountKey)
+        }
         lastSnapshot = snapshot()
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UserDefaults.didChangeNotification,
@@ -155,8 +159,22 @@ final class SettingsSyncRun {
     /// change is this account's own and it has agreed with its server here before.
     private func serverWins(for account: String) -> Bool {
         let store = UserDefaults.standard
+        // Back after a sign-out that took its Seerr settings: they are only in the server's copy. A waiting change goes out all the same.
+        if seerrGone(account), changedBy != account { return true }
         guard store.string(forKey: Self.accountKey) != account else { return false }
         return !(changedBy == account && store.object(forKey: Self.remoteKey(account)) != nil)
+    }
+
+    /// The server's time `account` last agreed on. Kept below zero since a sign-out took the account's Seerr settings off this
+    /// device (`SignOutTraces.clearSeerr`), until a run brought them back.
+    private func serverTime(_ account: String) -> Double? {
+        (UserDefaults.standard.object(forKey: Self.remoteKey(account)) as? Double).map(abs)
+    }
+    private func seerrGone(_ account: String) -> Bool { UserDefaults.standard.double(forKey: Self.remoteKey(account)) < 0 }
+    /// The account's Seerr settings are still to come from its server: a sign-out took them, or no run has met its copy here yet.
+    private func awaitsSeerr(_ account: String) -> Bool { UserDefaults.standard.double(forKey: Self.remoteKey(account)) <= 0 }
+    private func keepServerTime(_ time: Double, _ account: String, gone: Bool) {
+        UserDefaults.standard.set(gone ? -abs(time) : abs(time), forKey: Self.remoteKey(account))
     }
 
     /// The change time and the server's last time are one entry each for the device. They go with the account: a waiting change
@@ -189,7 +207,7 @@ final class SettingsSyncRun {
                 store.set(account, forKey: Self.changedByKey)
             }
             store.removeObject(forKey: Self.parkedTimeKey(account))
-            if let seen = store.object(forKey: Self.remoteKey(account)) { store.set(seen, forKey: Self.remoteKey) }
+            if let seen = serverTime(account) { store.set(seen, forKey: Self.remoteKey) }
         }
     }
 
@@ -198,7 +216,8 @@ final class SettingsSyncRun {
         let store = UserDefaults.standard
         Self.stamp {
             store.set(account, forKey: Self.accountKey)
-            if let seen = store.object(forKey: Self.remoteKey) { store.set(seen, forKey: Self.remoteKey(account)) }
+            // Every run brings the Seerr settings a sign-out took, also one that sends a waiting change (`runOnce`).
+            if let seen = store.object(forKey: Self.remoteKey) as? Double { keepServerTime(seen, account, gone: false) }
             if !changed, changedBy == account { store.removeObject(forKey: Self.changedByKey) }
         }
     }
@@ -210,7 +229,7 @@ final class SettingsSyncRun {
         let store = UserDefaults.standard
         Self.stamp {
             if store.object(forKey: Self.parkedTimeKey(account)) as? Double == stamp { store.removeObject(forKey: Self.parkedTimeKey(account)) }
-            if remote > 0 { store.set(remote * 1000, forKey: Self.remoteKey(account)) }
+            if remote > 0 { keepServerTime(remote * 1000, account, gone: awaitsSeerr(account)) }
         }
     }
 
@@ -290,27 +309,50 @@ final class SettingsSyncRun {
         guard let session else { return }
         let store = UserDefaults.standard
         let remoteSeen = store.object(forKey: Self.remoteKey) as? Double
-        let stamp = SettingsSync.changeTime(now: Date(),
-                                            lastKnownRemote: remoteSeen.map { Date(timeIntervalSince1970: $0 / 1000) })
-        store.set(stamp.timeIntervalSince1970 * 1000, forKey: seerrTimeKey(session))
+        store.set(SeerrSlots.changeTime(server: session.serverIdentity, user: session.userName, now: Date(), remoteSeen: remoteSeen),
+                  forKey: seerrTimeKey(session))
         if on { request(after: .seconds(1)) }
     }
 
-    /// The Seerr connection of this session's server as the core takes it (JSON, `nil` = none), and
-    /// when it last changed here. Only while the Seerr model is on this server; otherwise neither,
-    /// so the run can neither push nor take a connection for the wrong server.
-    private func seerrState(session: Session) -> (json: String?, changed: Double?, onServer: Bool) {
-        guard let seerr = model?.seerr, seerr.server == session.serverIdentity, seerr.profile == session.userName else { return (nil, nil, false) }
-        let json = seerr.access.flatMap { try? JSONEncoder().encode($0) }.map { String(decoding: $0, as: UTF8.self) }
-        let ms = UserDefaults.standard.object(forKey: seerrTimeKey(session)) as? Double
-        return (json, ms.map { $0 / 1000 }, true)
+    /// The Seerr connection of a session's server on this device. Never written out: it carries the cookie.
+    struct SeerrHere: Equatable {
+        var access: SeerrAccess?
+        /// When it last changed here, in milliseconds as stored (below zero: the app's own doing).
+        var time: Double?
+        /// Whether the Seerr model is on this server for this person; otherwise a run neither sends nor takes a connection.
+        var onServer = false
+
+        var json: String? { access.flatMap { try? JSONEncoder().encode($0) }.map { String(decoding: $0, as: UTF8.self) } }
+        var changed: Double? { time.map { $0 / 1000 } }
     }
 
-    /// What the core says about Seerr: take the server's connection over, or remember the time of the push.
-    private func seerrDone(_ outcome: SeerrSyncOutcome, session: Session, onServer: Bool, leaving: Bool) {
-        guard onServer, let seerr = model?.seerr else { return }
+    /// What this device holds for the session's server. Only while the Seerr model is there; otherwise nothing,
+    /// so the run can neither push nor take a connection for the wrong server.
+    func seerrHere(_ session: Session) -> SeerrHere {
+        guard let seerr = model?.seerr, seerr.server == session.serverIdentity, seerr.profile == session.userName else { return SeerrHere() }
+        // The Engine's own session is the account's, not a connection to carry to other devices.
+        let kept = seerr.aside ?? seerr.access.flatMap { seerr.isEngineSession($0) ? nil : $0 }
+        let time = UserDefaults.standard.object(forKey: seerrTimeKey(session)) as? Double
+        // One stored at the Engine itself neither (F-611). Nobody disconnected anything, so nothing is written over the server's.
+        if let kept, seerr.isAtOwnEngine(kept) { return SeerrHere(access: nil, time: time.map { -abs($0) }, onServer: true) }
+        return SeerrHere(access: kept, time: time, onServer: true)
+    }
+
+    /// What the core says about Seerr: take the server's connection over, or remember the time of the push. `before`: what the
+    /// run began with.
+    private func seerrDone(_ outcome: SeerrSyncOutcome, session: Session, before: SeerrHere, leaving: Bool) {
+        guard before.onServer, let seerr = model?.seerr else { return }
+        if case .nothing = outcome { return }
         let key = seerrTimeKey(session)
         let store = UserDefaults.standard
+        // Connected or disconnected here while the answer was on its way: that stays, and the next run sends it. The model of an
+        // account being left is on the next one already, only the time is still its own.
+        let same = leaving ? store.object(forKey: key) as? Double == before.time : seerrHere(session) == before
+        guard same else {
+            if !leaving { again = true }
+            AppLog.writeOut("[Abgleich] Seerr hier inzwischen geändert, bleibt")
+            return
+        }
         switch outcome {
         case .adopt(let json, let changed):
             guard !leaving else { return }
@@ -438,20 +480,23 @@ final class SettingsSyncRun {
         let started = pending.map(\.stamp) ?? store.object(forKey: Self.timeKey) as? Double
         // A run this one waited for may have seen a later state of the server than the one read at the switch.
         let remoteSeen = leaving
-            ? [pending?.remoteSeen, store.object(forKey: Self.remoteKey(accountKey)) as? Double].compactMap { $0 }.max()
+            ? [pending?.remoteSeen, serverTime(accountKey)].compactMap { $0 }.max()
             : store.object(forKey: Self.remoteKey) as? Double
         guard let account = AppCore.shared.account(session),
               let core = try? AppCore.shared.raw.settingsSyncModel(account: account, locale: AppCore.language)
         else { return }
         let current = pending?.values ?? values(for: session)
-        let seerr = seerrState(session: session)
+        let seerr = seerrHere(session)
         let other = pending?.otherAccount ?? serverWins(for: accountKey)
+        // Below zero (or without a time) the core brings the server's Seerr settings, and sends only what a person entered before,
+        // never what the app found or did by itself. For an account that never met its server's copy the time is another account's.
+        let agreedOn = awaitsSeerr(accountKey) ? (remoteSeen ?? serverTime(accountKey)).map { -abs($0) } : remoteSeen
         let round: SettingsSyncRound
         do {
             round = try await core.runWithSeerr(state: SettingsSyncState(
                 local: current.map { SyncSetting(name: $0.key, value: $0.value.encoded) },
                 localChanged: started.map { $0 / 1000 },
-                remoteSeen: remoteSeen.map { $0 / 1000 },
+                remoteSeen: agreedOn.map { $0 / 1000 },
                 otherAccount: other, now: Date().timeIntervalSince1970,
                 seerr: seerr.json, seerrChanged: seerr.changed))
         } catch {
@@ -464,9 +509,14 @@ final class SettingsSyncRun {
             // server's value stand against the change that follows.
             if case .pushed(let changed) = round.settings {
                 Self.stamp {
-                    store.set(changed * 1000, forKey: Self.remoteKey(accountKey))
+                    keepServerTime(changed * 1000, accountKey, gone: awaitsSeerr(accountKey))
                     if self.session?.accountKey == accountKey { store.set(changed * 1000, forKey: Self.remoteKey) }
                 }
+            }
+            // A write that also brought something of another device's: it carries the change's own time. Without that change's
+            // time here the account takes all of it when it is back; is it back already, its own next run does.
+            if case .apply(_, let changed) = round.settings, let started, abs(changed * 1000 - started) < 0.5 {
+                leftSettled(accountKey, stamp: started, remote: changed)
             }
             return
         }
@@ -475,7 +525,7 @@ final class SettingsSyncRun {
         LiveRun.note(["kind": "sync-run", "what": "answer", "result": "\(round.settings)".prefix(24).description])
         #endif
         if leaving {
-            seerrDone(round.seerr, session: session, onServer: seerr.onServer, leaving: true)
+            seerrDone(round.seerr, session: session, before: seerr, leaving: true)
             switch round.settings {
             case .pushed(let changed):
                 leftSettled(accountKey, stamp: started, remote: changed)
@@ -490,18 +540,19 @@ final class SettingsSyncRun {
             }
             return
         }
-        take(round, session: session, started: started, onServer: seerr.onServer)
+        take(round, session: session, started: started, before: current, seerr: seerr)
     }
 
-    /// What the answer changes here, for the account in front. `started`: the change stamp the run began with.
+    /// What the answer changes here, for the account in front. `started`: the change stamp the run began with, `before`: the values,
+    /// `seerr`: the Seerr connection.
     /// Internal, not private, for `SeerrStartMoveTests`.
-    func take(_ round: SettingsSyncRound, session: Session, started: Double?, onServer: Bool) {
+    func take(_ round: SettingsSyncRound, session: Session, started: Double?, before: [String: SettingsSync.Value]? = nil, seerr: SeerrHere) {
         let store = UserDefaults.standard
         let accountKey = session.accountKey
         // The server's Seerr session comes after the settings of the same answer: they say where Seerr is and how it is looked for, and
         // only with them the model knows that an http session moves to https before anything asks with it.
         let arrives = if case .adopt = round.seerr { true } else { false }
-        if !arrives { seerrDone(round.seerr, session: session, onServer: onServer, leaving: false) }
+        if !arrives { seerrDone(round.seerr, session: session, before: seerr, leaving: false) }
         switch round.settings {
         case .unreachable:
             // Offline, an old server or no right: nothing to tell anyone. The next run
@@ -520,12 +571,15 @@ final class SettingsSyncRun {
                                           current: store.object(forKey: Self.timeKey) as? Double)
             if !step.applyValues {
                 again = step.again
-                // The session does not wait for that run, so it needs these two now; an own choice stays.
-                if arrives {
-                    let here = Self.values(of: remote).filter { ["seerrServer", "seerrModus"].contains($0.key) && values(for: session)[$0.key] == nil }
-                    quietly { model?.applySynced(here) }
-                    seerrDone(round.seerr, session: session, onServer: onServer, leaving: false)
+                // What was not changed here is taken now: the server's time is noted already, so that run would write the old values
+                // over the newer ones. The session does not wait for it either and needs these two now; an own choice stays.
+                let now = values(for: session)
+                let here = Self.values(of: remote).filter { name, _ in
+                    if let before, before[name] == now[name] { return true }
+                    return arrives && ["seerrServer", "seerrModus"].contains(name) && now[name] == nil
                 }
+                quietly { model?.applySynced(here) }
+                if arrives { seerrDone(round.seerr, session: session, before: seerr, leaving: false) }
                 return
             }
             apply(Self.values(of: remote), changed: Date(timeIntervalSince1970: changed))
@@ -557,7 +611,7 @@ final class SettingsSyncRun {
             // The server cannot hold display preferences: the settings stay on this device.
             AppLog.writeOut("[Abgleich] übersprungen: der Server kann keine Einstellungen speichern")
         }
-        if arrives { seerrDone(round.seerr, session: session, onServer: onServer, leaving: false) }
+        if arrives { seerrDone(round.seerr, session: session, before: seerr, leaving: false) }
     }
 
     /// The core's text values back to typed ones; what does not fit its kind is dropped.

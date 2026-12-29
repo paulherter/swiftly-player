@@ -2,10 +2,12 @@
 
 use swiftly_jellyfin::{OwnHeader, OwnHeaders};
 use swiftly_net::{
-    ErrorKind, HttpRequest, HttpResponse, HttpTransport, Method, TransportReason, Url, url_error,
+    ErrorKind, HttpRequest, HttpResponse, HttpTransport, Method, RequestOptions, TransportReason,
+    Url, scoped, url_error,
 };
 
 use crate::errors::AskError;
+use crate::session_owner::{SessionAnswer, SessionOwner, session_owner};
 use crate::setup::SignInKind;
 
 use crate::mapping::Seerr;
@@ -50,6 +52,33 @@ impl SeerrSessionState {
             401 | 403 => Self::Invalid,
             _ => Self::Unreachable,
         }
+    }
+
+    /// The state an answer to `auth/me` tells. Another server's 401 or 403 says nothing about the session.
+    fn of(answer: &HttpResponse) -> Self {
+        match Self::from_status(answer.status) {
+            Self::Invalid if answer.elsewhere => Self::Unreachable,
+            state => state,
+        }
+    }
+}
+
+impl SessionAnswer {
+    fn unreachable() -> Self {
+        Self::of(None, "")
+    }
+
+    /// What an answer to `auth/me` tells; `None` when there was none.
+    fn of(answer: Option<&HttpResponse>, media_user: &str) -> Self {
+        let state = answer.map_or(SeerrSessionState::Unreachable, SeerrSessionState::of);
+        let owner = match answer {
+            // Another server's words are none about this session.
+            Some(a) if state == SeerrSessionState::Valid && !a.elsewhere => {
+                session_owner(&a.body, media_user)
+            }
+            _ => SessionOwner::Unknown,
+        };
+        Self { state, owner }
     }
 }
 
@@ -148,7 +177,7 @@ fn encode(s: &str) -> String {
 
 fn apply_headers(req: &mut HttpRequest, headers: &[OwnHeader]) {
     for h in OwnHeaders::cleaned(headers) {
-        req.set_header(&h.name, &h.value);
+        req.set_own_header(&h.name, &h.value);
     }
 }
 
@@ -188,13 +217,40 @@ pub fn is_replaying() -> bool {
     REPLAY.with(std::cell::Cell::get).is_some()
 }
 
+/// `GET movie/603` for the log: the method and the path, never the query.
+fn req_line(req: &HttpRequest) -> String {
+    format!(
+        "{} {}",
+        format!("{:?}", req.method).to_uppercase(),
+        req.url
+            .path()
+            .trim_start_matches("/api/v1/")
+            .trim_start_matches('/')
+    )
+}
+
+/// Reads that lead to the title database. Seerr's own lists (requests, settings, the account) are not among them; a
+/// server that limits its accounts counts these.
+fn is_counted(req: &HttpRequest) -> bool {
+    let path = req.url.path();
+    matches!(req.method, Method::Get)
+        && path.rsplit_once("/api/v1/").is_some_and(|(_, call)| {
+            matches!(
+                call.split('/').next().unwrap_or_default(),
+                "movie" | "tv" | "discover" | "search" | "person" | "collection"
+            )
+        })
+}
+
 /// The Seerr client of one stored connection.
 pub struct SeerrClient<T: HttpTransport, J: CookieJar = NoCookies> {
-    access: SeerrAccess,
+    pub(crate) access: SeerrAccess,
     transport: T,
     jar: J,
     stash: Option<std::sync::Arc<dyn BodyStash>>,
     log: Option<SeerrLog>,
+    pub(crate) deletes: crate::delete_way::DeleteWay,
+    pub(crate) season_shelf: crate::titles::SeasonShelf,
 }
 
 /// Where the client writes its timing lines (the host's log). A line never holds a secret: only the method, the
@@ -210,6 +266,8 @@ impl<T: HttpTransport> SeerrClient<T, NoCookies> {
             jar: NoCookies,
             stash: None,
             log: None,
+            deletes: crate::delete_way::DeleteWay::default(),
+            season_shelf: crate::titles::SeasonShelf::default(),
         }
     }
 }
@@ -223,6 +281,8 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
             jar,
             stash: None,
             log: None,
+            deletes: crate::delete_way::DeleteWay::default(),
+            season_shelf: crate::titles::SeasonShelf::default(),
         }
     }
 
@@ -246,20 +306,19 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
     }
 
     /// `transport.send` with its duration in the log: `GET request 200 143ms`, or `no answer` after a failure.
-    async fn timed(&self, req: HttpRequest) -> Result<HttpResponse, ErrorKind> {
-        let Some(log) = &self.log else {
-            return self.transport.send(req).await;
+    pub(crate) async fn timed(&self, req: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        let options = RequestOptions {
+            rationed: is_counted(&req),
+            ..swiftly_net::scoped_options()
         };
-        let what = format!(
-            "{} {}",
-            format!("{:?}", req.method).to_uppercase(),
-            req.url
-                .path()
-                .trim_start_matches("/api/v1/")
-                .trim_start_matches('/')
-        );
+        let what = req_line(&req);
+        // The layer reads the options when the call is made, so it is made inside the scope.
+        let send = scoped(options, async { self.transport.send(req).await });
+        let Some(log) = &self.log else {
+            return send.await;
+        };
         let began = std::time::Instant::now();
-        let answer = self.transport.send(req).await;
+        let answer = send.await;
         let ms = began.elapsed().as_millis();
         match &answer {
             Ok(a) => log(&format!("[Seerr] {what} {} {ms}ms", a.status)),
@@ -273,6 +332,24 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
     pub fn with_stash(mut self, stash: std::sync::Arc<dyn BodyStash>) -> Self {
         self.stash = Some(stash);
         self
+    }
+
+    /// A note this app keeps for the connection next to the stored answers (`None`: none, or the client stores nothing).
+    /// Its name is no path of Seerr, so no answer can take its place.
+    pub fn note_of(&self, name: &str) -> Option<Vec<u8>> {
+        self.stash.as_ref()?.get(&format!("app:{name}"))
+    }
+
+    /// Stores a note (see [`Self::note_of`]).
+    pub fn keep_note(&self, name: &str, body: &[u8]) {
+        if let Some(stash) = &self.stash {
+            stash.put(&format!("app:{name}"), body);
+        }
+    }
+
+    /// The client keeps the answers of its reads ([`Self::with_stash`]).
+    pub fn stores(&self) -> bool {
+        self.stash.is_some()
     }
 
     /// A list read of `path` / `query` that this client stashed no longer shows the row `id` (the row was withdrawn
@@ -338,7 +415,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
         let mut req = HttpRequest::new(Method::Post, api_url(address, kind.path(), &[])?);
         apply_headers(&mut req, headers);
         req.set_header("Content-Type", "application/json");
-        // `signInSession`: a 301/302 on the way (http -> https) must not turn the POST into a GET.
+        // `signInSession`: no redirect on the way may turn the POST into a GET.
         req.keep_method = true;
         req.no_stored_cookies = true;
         req.body =
@@ -415,7 +492,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
         Err(first_error.unwrap_or(ErrorKind::InvalidServerUrl))
     }
 
-    fn petition(
+    pub(crate) fn petition(
         &self,
         path: &str,
         method: Method,
@@ -488,7 +565,12 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
         let req = self
             .petition(path, method, query, body)
             .map_err(AskError::Network)?;
-        let answer = self.timed(req).await.map_err(AskError::Network)?;
+        // Another server's answer neither takes nor refuses a request, and ends no session.
+        let answer = self
+            .timed(req)
+            .await
+            .and_then(|a| a.of_server(method, &[401, 403]))
+            .map_err(AskError::Network)?;
         if answer.status != 404 && answer.is_login_page() {
             return Err(AskError::Network(ErrorKind::Transport(
                 TransportReason::LoginPage,
@@ -561,17 +643,24 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
 
     /// `GET auth/me` for a stored connection, without owning the transport.
     pub async fn session_state(transport: &T, access: &SeerrAccess) -> SeerrSessionState {
+        Self::session_answer(transport, access, "").await.state
+    }
+
+    /// [`Self::session_state`] with whose account the session is, from the same answer. `media_user`: the id of the Jellyfin
+    /// account on this device.
+    pub async fn session_answer(
+        transport: &T,
+        access: &SeerrAccess,
+        media_user: &str,
+    ) -> SessionAnswer {
         let Ok(mut req) =
             api_url(&access.address, "auth/me", &[]).map(|u| HttpRequest::new(Method::Get, u))
         else {
-            return SeerrSessionState::Unreachable;
+            return SessionAnswer::unreachable();
         };
         apply_headers(&mut req, &access.headers);
         req.set_header("Cookie", &access.cookie);
-        match transport.send(req).await {
-            Ok(a) => SeerrSessionState::from_status(a.status),
-            Err(_) => SeerrSessionState::Unreachable,
-        }
+        SessionAnswer::of(transport.send(req).await.ok().as_ref(), media_user)
     }
 
     /// The name Seerr shows for the account of a stored connection (`GET auth/me`); `None` when it does not answer.
@@ -605,7 +694,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
         let mut req = HttpRequest::new(Method::Post, api_url(&access.address, "auth/logout", &[])?);
         apply_headers(&mut req, &access.headers);
         req.set_header("Cookie", &access.cookie);
-        let answer = transport.send(req).await?;
+        let answer = transport.send(req).await?.of_server(Method::Post, &[])?;
         if (200..300).contains(&answer.status) {
             Ok(())
         } else {
@@ -618,13 +707,16 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
 
     /// `GET auth/me`.
     pub async fn applies(&self) -> SeerrSessionState {
+        self.applies_for("").await.state
+    }
+
+    /// [`Self::applies`] with whose account the session is, from the same answer. `media_user`: the id of the Jellyfin account
+    /// on this device.
+    pub async fn applies_for(&self, media_user: &str) -> SessionAnswer {
         let Ok(req) = self.petition("auth/me", Method::Get, &[], None) else {
-            return SeerrSessionState::Unreachable;
+            return SessionAnswer::unreachable();
         };
-        match self.timed(req).await {
-            Ok(a) => SeerrSessionState::from_status(a.status),
-            Err(_) => SeerrSessionState::Unreachable,
-        }
+        SessionAnswer::of(self.timed(req).await.ok().as_ref(), media_user)
     }
 }
 

@@ -521,9 +521,9 @@ private fun Rows(title: String, under: String?, width: Double, l: HandoffStatus,
     Box(modifier.requiredWidth(width.dp)) {
         Column(Modifier.fillMaxWidth().padding(top = (2 + l.spacing * 0.35).dp),
                verticalArrangement = Arrangement.spacedBy((l.spacing * 0.25).dp)) {
-            Text(title, style = TextStyle(fontSize = titleSp, fontWeight = FontWeight.SemiBold), color = Theme.font,
+            Text(title, style = TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontSize = titleSp, fontWeight = FontWeight.SemiBold), color = Theme.font,
                  maxLines = 1, overflow = TextOverflow.Ellipsis)
-            under?.let { Text(it, style = TextStyle(fontSize = smallSp), color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            under?.let { Text(it, style = TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontSize = smallSp), color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         line?.invoke()
     }

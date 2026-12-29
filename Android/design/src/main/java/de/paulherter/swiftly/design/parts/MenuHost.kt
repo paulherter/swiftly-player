@@ -14,6 +14,7 @@ import de.paulherter.swiftly.design.smoothRoundedShape
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -184,11 +185,13 @@ fun SwiftlyMenuHost(modifier: Modifier = Modifier, content: @Composable () -> Un
 /** A row of the hosted menu: the icon (if any) in front of the title, the family's row height and press colour. */
 @Composable
 private fun HostRow(entry: SwiftlyMenuEntry, close: () -> Unit, text: de.paulherter.swiftly.design.TypeToken = SwiftlyTokens.TypeScale.labelButton,
-                    metric: HostBoxMetric = HostBoxMetric.Family) {
+                    metric: HostBoxMetric = HostBoxMetric.Family,
+                    /** An entry with [SwiftlyMenuEntry.children]: whether they show, and what a tap on it does instead of its action. */
+                    opened: Boolean = false, unfold: (() -> Unit)? = null) {
     val ink = if (entry.destructive) SwiftlyTokens.Colors.stateError.color else SwiftlyTokens.Colors.textOnGlass.color
     val look = LocalSwiftlyMenuLook.current
     MenuButton(
-        onClick = { entry.action(); close() }, modifier = Modifier.fillMaxWidth(), enabled = entry.enabled, tickOnPress = true,
+        onClick = { if (unfold != null) unfold() else { entry.action(); close() } }, modifier = Modifier.fillMaxWidth(), enabled = entry.enabled, tickOnPress = true,
         contentDescription = entry.title,
     ) {
         Row(
@@ -210,12 +213,17 @@ private fun HostRow(entry: SwiftlyMenuEntry, close: () -> Unit, text: de.paulher
             }
             androidx.compose.foundation.text.BasicText(
                 entry.title, Modifier.weight(1f),
-                style = partText(text).copy(color = ink), maxLines = 2,
+                // The long press never cuts a label: with larger text "Aus Weiterschauen entfernen" needs a third line, and the box scrolls.
+                style = partText(text).copy(color = ink), maxLines = if (metric === HostBoxMetric.Context) Int.MAX_VALUE else 2,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
+            if (unfold != null) DrawGlyph(look.icon(if (opened) "chevron.down" else "chevron.right", HostChevron), HostChevron.dp, SwiftlyTokens.Colors.textSecondary.color)
         }
     }
 }
+
+/** The chevron of an entry with entries behind it. */
+private const val HostChevron = 13f
 
 /** MenuHost.swift:24: the icon column of a hosted row, 20 pt. */
 private const val HostIconSlot = 20f
@@ -281,10 +289,28 @@ private fun HostBox(
             )
         } else Box(Modifier.matchParentSize().swiftlyGlass(SwiftlyGlass.Level.Menue, shape))
         Column(Modifier.fillMaxWidth().padding(pad.dp).heightIn(max = (maxHeight - 2 * pad).dp).verticalScroll(rememberScrollState())) {
-            for (item in entries) when (item) {
-                is SwiftlyMenuEntry -> HostRow(item, close, text, metric)
-                SwiftlyMenuLine -> HostLine()
-                is SwiftlyMenuHeader -> HostHeader(item.text, metric)
+            // An entry with entries behind it takes the box over: it stays as the head, its rows follow; a tap on the head goes back.
+            var unfolded by remember(entries) { mutableStateOf<SwiftlyMenuEntry?>(null) }
+            val reduce = LocalReduceMotion.current
+            val fade = SwiftlyMenuMotion.level<Float>()
+            val grow = SwiftlyMenuMotion.open<androidx.compose.ui.unit.IntSize>()
+            androidx.compose.animation.AnimatedContent(
+                unfolded, label = "menuUnfold",
+                transitionSpec = {
+                    (androidx.compose.animation.fadeIn(fade) togetherWith androidx.compose.animation.fadeOut(fade))
+                        .using(androidx.compose.animation.SizeTransform(clip = true) { _, _ -> if (reduce) androidx.compose.animation.core.snap() else grow })
+                },
+            ) { head ->
+                Column(Modifier.fillMaxWidth()) {
+                    if (head != null) {
+                        HostRow(head, close, text, metric, opened = true) { unfolded = null }
+                        head.children.forEach { HostRow(it, close, text, metric) }
+                    } else for (item in entries) when (item) {
+                        is SwiftlyMenuEntry -> HostRow(item, close, text, metric, unfold = if (item.children.isEmpty()) null else ({ unfolded = item }))
+                        SwiftlyMenuLine -> HostLine()
+                        is SwiftlyMenuHeader -> HostHeader(item.text, metric)
+                    }
+                }
             }
         }
     }

@@ -153,15 +153,15 @@ object TvSpec {
     const val focusMagnifier = 1.06f
     const val focusMagnifierWide = 1.03f
     const val focusMagnifierTile = 1.1f
-    /** A focused white pill does not grow; also in tv-spec.json, tvOS takes it over next round. */
+    /** A focused white pill does not grow, on both TVs. */
     const val focusPillMagnifier = 1f
     const val tileTiltDegrees = 4.5f
     const val pressScale = 0.97f
     const val valueDimmedAlpha = 0.5f
 
     const val focusAreaOpacity = 0.12f
-    /** The focused white pill's white, pure white as on Apple TV. */
-    const val focusPillWhiteOpacity = 1f
+    /** The focused white pill's white: a calmer 88 %, on both TVs. */
+    const val focusPillWhiteOpacity = 0.88f
     const val focusRimTopOpacity = 0.55f
     const val focusRimBottomOpacity = 0.12f
     const val tileRimTopOpacity = 0.08f

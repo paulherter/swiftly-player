@@ -314,7 +314,7 @@ private fun SelectionRow(box: CheckboxState, title: String, right: String, small
         }
         Row(Modifier.weight(1f).heightIn(min = 44.dp).pressRow { (expand ?: perform)() },
             verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = TextStyle(fontSize = if (small) 13.sp else 15.sp, fontWeight = if (small) FontWeight.Medium else FontWeight.SemiBold),
+            Text(title, style = TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontSize = if (small) 13.sp else 15.sp, fontWeight = if (small) FontWeight.Medium else FontWeight.SemiBold),
                  color = if (box == CheckboxState.There || quiet) Theme.fontQuiet else Theme.font,
                  maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(10.dp))

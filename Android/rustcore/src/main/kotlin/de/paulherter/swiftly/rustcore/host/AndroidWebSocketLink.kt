@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
  * pending `receive` of the old socket fails.
  *
  * [headers] names the own headers for an address (a service in front of the server lets nothing through without them).
- * With such headers no redirect is followed: OkHttp takes only `Authorization` off on the way to another host.
+ * With such headers no redirect to another server is followed; without them it is, and leaves the sign-in behind ([RedirectWay]).
  */
 class AndroidWebSocketLink(
     private val headers: (address: String) -> Map<String, String>,
@@ -61,7 +61,7 @@ class AndroidWebSocketLink(
         val request = Request.Builder().url(address)
         val own = headers(address)
         own.forEach { (name, value) -> request.header(name, value) }
-        val caller = if (own.isEmpty()) client else client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        val caller = client.newBuilder().withOwnRedirects(toOthers = own.isEmpty()).build()
         fresh.socket = caller.newWebSocket(request.build(), listener)
         link = fresh
         opened.await()

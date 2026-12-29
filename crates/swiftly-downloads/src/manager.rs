@@ -957,6 +957,20 @@ impl DownloadManagerState {
                     parts.id
                 ))));
             }
+        } else {
+            // Nobody is signed in any more. A transfer the sign-out did not know yet (it came before this answer) would
+            // go on with the sign-in of the account that left.
+            for parts in list
+                .iter()
+                .filter_map(|t| DownloadTask::dismantle(t.description.as_deref()))
+            {
+                fx.push(Effect::CancelTransfer {
+                    id: parts.id,
+                    task_generation: Some(parts.generation),
+                    new_generation: parts.generation,
+                    want_resume_data: false,
+                });
+            }
         }
         self.searches_tasks = false;
         self.tick(fx);

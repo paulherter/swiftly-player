@@ -1243,6 +1243,111 @@ fn late_report_discarded_when_newer_on_server_or_gone() {
     );
 }
 
+/// What becomes of a stop at 500 of 2026-09-03 where the server says `state`.
+fn late(state: &str, taken_over: bool) -> PostReportOutput {
+    let mut m = PendingReport::new("it1", "u1", 500, 1_788_444_609.0);
+    m.taken_over = taken_over;
+    let c = jf(MockTransport::new().route("UserData", 200, state));
+    let output = block_on(c.report_later(&m)).expect("an answer");
+    let stopped = c
+        .transport()
+        .requests()
+        .iter()
+        .any(|r| r.url.path().ends_with("/Sessions/Playing/Stopped"));
+    assert_eq!(stopped, output == PostReportOutput::Sent, "{state}");
+    output
+}
+
+/// A stop made without network in this app is only dropped where the server knows a later one.
+#[test]
+fn a_late_report_is_dropped_only_for_a_later_play_on_the_server() {
+    use PostReportOutput::{Discarded, Sent};
+    for (state, output) in [
+        // Watched for the first time.
+        ("{}", Sent),
+        (
+            r#"{"PlaybackPositionTicks":0,"Played":false,"LastPlayedDate":"2026-09-01T00:00:00Z"}"#,
+            Sent,
+        ),
+        // Further along, but played earlier: it was started again.
+        (
+            r#"{"PlaybackPositionTicks":900,"LastPlayedDate":"2026-09-01T00:00:00Z"}"#,
+            Sent,
+        ),
+        (
+            r#"{"PlaybackPositionTicks":100,"LastPlayedDate":"2026-09-04T00:00:00Z"}"#,
+            Discarded,
+        ),
+        // Marked as not watched: the server forgets the time with it, as for a title nobody played.
+        (r#"{"PlaybackPositionTicks":0,"Played":false}"#, Sent),
+        (
+            r#"{"Played":false,"LastPlayedDate":"2026-09-04T00:00:00Z"}"#,
+            Discarded,
+        ),
+        // A watched title, watched a second time.
+        (
+            r#"{"Played":true,"LastPlayedDate":"2026-09-01T00:00:00Z"}"#,
+            Sent,
+        ),
+        (r#"{"Played":true}"#, Sent),
+        (r#"{"PlaybackPositionTicks":501}"#, Sent),
+        (
+            r#"{"Played":true,"LastPlayedDate":"2026-09-04T00:00:00Z"}"#,
+            Discarded,
+        ),
+    ] {
+        assert_eq!(late(state, false), output, "{state}");
+    }
+}
+
+#[test]
+fn a_report_of_the_app_before_only_goes_forward_without_a_time_on_the_server() {
+    use PostReportOutput::{Discarded, Sent};
+    for (state, output) in [
+        (r#"{"Played":true}"#, Discarded),
+        (r#"{"PlaybackPositionTicks":501}"#, Discarded),
+        (r#"{"PlaybackPositionTicks":499,"Played":false}"#, Sent),
+        (
+            r#"{"PlaybackPositionTicks":501,"LastPlayedDate":"2026-09-01T00:00:00Z"}"#,
+            Sent,
+        ),
+        (r#"{"LastPlayedDate":"2026-09-04T00:00:00Z"}"#, Discarded),
+    ] {
+        assert_eq!(late(state, true), output, "{state}");
+    }
+}
+
+/// The stores of the devices hold the entries without the mark; those stay readable and are written as before.
+#[test]
+fn the_mark_of_a_taken_over_report_is_only_written_where_it_is_set() {
+    let plain = r#"{"itemID":"it1","konto":"u1","ticks":500,"wann":1.0}"#;
+    let mut m: PendingReport = serde_json::from_str(plain).expect("readable");
+    assert!(!m.taken_over);
+    assert_eq!(serde_json::to_string(&m).expect("json"), plain);
+    m.taken_over = true;
+    let text = serde_json::to_string(&m).expect("json");
+    assert_eq!(
+        serde_json::from_str::<PendingReport>(&text).expect("readable"),
+        m
+    );
+}
+
+#[test]
+fn a_late_report_without_a_known_time_never_beats_one_and_sets_none() {
+    let m = PendingReport::new("it1", "u1", 500, PendingReport::UNKNOWN_MOMENT);
+    let old = r#"{"PlaybackPositionTicks":1,"LastPlayedDate":"2015-01-01T00:00:00Z"}"#;
+    let c = jf(MockTransport::new().route("UserData", 200, old));
+    assert_eq!(
+        block_on(c.report_later(&m)),
+        Ok(PostReportOutput::Discarded)
+    );
+    let c = jf(MockTransport::new().route("UserData", 200, "{}"));
+    assert_eq!(block_on(c.report_later(&m)), Ok(PostReportOutput::Sent));
+    let seen = c.transport().requests();
+    assert_eq!(seen.len(), 2, "the state and the stop, no date");
+    assert!(seen[1].url.path().ends_with("/Sessions/Playing/Stopped"));
+}
+
 #[test]
 fn late_reports_stop_at_the_first_failure() {
     let mock = MockTransport::new()

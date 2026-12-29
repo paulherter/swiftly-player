@@ -208,6 +208,43 @@ class SeerrStartMoveTest {
         assertFalse(state.takeMoved(page))
     }
 
+    /** A Seerr account of its own: the session itself may move, the media server account does not take its place. */
+    @Test fun theAccountDoesNotTakeThePlaceOfASeerrAccount() = runBlocking {
+        val net = Net()
+        val state = State().apply { ownAccount = true }
+        withTimeout(20_000) { move(net, state).run() }
+        assertEquals(emptyList<String>(), net.signIns())
+        assertEquals("the page asks", null, state.session)
+        assertFalse(state.forgotten)
+        // The Engine answers with the account itself.
+        val engine = Net(engine = true)
+        val there = State().apply { this.engine = true; ownAccount = true }
+        withTimeout(20_000) { move(engine, there).run() }
+        assertEquals("https://media.example.de", JSONObject(there.session!!).getString("adresse"))
+    }
+
+    /** Next to a Swiftly Engine the session of a found Seerr gives way to the Engine; nobody else is asked. */
+    @Test fun aFoundSessionGivesWayToTheEngine() = runBlocking {
+        val net = Net(engine = true)
+        val state = State().apply { engine = true }
+        withTimeout(20_000) { move(net, state).run() }
+        assertEquals("https://media.example.de", JSONObject(state.session!!).getString("adresse"))
+        assertEquals("https://media.example.de", JSONObject(state.config!!).getString("address"))
+        assertEquals(listOf("https://media.example.de/api/v1/auth/jellyfin"), net.seen.toList())
+        assertFalse("nothing is left to do", move(net, state).needed())
+    }
+
+    @Test fun onlyAFoundSessionInAutomaticModeGivesWayToTheEngine() {
+        val net = Net(engine = true)
+        fun state(change: State.() -> Unit) = State().apply { engine = true; change() }
+        assertTrue(move(net, state { }).needed())
+        assertTrue(move(net, state { config = found.replace(HTTP, server) }).needed())
+        assertFalse(move(net, state { config = found.replace("found", "typed") }).needed())
+        assertFalse(move(net, state { config = null }).needed())
+        assertFalse(move(net, state { mode = SeerrMode.MANUAL }).needed())
+        assertFalse(move(net, state { session = old.replace(HTTP, server) }).needed())
+    }
+
     @Test fun onlyAFoundHttpSessionInAutomaticModeNeedsTheMove() {
         val net = Net()
         assertTrue(move(net, State()).needed())
@@ -362,6 +399,8 @@ class SeerrStartMoveTest {
         override var mode = SeerrMode.AUTO
         override var user = "tester"
         override val plexToken: String? = null
+        override var engine = false
+        override var ownAccount = false
         override val password: SeerrPasswordSource = object : SeerrPasswordSource {
             override fun password(): String? = stored
             override fun remember(password: String) {}
@@ -393,6 +432,8 @@ class SeerrStartMoveTest {
         /** Whether it knows the old session on https; the one it gives out itself always. */
         private val takesOld: Boolean = false,
         private val held: CompletableDeferred<Unit>? = null,
+        /** The media server is a Swiftly Engine and answers requests itself. */
+        private val engine: Boolean = false,
         /** The media server's display preferences; `null`: no answer. */
         private val prefs: suspend (NetRequest) -> String? = { null },
     ) : HttpClient {
@@ -414,7 +455,7 @@ class SeerrStartMoveTest {
             fun answer(status: Int, body: String, headers: List<NetHeader> = emptyList()) =
                 NetResponse(status.toUShort(), headers, body.toByteArray(), url)
             if (url.endsWith("/status")) held?.await()
-            val there = url.startsWith("$HTTP/") || onHttps && url.startsWith("$HTTPS/")
+            val there = engine && url.startsWith("https://media.example.de/") || url.startsWith("$HTTP/") || onHttps && url.startsWith("$HTTPS/")
             if (!there) throw HttpFailure.Network(-1004)
             return when {
                 url.endsWith("/status") -> answer(200, """{"version":"2.0.0"}""")

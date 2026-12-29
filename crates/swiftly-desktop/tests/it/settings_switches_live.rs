@@ -18,6 +18,11 @@ use swiftly_ui::{Cx, Env, Idiom};
 const STEP: f64 = 1000.0 / 60.0;
 /// A flip is a file write and a few frames; anything near a second would be a wait on something else.
 const LIMIT: Duration = Duration::from_millis(400);
+/// No single flip may take this long, in no attempt.
+const EVER: Duration = Duration::from_secs(1);
+/// A flip over `LIMIT` gets the whole run again in a fresh process, this many in all, and one has to be good throughout:
+/// a wait the app causes, even one at the first flip only, comes back each time; a machine busy for a moment does not.
+const ATTEMPTS: usize = 3;
 
 fn serve() -> String {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -89,31 +94,48 @@ fn tap(s: &mut Suite, now: &mut f64, key: &str) -> Duration {
 #[test]
 fn every_playback_switch_flips_without_a_wait() {
     if std::env::var_os("SWIFTLY_CONFIG_DIR").is_none() {
-        let dir =
-            std::env::temp_dir().join(format!("swiftly-live-switches-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                &swiftly_test_support::test_name(
-                    module_path!(),
-                    "every_playback_switch_flips_without_a_wait",
-                ),
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env("SWIFTLY_CONFIG_DIR", &dir)
-            .output()
-            .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        swiftly_test_support::assert_one_test_ran(&out);
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        println!("{text}");
-        assert!(out.status.success(), "{text}");
+        for attempt in 1..=ATTEMPTS {
+            let dir = std::env::temp_dir().join(format!(
+                "swiftly-live-switches-{}-{attempt}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    &swiftly_test_support::test_name(
+                        module_path!(),
+                        "every_playback_switch_flips_without_a_wait",
+                    ),
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("SWIFTLY_CONFIG_DIR", &dir)
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            swiftly_test_support::assert_one_test_ran(&out);
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            println!("{text}");
+            if out.status.success() {
+                return;
+            }
+            // Only a flip over `LIMIT` is tried again; everything else is red at once.
+            let slow = text
+                .lines()
+                .find(|l| l.contains(": flipping took ") || l.contains(": flipping back took "));
+            let Some(slow) = slow else { panic!("{text}") };
+            // Straight to stderr: the test harness hides what a green test prints.
+            let _ = writeln!(
+                std::io::stderr(),
+                "settings switches, attempt {attempt} of {ATTEMPTS} was too slow: {slow}"
+            );
+            assert!(attempt < ATTEMPTS, "too slow in every attempt: {text}");
+        }
         return;
     }
     let core = Arc::new(Core::open().unwrap());
@@ -180,10 +202,12 @@ fn every_playback_switch_flips_without_a_wait() {
         slowest = slowest.max(took);
         let after = is_on(&core, env, key);
         assert_ne!(before, after, "{key}: the flip is not in the settings file");
+        assert!(took < EVER, "{key}: one flip hung for {took:?}");
         assert!(took < LIMIT, "{key}: flipping took {took:?}");
         // And back: the page still answers and the file follows.
         let took = tap(&mut s, &mut now, &row);
         slowest = slowest.max(took);
+        assert!(took < EVER, "{key}: one flip back hung for {took:?}");
         assert!(took < LIMIT, "{key}: flipping back took {took:?}");
         let again = is_on(&core, env, key);
         assert_ne!(

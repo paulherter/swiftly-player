@@ -283,7 +283,7 @@ public protocol ActiveEncodingServer: MediaServer {
 /// Sessions of the account on the server: this device as a remote, handing playback over
 /// (`.remoteControl`, `.playOnOtherDevice`).
 public protocol RemoteSessionServer: MediaServer {
-    func reportCapabilities() async throws
+    func reportCapabilities(connected: Bool) async throws
     func remoteControl() async throws -> RemoteControl
     func remoteSession() async throws -> [RemoteSession]
     /// The same answer with its undecoded bytes (the core's takeover flow reads them).

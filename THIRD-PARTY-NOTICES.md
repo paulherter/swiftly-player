@@ -8,7 +8,7 @@ Swiftly Player is published under the MPL-2.0 (see `LICENSE`). It contains and u
 
 ### What is used
 
-Apple (iPhone, iPad, Mac, Apple TV): the app plays with AetherEngine 7.58.0 (GNU LGPL version 3 with the Apple Store / DRM exception of the project). AetherEngine is linked statically and unmodified. It uses FFmpeg n8.1.3 from FFmpegBuild 3.13.0, delivered as dynamic frameworks under LGPL-2.1-or-later and replaceable by your own build. It further uses libdovi (MIT) and LibTrueHD (MIT, with the Apache-2.0 truehd and oamd crates).
+Apple (iPhone, iPad, Mac, Apple TV): the app plays with AetherEngine 7.58.0 (GNU LGPL version 3 with the Apple Store / DRM exception of the project). AetherEngine is linked statically and was modified by Swiftly Player on 2026-12-29. It uses FFmpeg n8.1.3 from FFmpegBuild 3.13.0, delivered as dynamic frameworks under LGPL-2.1-or-later and replaceable by your own build. It further uses libdovi (MIT) and LibTrueHD (MIT, with the Apache-2.0 truehd and oamd crates).
 
 Android and Android TV: the app plays with Media3 / ExoPlayer (Apache-2.0) and an FFmpeg 6.0.1 audio decoder extension built by Swiftly from the official release without patches, as separate shared libraries (LGPL-2.1-or-later).
 
@@ -16,7 +16,7 @@ Windows: libmpv-2.dll from the zhongfly/mpv-winbuild release 2026-11-05-3138fc8e
 
 ### Source code
 
-AetherEngine: https://github.com/superuser404notfound/AetherEngine, tag 7.58.0 (revision 7ea27bff8d8fb4a457d6e0042b0537eb31253583). Swiftly uses it without changes.
+AetherEngine: https://github.com/superuser404notfound/AetherEngine, tag 7.58.0 (revision 7ea27bff8d8fb4a457d6e0042b0537eb31253583). Swiftly uses a modified copy (H.264 in AVI is shown in display order); its complete source and the list of changes are in Packages/AetherEngine in https://github.com/paulherter/swiftly-player.
 
 FFmpegBuild: https://github.com/superuser404notfound/FFmpegBuild, tag 3.13.0 (revision 9282e592b81d9aa1d699dcc70d46cf6b4d66b55f). Its build.sh fetches FFmpeg n8.1.3 (https://github.com/FFmpeg/FFmpeg, tag n8.1.3) and applies the patches in its patches folder.
 
@@ -30,7 +30,7 @@ The pins used for the Apple build are in Packages/SwiftlyAether/Package.swift an
 
 ### Your rights and written offer
 
-You may replace the FFmpeg frameworks (Apple), the FFmpeg shared libraries (Android) and libmpv-2.dll (Windows) with your own builds of the same versions, and you may modify and redistribute these LGPL components under the terms of their licenses. For the Apple and Android apps this means repackaging and signing the app yourself from the published Swiftly source.
+You may replace the FFmpeg frameworks (Apple), the FFmpeg shared libraries (Android) and libmpv-2.dll (Windows) with your own builds of the same versions, and you may modify and redistribute these LGPL components under the terms of their licenses. For the Apple and Android apps this means repackaging and signing the app yourself from the published Swiftly source. To exchange AetherEngine, change or replace the folder Packages/AetherEngine in that source (or name the original package https://github.com/superuser404notfound/AetherEngine, tag 7.58.0, in Packages/SwiftlyAether/Package.swift) and build the app with Xcode as described in Documentation/Building.md; it is compiled from source and linked with the app.
 
 On request we provide the complete corresponding source code of the LGPL components named above on a data medium. Send the request, with the version and platform you have, to info@swiftlyplayer.com.
 
@@ -80,65 +80,78 @@ Send the request, with the version and platform you have, to info@swiftlyplayer.
 | LibTrueHD (truehd and oamd crates, truehdd) | LibTrueHD 3.2.1 (revision 75d2090039f09a52ac7bcc81e78fb2dafb1371af) | MIT AND Apache-2.0 | Quick104, Vincent Herbst (LibTrueHD); Rainbaby and the truehdd contributors (truehd, oamd) | https://github.com/superuser404notfound/LibTrueHD/tree/3.2.1 | Apple (iPhone, iPad, Mac, Apple TV) |
 | libmpv with FFmpeg (Windows) | mpv-winbuild release 2026-11-05-3138fc8eea (file mpv-dev-lgpl-x86_64) | LGPL-2.1-or-later | mpv developers and FFmpeg developers | https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-11-05-3138fc8eea | Windows |
 | libmpv of the system | as installed by your distribution (package dependency mpv / libmpv2) | LGPL-2.1-or-later | mpv developers and FFmpeg developers | https://mpv.io/ | Linux |
-| Android: Media3 / ExoPlayer (media3-exoplayer, media3-ui, media3-decoder; the only player engine on Android) | 1.9.4 | Apache-2.0 | The Android Open Source Project | https://github.com/androidx/media | Android, Android TV |
+| Android: Media3 / ExoPlayer (media3-exoplayer, media3-ui, media3-decoder, media3-datasource-okhttp; the only player engine on Android) | 1.9.4 | Apache-2.0 | The Android Open Source Project | https://github.com/androidx/media | Android, Android TV |
 | Android: FFmpeg audio decoders for Media3 (libavcodec, libavutil, libswresample as separate shared libraries; extension decoder_ffmpeg) | FFmpeg 6.0.1; Media3 decoder_ffmpeg 1.9.4 | LGPL-2.1-or-later | FFmpeg developers; the Android Open Source Project (decoder_ffmpeg, Apache-2.0) | https://ffmpeg.org/releases/ffmpeg-6.0.1.tar.xz | Android, Android TV |
 
 Notes:
 
-- **AetherEngine** — Playback engine on Apple platforms, linked statically into the app unmodified. License: GNU LGPL version 3 with the Apple Store / DRM exception of the project (text in LGPL-3.0-AetherEngine-exception.txt). The exception covers AetherEngine only, not its dependencies. Source: the tag linked here; see the source section above.
+- **AetherEngine** — Playback engine on Apple platforms, linked statically into the app, modified by Swiftly Player on 2026-12-29 (H.264 in AVI is shown in display order). License: GNU LGPL version 3 with the Apple Store / DRM exception of the project (text in LGPL-3.0-AetherEngine-exception.txt). The exception covers AetherEngine only, not its dependencies. Source: Packages/AetherEngine in https://github.com/paulherter/swiftly-player, based on the tag linked here; see the source section above.
 - **FFmpeg through FFmpegBuild (libavcodec, libavformat, libavutil, libswscale, libswresample, libavfilter; dynamic frameworks)** — Used by AetherEngine. Embedded as dynamic frameworks in the app's Frameworks folder and built without --enable-gpl and --enable-version3. FFmpegBuild applies its own patches to FFmpeg; they are in the patches folder of the linked tag together with build.sh, which downloads FFmpeg n8.1.3 from https://github.com/FFmpeg/FFmpeg. The same build also contains dav1d (BSD-2-Clause), zimg (WTFPL, text in WTFPL-zimg.txt) and libzvbi (LGPL-2.0-or-later, GPL-licensed source files left out by FFmpegBuild). Per-component texts of the project: https://github.com/superuser404notfound/FFmpegBuild/tree/3.13.0/LICENSES.
 - **libdovi (dolby_vision crate)** — Static library of the dolby_vision crate from https://github.com/quietvoid/dovi_tool, dual-licensed MIT OR Apache-2.0 and used here under MIT. The text is the one shipped by LibDovi (packaging notice plus the notice for the crate).
 - **LibTrueHD (truehd and oamd crates, truehdd)** — Decodes Dolby TrueHD for AetherEngine (package trait TrueHDObjectAudio, switched on in Packages/SwiftlyAether/Package.swift). The truehd crate comes from https://github.com/superuser404notfound/truehdd at commit 33bae1657ceb25b5fe0347f42c544c3414e2760e. Dolby, Dolby Atmos and Dolby TrueHD are trademarks of Dolby Laboratories; this app is not affiliated with Dolby Laboratories.
 - **libmpv with FFmpeg (Windows)** — libmpv-2.dll as built by zhongfly/mpv-winbuild (libmpv LGPL-2.1-or-later, FFmpeg LGPL-3.0-or-later; the DLL reports -Dgpl=false). Shipped unmodified next to the program. The libraries linked into the DLL (libass, harfbuzz, dav1d and others) carry their own licenses; the build recipe is public at https://github.com/shinchiro/mpv-winbuild-cmake. Source of mpv: https://github.com/mpv-player/mpv, of FFmpeg: https://ffmpeg.org.
 - **libmpv of the system** — Not bundled: the app uses the libmpv that your system provides. Its source code comes from your distribution.
-- **Android: Media3 / ExoPlayer (media3-exoplayer, media3-ui, media3-decoder; the only player engine on Android)** — The only player engine on Android and Android TV: it plays through the device's own decoders, with Swiftly's own FFmpeg audio decoders (listed below). The Jellyfin build of the FFmpeg extension (org.jellyfin.media3:media3-ffmpeg-decoder) is published under the GPL-3.0 and is deliberately not included.
+- **Android: Media3 / ExoPlayer (media3-exoplayer, media3-ui, media3-decoder, media3-datasource-okhttp; the only player engine on Android)** — The only player engine on Android and Android TV: it plays through the device's own decoders, with Swiftly's own FFmpeg audio decoders (listed below). The Jellyfin build of the FFmpeg extension (org.jellyfin.media3:media3-ffmpeg-decoder) is published under the GPL-3.0 and is deliberately not included.
 - **Android: FFmpeg audio decoders for Media3 (libavcodec, libavutil, libswresample as separate shared libraries; extension decoder_ffmpeg)** — Built by Swiftly without patches from the official release tarball, without --enable-gpl, --enable-version3 and --enable-nonfree, as separate shared libraries (libavcodec.so, libavutil.so, libswresample.so, in the app's lib folder) so you can replace them with your own build of the same FFmpeg version. Decoders only: ac3 eac3 truehd mlp dca flac opus vorbis aac mp3 alac. Script and exact configuration: Werkzeuge/media3-ffmpeg-bauen.sh in the repository. Source offer: the complete source is the tarball linked here plus the script and configuration in the repository (https://github.com/paulherter/swiftly-player); on request we also send it on a data medium. To use your own build, build FFmpeg 6.0.1 with the same configuration and put your libavcodec.so, libavutil.so and libswresample.so into the app's lib folder (repack and sign the app from the published source).
 
 ## Application, fonts and Rust core
 
 | Component | Version | License (SPDX) | Copyright | Source | Platforms |
 |---|---|---|---|---|---|
-| Lottie (lottie-ios) | 4.6.1 | Apache-2.0 | Airbnb, Inc. | https://github.com/airbnb/lottie-ios | Apple (iPhone, iPad, Mac, Apple TV) |
-| Inter (typeface) | Inter-SemiBold.ttf (18pt SemiBold); on Linux, Windows and Android also InterVariable.ttf | OFL-1.1 | The Inter Project Authors | https://github.com/rsms/inter | Apple (iPhone, iPad, Mac, Apple TV), Linux, Windows, Android |
-| Onest (typeface) | Onest-Variable.ttf (variable, weights 100-900); on Android onest_variable.ttf | OFL-1.1 | The Onest Project Authors | https://github.com/googlefonts/onest | Apple (iPhone, iPad, Mac, Apple TV), Android |
-| Rust libraries of the Swiftly core (about 600 crates) | as locked in Cargo.lock; full list in rust-crates.txt | MIT, Apache-2.0, MPL-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MIT-0 (per crate) | The authors of each crate (named in each crate's own license text) | https://crates.io | Apple (iPhone, iPad, Mac, Apple TV), Android, Android TV, Windows, Linux |
-| Lucide (icon set) | lucide-static 1.65.0 (the icons the app uses, with a heavier stroke and a few drawn in the same style) | ISC | Lucide Icons and Contributors; some icons derived from Feather (Cole Bemis, MIT) | https://github.com/lucide-icons/lucide | Apple (iPhone, iPad, Mac, Apple TV), Android, Linux, Windows |
+| Inter (typeface) | Inter-SemiBold.ttf (18pt SemiBold, subtitles); on Apple, Linux and Windows also InterVariable.ttf | OFL-1.1 | The Inter Project Authors | https://github.com/rsms/inter | Apple (iPhone, iPad, Mac, Apple TV), Linux, Windows, Android, Android TV |
+| Onest (typeface) | Onest-Variable.ttf (variable, weights 100-900); on Android onest_variable.ttf | OFL-1.1 | The Onest Project Authors | https://github.com/googlefonts/onest | Apple (iPhone, iPad, Mac, Apple TV), Android, Android TV, Linux, Windows |
+| Rust libraries of the Swiftly core (about 500 crates) | as locked in Cargo.lock; full list in rust-crates.txt | MIT, Apache-2.0, MPL-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MIT-0 (per crate) | The authors of each crate (named in each crate's own license text) | https://crates.io | Apple (iPhone, iPad, Mac, Apple TV), Android, Android TV, Windows, Linux |
+| Lucide (icon set) | lucide-static 1.65.0 (the icons the app uses, with a heavier stroke and a few drawn in the same style) | ISC | Lucide Icons and Contributors; some icons derived from Feather (Cole Bemis, MIT) | https://github.com/lucide-icons/lucide | Apple (iPhone, iPad, Mac, Apple TV), Android, Linux, Windows, Android TV |
+| Jellyfin logo | banner-dark.svg and icon-transparent.svg of jellyfin-ux 69a2b7b | CC-BY-SA-4.0 | The Jellyfin contributors (listed in the project's CONTRIBUTORS.md) | https://github.com/jellyfin/jellyfin-ux/tree/69a2b7b1237732a134dd501ff55b9404cf2d1601/branding/SVG | Apple (iPhone, iPad, Mac, Apple TV), Android, Android TV, Windows, Linux |
+| Plex logo | plex-logo (for dark backgrounds) | Plex trademark guidelines | Plex, Inc. | https://www.plex.tv/about/privacy-legal/plex-trademarks-and-guidelines/ | Apple (iPhone, iPad, Mac, Apple TV), Android, Android TV, Windows, Linux |
+| Emby logo | EmbyLogo and the word mark | Trademark of Emby LLC | Emby LLC | https://emby.media | Apple (iPhone, iPad, Mac, Apple TV), Android, Android TV, Windows, Linux |
 | figma-squircle (corner smoothing, ported to Kotlin) | the corner maths of figma-squircle, ported to Compose (SmoothCornerShape) | MIT | Tien Pham | https://github.com/phamfoo/figma-squircle | Android, Android TV |
 | Figtree (typeface of the website) | Webfont, see Website/schrift/ | OFL-1.1 | The Figtree Project Authors | https://github.com/erikdkennedy/figtree | Website |
-| Coil | 3.0.4 | Apache-2.0 | Coil Contributors | https://github.com/coil-kt/coil | Android, Android TV |
+| Coil | 3.7.0 | Apache-2.0 | Coil Contributors | https://github.com/coil-kt/coil | Android, Android TV |
+| Haze | 2.2.0 | Apache-2.0 | Chris Banes and the Haze project contributors | https://github.com/chrisbanes/haze | Android, Android TV |
 | ZXing core | 3.5.3 | Apache-2.0 | ZXing authors | https://github.com/zxing/zxing | Android TV |
-| OkHttp and Okio (via coil-network-okhttp) | as resolved by Gradle | Apache-2.0 | Square, Inc. | https://square.github.io/okhttp/ | Android, Android TV |
-| Lottie for Android | 6.5.2 | Apache-2.0 | Airbnb, Inc. | https://github.com/airbnb/lottie-android | Android, Android TV |
-| Kotlin standard library and kotlinx.coroutines | Kotlin 2.0.21; coroutines 1.10.2 | Apache-2.0 | JetBrains s.r.o. and Kotlin Programming Language contributors | https://kotlinlang.org | Android, Android TV |
-| AndroidX (core-ktx 1.16.0, lifecycle-runtime-ktx 2.9.2, activity-compose 1.10.1, tvprovider 1.0.0) and Jetpack Compose (BOM 2024.09.00: ui, foundation, material3) | see the parentheses in the name | Apache-2.0 | The Android Open Source Project | https://developer.android.com/jetpack/androidx | Android, Android TV |
-| Google Play In-App Review (review-ktx) | 2.0.2 | LicenseRef-Google-Play-Terms | Google LLC | https://developer.android.com/guide/playcore/in-app-review | Android, Android TV |
-| swift-java (swiftkit-core, JNI bridge) and the Swift runtime on Android | swift-java 0.6.0; swiftkit-core without a fixed version in Gradle | Apache-2.0 | Apple Inc. and the Swift.org project authors | https://github.com/swiftlang/swift-java | Android, Android TV |
-| GTK 4 and its libraries (GLib, Pango, Cairo, GdkPixbuf, HarfBuzz, FreeType, libpng and others) | bundled GTK 4 runtime (gvsbuild) on Windows; system library on Linux | LGPL-2.1-or-later | The GTK Team, The GNOME Project and the authors of the bundled libraries | https://www.gtk.org | Windows, Linux |
-| Swift runtime and Foundation | version of the toolchain used | Apache-2.0 | Apple Inc. and the Swift.org project authors | https://www.swift.org | Windows, Linux, Android, Android TV |
-| rlottie | current main branch at build time (Werkzeuge/rlottie-build.sh) | MIT | Samsung Electronics Co., Ltd. and the rlottie authors | https://github.com/Samsung/rlottie | Windows, Linux |
-| libepoxy | system library | MIT | The Khronos Group Inc., Intel Corporation and the libepoxy authors | https://github.com/anholt/libepoxy | Linux, Windows |
+| OkHttp and Okio (via coil-network-okhttp and media3-datasource-okhttp) | OkHttp 4.12.1, Okio 3.18.2 | Apache-2.0 | Square, Inc. | https://square.github.io/okhttp/ | Android, Android TV |
+| Guava (via Media3) | 33.3.1-android | Apache-2.0 | The Guava Authors | https://github.com/google/guava | Android, Android TV |
+| Java Native Access (JNA) with libffi | 5.19.1 | Apache-2.0 AND MIT | The JNA project authors; libffi: Anthony Green, Red Hat, Inc. and others | https://github.com/java-native-access/jna | Android, Android TV |
+| Kotlin standard library and kotlinx.coroutines | Kotlin 2.4.21; coroutines 1.10.2 | Apache-2.0 | JetBrains s.r.o. and Kotlin Programming Language contributors | https://kotlinlang.org | Android, Android TV |
+| AndroidX and Jetpack Compose (ui, foundation, material3) | Compose 1.13.1, material3 1.5.0, core 1.19.1, activity 1.13.0, lifecycle 2.11.0, tvprovider 1.0.0 | Apache-2.0 | The Android Open Source Project | https://developer.android.com/jetpack/androidx | Android, Android TV |
+| Google Play In-App Review (review, review-ktx) | 2.0.2 | LicenseRef-Google-Play-Terms | Google LLC | https://developer.android.com/guide/playcore/in-app-review | Android, Android TV |
+| Google Play Billing Library | 9.1.0 | LicenseRef-Android-SDK-License | Google LLC | https://developer.android.com/google/play/billing | Android, Android TV |
+| Google Play services client libraries (base, basement, tasks, location, places-placereport) | base 18.5.0, basement 18.9.0, tasks 18.2.0, location 19.0.0, places-placereport 17.0.0 | LicenseRef-Android-SDK-License | Google LLC | https://developers.google.com/android/guides/setup | Android, Android TV |
+| Google data transport and Firebase encoders (used by Play Billing) | transport 3.1.8, encoders 17.0.0 | Apache-2.0 | Google LLC | https://github.com/firebase/firebase-android-sdk | Android, Android TV |
 
 Notes:
 
-- **Rust libraries of the Swiftly core (about 600 crates)** — The shared core and the desktop apps are built from these libraries, linked statically. LICENSES/rust-crates.txt lists every crate with its license text; it is generated by cargo about (about.toml, about.hbs) and covers the targets in about.toml. GPL, AGPL and LGPL crates are refused by deny.toml.
+- **Rust libraries of the Swiftly core (about 500 crates)** — The shared core and the desktop apps are built from these libraries, linked statically. LICENSES/rust-crates.txt lists every crate with its license text; it is generated by cargo about (about.toml, about.hbs) and covers the targets in about.toml. GPL, AGPL and LGPL crates are refused by deny.toml.
+- **Jellyfin logo** — Part of the Jellyfin project (https://jellyfin.media). Used unmodified, only scaled, where it stands for a Jellyfin server; on Android converted to a vector drawable with the same shapes and colours, on Windows and Linux to a PNG. The converted files are under CC-BY-SA-4.0 too.
+- **Plex logo** — The Plex logo is a trademark of Plex and used under a license. It stands for a Plex server and shows that the app is compatible with Plex. Swiftly Player is independent and not affiliated with or endorsed by Plex.
+- **Emby logo** — Name and logo belong to Emby LLC and stand for an Emby server only. Swiftly Player is independent and not affiliated with or endorsed by Emby.
 - **Figtree (typeface of the website)** — Website only; the license text is in Website/schrift/OFL.txt.
-- **Google Play In-App Review (review-ktx)** — Proprietary, under Google's terms for the Play Core SDK.
-- **swift-java (swiftkit-core, JNI bridge) and the Swift runtime on Android** — The Swift runtime and Foundation are Apache-2.0 with the Runtime Library Exception.
-- **GTK 4 and its libraries (GLib, Pango, Cairo, GdkPixbuf, HarfBuzz, FreeType, libpng and others)** — Every bundled library carries its own license, mostly LGPL-2.1+, MIT or BSD.
-- **Swift runtime and Foundation** — With the Runtime Library Exception.
-- **rlottie** — Some parts (for example freetype excerpts, pixman) carry other licenses upstream.
+- **Java Native Access (JNA) with libffi** — JNA is offered under Apache-2.0 or LGPL-2.1-or-later; Swiftly uses it under Apache-2.0. Its native library libjnidispatch contains libffi (MIT).
+- **Google Play In-App Review (review, review-ktx)** — Not free software: under Google's Play Core Software Development Kit Terms of Service (https://developer.android.com/guide/playcore/license).
+- **Google Play Billing Library** — Only in the version from Google Play. Not free software: under Google's Android Software Development Kit License (https://developer.android.com/studio/terms.html).
+- **Google Play services client libraries (base, basement, tasks, location, places-placereport)** — Not free software: under Google's Android Software Development Kit License (https://developer.android.com/studio/terms.html). They come with the In-App Review and Billing libraries.
+- **Google data transport and Firebase encoders (used by Play Billing)** — Only in the version from Google Play.
 
-## Earlier versions: VLCKit and libVLC
+## Earlier versions
 
 | Component | Version | License (SPDX) | Copyright | Source | Platforms |
 |---|---|---|---|---|---|
 | VLCKit | 4.0.0-a23, built with Swiftly's patches | LGPL-2.1-or-later | VideoLAN and VLC authors | https://code.videolan.org/videolan/VLCKit | Apple (iPhone, iPad, Mac, Apple TV) |
 | libVLC (VLC core, libvlccore and modules) | VLC 4.0 development snapshot 2cd8705589 (Apple) | LGPL-2.1-or-later | VideoLAN and VLC authors | https://www.videolan.org/vlc/ | Apple (iPhone, iPad, Mac, Apple TV) |
+| GTK 4 and its libraries (GLib, Pango, Cairo, GdkPixbuf, HarfBuzz, FreeType, libpng and others) | bundled GTK 4 runtime (gvsbuild) on Windows; system library on Linux | LGPL-2.1-or-later | The GTK Team, The GNOME Project and the authors of the bundled libraries | https://www.gtk.org |  |
+| Swift runtime and Foundation | version of the toolchain used | Apache-2.0 | Apple Inc. and the Swift.org project authors | https://www.swift.org |  |
+| rlottie | current main branch at build time (Werkzeuge/rlottie-build.sh) | MIT | Samsung Electronics Co., Ltd. and the rlottie authors | https://github.com/Samsung/rlottie |  |
+| libepoxy | system library | MIT | The Khronos Group Inc., Intel Corporation and the libepoxy authors | https://github.com/anholt/libepoxy |  |
 
 Notes:
 
 - **VLCKit** — Modified: Swiftly ships a VLCKit built with its own patches (see the written offer above).
 - **libVLC (VLC core, libvlccore and modules)** — On Apple platforms built with --disable-gpl, without VLC's GPL modules.
+- **GTK 4 and its libraries (GLib, Pango, Cairo, GdkPixbuf, HarfBuzz, FreeType, libpng and others)** — Every bundled library carries its own license, mostly LGPL-2.1+, MIT or BSD. Only in earlier versions for Windows and Linux.
+- **Swift runtime and Foundation** — With the Runtime Library Exception. Only in earlier versions for Windows and Linux.
+- **rlottie** — Some parts (for example freetype excerpts, pixman) carry other licenses upstream. Only in earlier versions for Windows and Linux.
+- **libepoxy** — Only in earlier versions for Windows and Linux.
 
 ## Earlier versions: libraries built into VLCKit (Apple)
 
@@ -228,6 +241,7 @@ Notes:
 - [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt)
 - [`LICENSES/BSD-2-Clause.txt`](LICENSES/BSD-2-Clause.txt)
 - [`LICENSES/BSD-3-Clause.txt`](LICENSES/BSD-3-Clause.txt)
+- [`LICENSES/CC-BY-SA-4.0.txt`](LICENSES/CC-BY-SA-4.0.txt)
 - [`LICENSES/FTL.txt`](LICENSES/FTL.txt)
 - [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt)
 - [`LICENSES/GSM.txt`](LICENSES/GSM.txt)

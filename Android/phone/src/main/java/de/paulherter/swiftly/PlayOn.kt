@@ -88,7 +88,7 @@ fun SwiftlyApplication.playOrdersListen(run: kotlinx.coroutines.CoroutineScope) 
             // not see the request until the player closes; the player (`singleTask`) rebuilds for it
             // in `onNewIntent`.
             if (playerOpen) {
-                playHandOver = w
+                playSlot.handOver(w)
                 startActivity(android.content.Intent(this@playOrdersListen, PlayerActivity::class.java)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
             }

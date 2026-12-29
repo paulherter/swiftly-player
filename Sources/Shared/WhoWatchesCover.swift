@@ -221,7 +221,7 @@ private struct LaunchWhoScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            LaunchGround(out: out, reduce: reduce, entered: entered)
+            LaunchGround(model: model, out: out, reduce: reduce, entered: entered)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { screen = $0 }
         }
         .onAppear {
@@ -448,6 +448,8 @@ struct WhoWatchesAtLaunch: ViewModifier {
         content
             .onAppear { Self.firstFrameOpen = false; decide() }
             .onChange(of: model.phase) { _, _ in decide() }
+            // "What's new" and the gift wait until somebody is chosen (`GiftFlow`).
+            .onChange(of: opened, initial: true) { _, now in GiftFlow.shared.picker(open: now) }
             .onChange(of: opened) { _, now in if !now { LaunchEntrance.shared.ensureReleased() } }
             .onChange(of: phase) { _, now in if now == .background { AskAtLaunchRule.noteClosed() } }
             .whoWatchesCover(model: model, isPresented: $opened, wide: cover)

@@ -62,6 +62,7 @@ impl Sim<'_> {
             Vec::new()
         };
         Page {
+            delivered: items.len(),
             items,
             total: self.server.len() as i64,
         }

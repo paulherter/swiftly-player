@@ -24,25 +24,25 @@
         }
       }
     },
-    "%@. Es ersetzt das Gerät, das du am %@ verbunden hast." : {
+    "%@. Zwei solche Geräte sind schon verbunden. Welches soll es ersetzen?" : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@. Es ersetzt das Gerät, das du am %@ verbunden hast."
+            "value" : "%@. Zwei solche Geräte sind schon verbunden. Welches soll es ersetzen?"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@. It replaces the device you connected on %@."
+            "value" : "%@. Two devices like this are already connected. Which one should it replace?"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@. Оно заменит устройство, подключённое %@."
+            "value" : "%@. Два таких устройства уже подключены. Какое из них заменить?"
           }
         }
       }
@@ -116,6 +116,29 @@
         }
       }
     },
+    "Dein Abo ist abgelaufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Abo ist abgelaufen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your subscription has ended."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подписка закончилась."
+          }
+        }
+      }
+    },
     "Dein Kauf ließ sich nicht bestätigen. Stell ihn wieder her und versuch es noch mal." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -135,29 +158,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Не удалось подтвердить покупку. Восстановите её и попробуйте ещё раз."
-          }
-        }
-      }
-    },
-    "Dein Monatsabo ist abgelaufen." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dein Monatsabo ist abgelaufen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Your monthly plan has ended."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Месячная подписка закончилась."
           }
         }
       }
@@ -553,25 +553,25 @@
         }
       }
     },
-    "So ein Gerät ist schon verbunden. Entferne es unter „Verbundene Geräte“ oder tausch es ab dem %@." : {
+    "Scann den Code mit dem Handy." : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "So ein Gerät ist schon verbunden. Entferne es unter „Verbundene Geräte“ oder tausch es ab dem %@."
+            "value" : "Scann den Code mit dem Handy."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A device like this is already connected. Remove it under “Connected devices” or swap it from %@."
+            "value" : "Scan the code with your phone."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Такое устройство уже подключено. Удалите его в разделе «Подключённые устройства» или замените начиная с %@."
+            "value" : "Отсканируйте код телефоном."
           }
         }
       }
@@ -733,6 +733,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Слишком много попыток. Подождите несколько минут."
+          }
+        }
+      }
+    },
+    "Zwei solche Geräte sind schon verbunden. Entferne eins unter „Verbundene Geräte“ oder tausch es ab dem %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zwei solche Geräte sind schon verbunden. Entferne eins unter „Verbundene Geräte“ oder tausch es ab dem %@."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Two devices like this are already connected. Remove one under “Connected devices” or swap it from %@."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Два таких устройства уже подключены. Удалите одно в разделе «Подключённые устройства» или замените начиная с %@."
           }
         }
       }

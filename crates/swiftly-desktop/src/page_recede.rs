@@ -62,6 +62,7 @@ pub(crate) fn place(list: &mut DrawList, part: Range<usize>, left: f32, stand: S
             at_y(q.round_clip[3]),
             q.round_clip[4] * k,
         ];
+        q.run_out = [at_x(q.run_out[0]), q.run_out[1] * k];
         q.radii.tl *= k;
         q.radii.tr *= k;
         q.radii.bl *= k;

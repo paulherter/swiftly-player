@@ -130,8 +130,8 @@ fn heavy_people() -> String {
 const HASH_BACKDROP: &str = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
 const HASH_POSTER: &str = "L6PZfSi_.AyE_3t7t7R**0o#DgR4";
 
-/// The BlurHashes of item `id`. `SWIFTLY_FIXTURE_HASH=real`: of the very pictures the fixture sends for it (the plain ones, not
-/// the real shapes), `none`: the server has none. Without it every title has the same two, which are of other pictures.
+/// The BlurHashes of item `id`. `SWIFTLY_FIXTURE_HASH=real`: of the very pictures the fixture sends for it,
+/// `none`: the server has none. Without it every title has the same two, which are of other pictures.
 fn blur_hashes(id: &str, primary_tag: &str, backdrop_tag: Option<&str>) -> String {
     let kind = std::env::var("SWIFTLY_FIXTURE_HASH").unwrap_or_default();
     if kind == "none" {
@@ -139,7 +139,11 @@ fn blur_hashes(id: &str, primary_tag: &str, backdrop_tag: Option<&str>) -> Strin
     }
     let hash = |fixed: &str, w: u32, h: u32| {
         if kind == "real" {
-            let rgb = pixels(picture_seed(id), w, h);
+            let rgb = if real_enabled() {
+                detailed_picture(picture_seed(id), w, h)
+            } else {
+                pixels(picture_seed(id), w, h)
+            };
             crate::fixture_blurhash::encode(&rgb, w as usize, h as usize)
         } else {
             fixed.to_owned()
@@ -1238,6 +1242,13 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
     {
         return reply;
     }
+    // The opt-in refusing toggles (`SWIFTLY_FIXTURE_REFUSE_TOGGLES`): favourite and played calls of chosen items fail.
+    // Asked before the marks are stored, or the played one is answered with 200.
+    if let Ok(ids) = std::env::var("SWIFTLY_FIXTURE_REFUSE_TOGGLES")
+        && let Some(status) = refused_toggle(method, path, &ids)
+    {
+        return Reply(status, "text/plain", b"refused by the fixture".to_vec());
+    }
     // A watched mark a client writes sticks in the plain fixture too (POST/DELETE `/UserPlayedItems/{id}`), and every later
     // read of that film or episode carries it, without the resume position (point 85, [`with_mark`]).
     if path.contains("PlayedItems/")
@@ -1327,12 +1338,6 @@ fn route_plain(method: &str, target: &str, body: &str) -> Reply {
     // The opt-in Live TV mode (`--livetv`, `fixture_livetv.rs`): channels, guide and tuner of a fake Jellyfin and Plex.
     if let Some(reply) = crate::fixture_livetv::answer(method, target, body) {
         return reply;
-    }
-    // The opt-in refusing toggles (`SWIFTLY_FIXTURE_REFUSE_TOGGLES`): favourite and played calls of chosen items fail.
-    if let Ok(ids) = std::env::var("SWIFTLY_FIXTURE_REFUSE_TOGGLES")
-        && let Some(status) = refused_toggle(method, path, &ids)
-    {
-        return Reply(status, "text/plain", b"refused by the fixture".to_vec());
     }
     // The second client (`/__push/...`): changes the catalogue and tells every open socket.
     if let Some(reply) = crate::fixture_push::answer(method, path, query) {
@@ -1893,8 +1898,15 @@ fn real_series() -> String {
     } else {
         String::new()
     };
+    let hashes = blur_hashes(REAL_SERIES, "prs1", None);
+    // `SWIFTLY_FIXTURE_LOGO`: the series has its title as a picture too ("Titel als Logo").
+    let logo = if std::env::var_os("SWIFTLY_FIXTURE_LOGO").is_some() {
+        r#","Logo":"lrs1""#
+    } else {
+        ""
+    };
     format!(
-        r#"{{"Id":"{REAL_SERIES}","Name":"Küstenwache","Type":"Series","ProductionYear":2024,{rated}"ChildCount":1,"ProviderIds":{{"Tmdb":"7777"}},"ImageTags":{{"Primary":"prs1"}},"ImageBlurHashes":{{"Primary":{{"prs1":"{HASH_POSTER}"}}}},"People":[{{"Id":"rp1","Name":"Anna Test","Type":"Actor","Role":"Kommissarin","PrimaryImageTag":"prp1"}}{more_cast}],"UserData":{{"UnplayedItemCount":4,"Played":false}}}}"#
+        r#"{{"Id":"{REAL_SERIES}","Name":"Küstenwache","Type":"Series","ProductionYear":2024,{rated}"ChildCount":1,"ProviderIds":{{"Tmdb":"7777"}},"ImageTags":{{"Primary":"prs1"{logo}}},{hashes},"People":[{{"Id":"rp1","Name":"Anna Test","Type":"Actor","Role":"Kommissarin","PrimaryImageTag":"prp1"}}{more_cast}],"UserData":{{"UnplayedItemCount":4,"Played":false}}}}"#
     )
 }
 
@@ -2669,6 +2681,9 @@ fn serve(mut stream: TcpStream) {
             target
         };
         if let (Some(key), true) = (&ws_key, target.starts_with("/socket")) {
+            if crate::fixture_push::link_is_cut() {
+                return;
+            }
             let socket_device = target
                 .split_once("deviceId=")
                 .map(|(_, r)| r.split('&').next().unwrap_or("").to_owned())

@@ -26,7 +26,7 @@ struct AdminIssuesView: View {
 
     private var page: some View {
         ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             ScrollView {
                 AdminIssuesContent(model: model, flow: flow)
                     .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
@@ -156,7 +156,7 @@ struct IssueDetailView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             ScrollView {
                 // In a stack: `content` is empty until the answer, and a modifier on an empty view never appears, so no ring did.
                 VStack(alignment: .leading, spacing: 0) { content }
@@ -295,7 +295,7 @@ private struct Bubble: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, SwiftlyTokens.Spacing.md)
         .padding(.vertical, SwiftlyTokens.Spacing.sm)
-        .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.control, style: .continuous))
+        .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: SwiftlyCorner.control, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }

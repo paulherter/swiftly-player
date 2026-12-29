@@ -273,7 +273,10 @@ struct PlayerSettingsContent: View {
 /// (once, with Untertitel and Ton inside), Aussehen, Untertitel suchen.
 struct PlayerTracksContent: View {
     let page: PlayerMenuTracksPage
+    let pictureShown: () -> Bool
     let press: (PlayerMenuAction) -> Void
+    /// A film without sound: its list stays empty, so "Spuren werden geladen …" would stand for ever.
+    @State private var silent = false
     @Environment(\.swiftlySheetCentred) private var centred
     @Environment(\.swiftlyMenuMaxHeight) private var maxHeight
     @Environment(\.swiftlyMenuBottomInset) private var bottomInset
@@ -321,12 +324,19 @@ struct PlayerTracksContent: View {
                 HStack(spacing: SwiftlyTokens.Spacing.md) {
                     SwiftlySpinner(color: SwiftlyPending.playerSheetDim.color)
                         .frame(width: SwiftlyPending.playerSheetCheckColumn)
-                    Text("Spuren werden geladen …").partFont(SwiftlyPending.playerSheetRowText)
+                        .opacity(silent ? 0 : 1)
+                    Text(silent ? "Kein Ton" : "Spuren werden geladen …").partFont(SwiftlyPending.playerSheetRowText)
                         .foregroundStyle(SwiftlyPending.playerSheetDim.color)
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, SheetLook.rowPad)
                 .frame(height: SheetLook.row)
+                .task {
+                    // The tracks come with the picture; two seconds more are room for a slow answer.
+                    while !pictureShown() { do { try await Task.sleep(for: .milliseconds(500)) } catch { return } }
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    silent = true
+                }
             } else {
                 ScrollView {
                     VStack(spacing: 0) {

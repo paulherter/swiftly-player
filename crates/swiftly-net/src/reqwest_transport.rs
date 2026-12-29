@@ -92,6 +92,93 @@ pub struct TlsOptions {
     pub proxy: Option<String>,
 }
 
+/// The PEM certificates in a file, each by itself, the words around them left aside: one that is broken then costs only itself.
+/// The last bytes of one without an end are those before the next beginning.
+pub fn pem_certificates(bytes: &[u8]) -> Vec<&[u8]> {
+    const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
+    const END: &[u8] = b"-----END CERTIFICATE-----";
+    let find = |from: usize, words: &[u8]| {
+        bytes[from..]
+            .windows(words.len())
+            .position(|w| w == words)
+            .map(|at| from + at)
+    };
+    let mut found = Vec::new();
+    let mut next = find(0, BEGIN);
+    while let Some(start) = next {
+        next = find(start + BEGIN.len(), BEGIN);
+        let until = next.unwrap_or(bytes.len());
+        let end = find(start, END)
+            .map(|at| at + END.len())
+            .filter(|end| *end <= until);
+        found.push(&bytes[start..end.unwrap_or(until)]);
+    }
+    found
+}
+
+/// Whether a client starts with these authorities: the verifier refuses to with bytes that are no certificate.
+fn start_with(certs: &[reqwest::Certificate]) -> bool {
+    let mut builder = reqwest::Client::builder();
+    for cert in certs {
+        builder = builder.add_root_certificate(cert.clone());
+    }
+    builder.build().is_ok()
+}
+
+/// Leaves out the certificates a client does not start with, by halves: a long file with one broken certificate stays cheap.
+fn readable(
+    certs: Vec<(usize, reqwest::Certificate)>,
+    bad: &mut Vec<usize>,
+) -> Vec<(usize, reqwest::Certificate)> {
+    let all: Vec<_> = certs.iter().map(|(_, c)| c.clone()).collect();
+    if certs.is_empty() || start_with(&all) {
+        return certs;
+    }
+    if let [(number, _)] = certs.as_slice() {
+        bad.push(*number);
+        return Vec::new();
+    }
+    let mut first = certs;
+    let second = first.split_off(first.len() / 2);
+    let mut good = readable(first, bad);
+    good.extend(readable(second, bad));
+    good
+}
+
+/// The certificate authorities in one file of the user (PEM by its words, everything else as DER), and why the rest of it was
+/// left out: no content of the file, only the number of the certificate. Nothing in it keeps the app from starting.
+fn own_roots(bytes: &[u8], left_out: &mut Vec<String>) -> Vec<reqwest::Certificate> {
+    const PEM: &[u8] = b"-----BEGIN ";
+    let mut certs = Vec::new();
+    let mut bad = Vec::new();
+    if bytes.windows(PEM.len()).any(|w| w == PEM) {
+        let blocks = pem_certificates(bytes);
+        if blocks.is_empty() {
+            left_out.push("the PEM file holds no certificate".to_owned());
+        }
+        for (i, block) in blocks.into_iter().enumerate() {
+            match reqwest::Certificate::from_pem(block) {
+                Ok(cert) if block.ends_with(b"-----END CERTIFICATE-----") => {
+                    certs.push((i + 1, cert));
+                }
+                Ok(_) => left_out.push(format!("certificate {} has no END line", i + 1)),
+                Err(_) => bad.push(i + 1),
+            }
+        }
+    } else if let Ok(cert) = reqwest::Certificate::from_der(bytes) {
+        certs.push((1, cert));
+    } else {
+        bad.push(1);
+    }
+    let good = readable(certs, &mut bad);
+    bad.sort_unstable();
+    left_out.extend(
+        bad.iter()
+            .map(|number| format!("certificate {number} cannot be read")),
+    );
+    good.into_iter().map(|(_, cert)| cert).collect()
+}
+
 /// reqwest + rustls (platform verifier) behind [`HttpTransport`].
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
@@ -105,6 +192,8 @@ pub struct ReqwestTransport {
     lenient_hosts: Vec<String>,
     /// The switch "any certificate on every host" is on: a certificate then says nothing about its server.
     any_certificate: bool,
+    /// Why certificates of the user were left out.
+    left_out: Arc<[String]>,
     /// The cookies of the first two clients and those of the two with their own timeout; `None` keeps none.
     cookies: Option<Arc<[Cookies; 2]>>,
     max_response_bytes: usize,
@@ -131,11 +220,18 @@ impl ReqwestTransport {
     /// A transport with its own timeouts, user certificate authorities, an optional proxy and the self-signed switch.
     ///
     /// # Errors
-    /// [`ErrorKind::Transport`] if a certificate or the proxy address cannot be read, or the TLS stack cannot start.
+    /// [`ErrorKind::Transport`] if the proxy address cannot be read or the TLS stack cannot start. A certificate that cannot be
+    /// read is left out ([`Self::left_out`]).
     pub fn with_tls(config: TransportConfig, tls: &TlsOptions) -> Result<Self, ErrorKind> {
         let other = |e: reqwest::Error| {
             ErrorKind::Transport(TransportReason::Other(e.without_url().to_string()))
         };
+        let mut left_out = Vec::new();
+        let extra_roots: Vec<_> = tls
+            .extra_roots
+            .iter()
+            .flat_map(|bytes| own_roots(bytes, &mut left_out))
+            .collect();
         let base = |insecure: bool, read_limit: bool| -> Result<reqwest::Client, ErrorKind> {
             let mut builder = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -146,11 +242,8 @@ impl ReqwestTransport {
             if read_limit {
                 builder = builder.read_timeout(config.request_timeout);
             }
-            for bytes in &tls.extra_roots {
-                let cert = reqwest::Certificate::from_pem(bytes)
-                    .or_else(|_| reqwest::Certificate::from_der(bytes))
-                    .map_err(other)?;
-                builder = builder.add_root_certificate(cert);
+            for cert in &extra_roots {
+                builder = builder.add_root_certificate(cert.clone());
             }
             if insecure {
                 builder = builder.danger_accept_invalid_certs(true);
@@ -182,10 +275,16 @@ impl ReqwestTransport {
             own_timeout_lenient,
             lenient_hosts,
             any_certificate: tls.accept_invalid_certs,
+            left_out: left_out.into(),
             cookies: config.cookies.then(Arc::default),
             max_response_bytes: config.max_response_bytes,
             resource_timeout: config.resource_timeout,
         })
+    }
+
+    /// Why certificates of the user ([`TlsOptions::extra_roots`]) do not count, a line each, without anything of the files.
+    pub fn left_out(&self) -> &[String] {
+        &self.left_out
     }
 
     /// The client for this address: the lenient one only for a host the user accepted.
@@ -227,6 +326,7 @@ struct Opened {
     headers: Vec<(String, String)>,
     response: reqwest::Response,
     url: Url,
+    elsewhere: bool,
 }
 
 impl HopAnswer for Opened {
@@ -238,6 +338,9 @@ impl HopAnswer for Opened {
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|v| v.to_str().ok())
+    }
+    fn led_elsewhere(&mut self) {
+        self.elsewhere = true;
     }
     fn fields(&mut self) -> Option<&mut Vec<(String, String)>> {
         Some(&mut self.headers)
@@ -368,6 +471,7 @@ impl ReqwestTransport {
                 .collect(),
             url: response.url().clone(),
             response,
+            elsewhere: false,
         })
     }
 }
@@ -388,6 +492,7 @@ impl HttpTransport for ReqwestTransport {
                 headers: opened.headers,
                 body,
                 url: Some(opened.url),
+                elsewhere: opened.elsewhere,
             })
         };
         tokio::time::timeout(whole, answer)
@@ -414,6 +519,7 @@ impl HttpTransport for ReqwestTransport {
             status: opened.status,
             headers: opened.headers,
             url: Some(opened.url),
+            elsewhere: opened.elsewhere,
             body,
         })
     }

@@ -15,7 +15,7 @@ use swiftly_ui::{Cx, Env, Idiom};
 use swiftly_vm::{DownloadsIntent, RowState};
 
 const FRAME_MS: f64 = 1000.0 / 60.0;
-const TOLERANCE: u8 = if cfg!(target_os = "macos") { 2 } else { 12 };
+const TOLERANCE: u8 = 2;
 
 fn mac() -> Env {
     Env::new(Size::new(1280.0, 800.0), 2.0, Idiom::Desktop)

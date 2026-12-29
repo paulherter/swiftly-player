@@ -7,6 +7,7 @@ struct SwiftlyFieldChrome: ViewModifier {
     let focused: Bool
     let enabled: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.swiftlyRowSize) private var placeSize
 
     /// The focus line shows only while focused and operable (a disabled field has no focus).
     static func focusOpacity(focused: Bool, enabled: Bool) -> Double { focused && enabled ? 1 : 0 }
@@ -16,7 +17,8 @@ struct SwiftlyFieldChrome: ViewModifier {
         content
             .padding(.horizontal, SwiftlyTokens.Spacing.lg)
             .frame(minHeight: minHeight)
-            .background(SwiftlyTokens.Colors.surfaceControl.color, in: shape)
+            // The settings window's ground is as dark as a control: there the field takes the window's fill.
+            .background(placeSize == .window ? SwiftlyWindowMetric.fill.color : SwiftlyTokens.Colors.surfaceControl.color, in: shape)
             .overlay {
                 shape.strokeBorder(SwiftlyTokens.Colors.borderEdge.color, lineWidth: SwiftlyPartsTheme.fieldFocusLine)
                     .opacity(Self.focusOpacity(focused: focused, enabled: enabled))

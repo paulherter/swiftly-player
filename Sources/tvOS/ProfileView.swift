@@ -304,8 +304,16 @@ struct ProfileView: View {
             section = b
             toInGo()
         }
-        .background(section == b ? SwiftlyTokens.Colors.surfaceSelected.color : .clear)
+        .background(openArea(section == b))
         .focused($left, equals: b)
+    }
+
+    /// The surface of the area shown on the right, in the shape of the row's focus surface.
+    @ViewBuilder private func openArea(_ open: Bool) -> some View {
+        if open {
+            RoundedRectangle(cornerRadius: SwiftlyTVLook.row, style: .continuous)
+                .fill(SwiftlyTokens.Colors.baseWhite.color.opacity(SwiftlyTVLook.coverGlass))
+        }
     }
 
     private var page: some View {
@@ -339,9 +347,13 @@ struct ProfileView: View {
                             }
                             #endif
                             // The iPad's "Funktionen": the switches that turn an area on (`ProfileGroups.features`).
-                            if model.liveTvOffered || requestsOffered {
+                            if model.liveTvOffered || model.remoteServer != nil || requestsOffered {
                                 SettingGroup(title: "Funktionen") {
                                     if model.liveTvOffered { liveSwitchRow() }
+                                    if model.remoteServer != nil {
+                                        SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol("swiftlyConnect"),
+                                                   title: feed.title("swiftlyConnect"), isOn: feed.binding("swiftlyConnect"))
+                                    }
                                     if requestsOffered {
                                         SwiftlyRow(.toggle, symbol: SettingsRowsFeed.requestsSymbol,
                                                    title: Text("Anfragen (Bereich)"), isOn: $requestsArea)
@@ -501,13 +513,13 @@ struct ProfileView: View {
     /// "Account" area.
     /// The account as the iPad's card: picture, name, server; a press opens "Konto" on the right.
     /// The iPad's card under the account (`ProfileView.newLook`): "Swiftly unterstützen · Looks als Dankeschön", or for a
-    /// supporter "Dein Look" with the look's name. It opens the TV's support page.
+    /// supporter "Dein Look" with the look's name. It opens the support page, for a supporter the looks.
     private var supportCard: some View {
         let supporter = SupportModel.shared.isSupporter
         return SwiftlyRow(.navigation, mark: TVSupportMark(), markWidth: TVSupportMark.width,
                           title: Text(supporter ? "Dein Look" : "Swiftly unterstützen"),
                           under: Text(verbatim: supporter ? LookStore.shared.palette.look.name : String(localized: "Looks als Dankeschön"))) {
-            GiftFlow.shared.openLooks()
+            if supporter { GiftFlow.shared.openLooks() } else { SupportModel.shared.open() }
         }
     }
 
@@ -534,7 +546,7 @@ struct ProfileView: View {
             section = .account
             toInGo()
         }
-        .background(section == .account ? SwiftlyTokens.Colors.surfaceSelected.color : .clear)
+        .background(openArea(section == .account))
         .focused($left, equals: .account)
     }
 
@@ -597,7 +609,7 @@ struct ProfileView: View {
     @AppStorage("anfragenAn") private var requestsArea = true
     /// The stored pictures' size for the "Bilder" row; `nil` until measured.
     @State private var pictureBytes: Int64?
-    private var requestsOffered: Bool { model.can(.seerr) && model.seerr.requestsEnabled }
+    private var requestsOffered: Bool { model.can(.seerr) && model.seerr.requestsOffered }
 
     // MARK: Rows per area
 
@@ -862,8 +874,8 @@ struct ProfileView: View {
     @ViewBuilder
     private func treeRows(_ keys: [String], anchor: String?) -> some View {
         let shown = keys.compactMap { treeRow($0) }
-        ForEach(Array(shown.enumerated()), id: \.element.key) { i, row in
-            if i > 0 { SeparatorLine() }
+        // The rows bring their own hairline inside a group.
+        ForEach(shown, id: \.key) { row in
             treeRowView(row, top: row.key == anchor)
         }
     }
@@ -1017,7 +1029,7 @@ struct SectionStyle: ButtonStyle {  // lint-components: allow tv focus style, pa
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, TVSpec.rowInset)
                 .frame(height: Theme.rowsHeight)
-                .background(reason, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                .background(reason, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.row, style: .continuous))
                 .settingsLift(focus)
                 .animation(Theme.focusAnimation, value: focus)
         }
@@ -1036,7 +1048,7 @@ struct SectionStyle: ButtonStyle {  // lint-components: allow tv focus style, pa
         private var reason: Color {
             switch (an, focus) {
             // **Focus is white**, as on every other control; the accent tint is the choice.
-            case (_, true):      .white
+            case (_, true):      Theme.focusWhite
             case (true, false):  Theme.accent.opacity(TVSpec.sectionSelectedOpacity)
             case (false, false): .clear
             }
@@ -1199,7 +1211,7 @@ private struct AccountStripStyle: ButtonStyle {  // lint-components: allow tv fo
         var body: some View {
             Group {
                 if square {
-                    configuration.label.pictureFocus(focus, shape: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous),
+                    configuration.label.pictureFocus(focus, shape: RoundedRectangle(cornerRadius: SwiftlyTVLook.button, style: .continuous),
                                                      dim: TVSpec.pictureDimIdle)
                 } else {
                     configuration.label.pictureFocus(focus, shape: Circle(), dim: TVSpec.pictureDimIdle)
@@ -1221,6 +1233,8 @@ enum SettingsLook {
     static let valueGap: CGFloat = 12
     /// Inside a group, left and right; the focus surface reaches over it by the same amount.
     static let groupInset: CGFloat = 26
+    /// Between a group's edge and its rows, all around (`SettingGroup` keeps the same).
+    static let groupEdge: CGFloat = 10
     /// Between a group title and its box.
     static let groupTitleGap: CGFloat = 20
     static let hairlineMargin: CGFloat = 28

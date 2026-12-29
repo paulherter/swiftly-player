@@ -613,7 +613,9 @@ extension JellyfinClient {
     private func syncPlaySend(_ req: URLRequest) async throws -> Data {
         let (data, answer): (Data, URLResponse)
         do {
-            (data, answer) = try await rawSession.data(for: req)
+            (data, answer) = try await rawSession.signedData(for: req)
+        } catch let error as JellyfinError {
+            throw error
         } catch {
             throw JellyfinError(petition: error)
         }

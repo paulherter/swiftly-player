@@ -119,6 +119,30 @@ impl App {
         [x, y, w, h].map(|v| v as f32)
     }
 
+    /// The row "Downloads" of the settings' area of that name, switched on first.
+    fn downloads_of_the_settings(&mut self) {
+        for key in ["go:download-settings", "trow:downloadsAn"] {
+            let at = self
+                .s
+                .top_frame_of(key)
+                .unwrap_or_else(|| panic!("no {key}"));
+            self.tap(at);
+        }
+        let page = swiftly_ui::window_rows::page_rect(Size::new(self.size.0, self.size.1));
+        for _ in 0..12 {
+            let row = self.s.top_frame_of("go:downloads").expect("the row");
+            if row[1] + row[3] <= page.max_y() {
+                break;
+            }
+            let _ = self
+                .s
+                .wheel_scroll(page.x + 40.0, page.y + page.h / 2.0, 0.0, 80.0, self.now);
+            self.run(400.0);
+        }
+        let row = self.s.top_frame_of("go:downloads").expect("the row");
+        self.tap(row);
+    }
+
     /// The pencil, a row and "entfernen" of the Downloads list, each clicked where it is drawn.
     fn edit_and_remove(&mut self) {
         let pencil = self.button("Bearbeiten");
@@ -130,7 +154,7 @@ impl App {
         let film = (self.s.a11y_nodes().1.iter())
             .filter(|n| n.value.as_ref().is_some_and(|v| v.contains("GB")))
             .filter_map(|n| n.bounds)
-            .find(|b| b[0] > 240.0 && b[1] > pencil[1])
+            .find(|b| b[0] > swiftly_desktop::sidebar_width::OPEN && b[1] > pencil[1])
             .expect("a row");
         self.tap(film);
         assert!(
@@ -203,15 +227,12 @@ fn downloads_over_the_profile_can_be_edited() {
     }
 }
 
-/// The usual way: the row "Downloads" of the profile, the list stands in its right column.
+/// The usual way: the row "Downloads" of the settings, the list stands in their window.
 #[test]
 fn downloads_in_the_profile_can_be_edited() {
     for size in [WIDE, NARROW] {
         let mut app = App::over(size, false, From::Profile);
-        let switch = app.s.top_frame_of("trow:downloadsAn").expect("the switch");
-        app.tap(switch);
-        let row = app.s.top_frame_of("go:downloads").expect("the row");
-        app.tap(row);
+        app.downloads_of_the_settings();
         assert_eq!(app.s.form_open(), Some("settings"), "the profile stays");
         app.edit_and_remove();
     }
@@ -225,16 +246,13 @@ fn a_title_opened_from_the_downloads_in_the_profile() {
         if matches!(from, From::Start) {
             app.command("cmd.downloads");
         } else {
-            let switch = app.s.top_frame_of("trow:downloadsAn").expect("the switch");
-            app.tap(switch);
-            let row = app.s.top_frame_of("go:downloads").expect("the row");
-            app.tap(row);
+            app.downloads_of_the_settings();
         }
         let list = app.button("Bearbeiten");
         let rows: Vec<_> = (app.s.a11y_nodes().1.iter())
             .filter(|n| n.value.as_ref().is_some_and(|v| v.contains("GB")))
             .filter_map(|n| n.bounds)
-            .filter(|b| b[0] > 240.0 && b[1] > list[1])
+            .filter(|b| b[0] > swiftly_desktop::sidebar_width::OPEN && b[1] > list[1])
             .collect();
         for row in rows {
             app.tap(row);

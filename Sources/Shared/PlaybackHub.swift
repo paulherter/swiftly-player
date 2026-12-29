@@ -173,13 +173,24 @@ final class PlaybackHub {
         #endif
     }
 
-    func handIn() {
+    /// `last` false: the next player is there already, the system's play buttons and display are its own (Apple TV, F-614).
+    func handIn(last: Bool = true) {
         #if !os(macOS)
         if let routesObserver {
             NotificationCenter.default.removeObserver(routesObserver)
             self.routesObserver = nil
         }
         #endif
+        #if !os(macOS)
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+            self.observer = nil
+        }
+        #endif
+        titleImage = nil
+        titleImageFor = nil
+        handles = nil
+        guard last else { return }
         let hub = MPRemoteCommandCenter.shared()
         for command in [hub.playCommand, hub.pauseCommand,
                        hub.togglePlayPauseCommand, hub.nextTrackCommand,
@@ -188,17 +199,8 @@ final class PlaybackHub {
             command.removeTarget(nil)
             command.isEnabled = false
         }
-        #if !os(macOS)
-        if let observer {
-            NotificationCenter.default.removeObserver(observer)
-            self.observer = nil
-        }
-        #endif
         MPNowPlayingInfoCenter.default().playbackState = .stopped
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        titleImage = nil
-        titleImageFor = nil
-        handles = nil
         // Otherwise Discord kept showing "watching ..." with an expired counter after
         // closing, until the app quit.
         DiscordIndicator.shared.tidyAway()
@@ -227,6 +229,7 @@ final class PlaybackHub {
             title: item.seriesName ?? item.name,
             subline: item.seriesName == nil ? nil
                         : [item.episodeCode, item.name].compactMap { $0 }.joined(separator: " · "),
+            coverOf: item.seriesId ?? item.id,
             spot: position, duration: duration, running: running)
         var entryRecord: [String: Any] = [
             MPMediaItemPropertyTitle: item.name,
@@ -391,7 +394,9 @@ final class PlaybackHub {
     /// already paused. Measured on the device twice in a row. Which of the three
     /// commands the system sends therefore says nothing about what is meant; what is
     /// meant is always "the opposite of now".
-    private func toggle() {
+    private func toggle(_ command: Press) {
+        press = command
+        defer { press = nil }
         sinceCommand = Date()
         if let coreToggle = handles?.coreToggle {
             coreToggle()
@@ -399,6 +404,19 @@ final class PlaybackHub {
         } else if playCurrent { playCurrent = false; handles?.halt() }
         else            { playCurrent = true;  handles?.play() }
         reportState(playCurrent)
+    }
+
+    /// A play/pause command of the system: when it was delivered, and what it asked for (`nil`: toggle).
+    struct Press { let delivered: Date; let asks: Bool? }
+    /// Set while a handle runs for such a command. `nil`: the hub itself halts or resumes (an interruption, another output).
+    private(set) var press: Press?
+
+    /// The command was the second half of a press that already acted (Apple TV): the state told to the system goes back to
+    /// what holds, or the next command would be chosen from a state that never was.
+    func pressTaken(running: Bool) {
+        sinceCommand = nil
+        playCurrent = running
+        reportState(running)
     }
 
     // MARK: - Commands from outside
@@ -430,21 +448,24 @@ final class PlaybackHub {
         hub.playCommand.removeTarget(nil)
         hub.playCommand.isEnabled = true
         hub.playCommand.addTarget { @Sendable [weak self] _ in
-            Task { @MainActor in self?.toggle() }
+            let delivered = Date()
+            Task { @MainActor in self?.toggle(Press(delivered: delivered, asks: true)) }
             return .success
         }
 
         hub.pauseCommand.removeTarget(nil)
         hub.pauseCommand.isEnabled = true
         hub.pauseCommand.addTarget { @Sendable [weak self] _ in
-            Task { @MainActor in self?.toggle() }
+            let delivered = Date()
+            Task { @MainActor in self?.toggle(Press(delivered: delivered, asks: false)) }
             return .success
         }
 
         hub.togglePlayPauseCommand.removeTarget(nil)
         hub.togglePlayPauseCommand.isEnabled = true
         hub.togglePlayPauseCommand.addTarget { @Sendable [weak self] _ in
-            Task { @MainActor in self?.toggle() }
+            let delivered = Date()
+            Task { @MainActor in self?.toggle(Press(delivered: delivered, asks: nil)) }
             return .success
         }
 

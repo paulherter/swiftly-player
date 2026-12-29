@@ -154,6 +154,7 @@ struct LiveGuideGrid: View {
             .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 0.5 } action: { _, new in
                 if new != rowsUnder { rowsUnder = new }
             }
+            .pointerCalm()
             #if DEBUG
             .onScrollGeometryChange(for: String.self) {
                 "container \($0.containerSize) content \($0.contentSize) offset \($0.contentOffset) insets \($0.contentInsets) visible \($0.visibleRect)"
@@ -245,7 +246,8 @@ struct LiveGuideGeometry: Equatable {
     var scale: CGFloat = 1
     /// Where the visible left edge is (see `GuideEdge`); a reference, so a change touches only the parts that read it.
     var edge = GuideEdge()
-    static let edgeSpan: CGFloat = 600
+    /// Short: one span more on each side is drawn (`liveGuideDrawn`), and every tile drawn costs each step of a scroll.
+    static let edgeSpan: CGFloat = 300
     var col: CGFloat { Self.column(portrait: portrait, scale: scale) }
     /// How far right of the visible left edge the now line rests: the portrait guide leaves room for the "now" pill inside its side margin.
     var nowLead: CGFloat { portrait ? 56 : SwiftlyTokens.Spacing.guideNowLead }
@@ -432,6 +434,8 @@ private struct LiveGuideChannelLine: View {
     let store: LiveStore
     var openDetail: (LiveCellDetail) -> Void
     var showChannel: (String) -> Void
+    /// The Mac: the tiles the pointer came over last (`GuideTileTap`). A few, so the light under it can fade out behind it.
+    @State private var warm: [Int] = []
 
     var body: some View {
         #if DEBUG
@@ -451,7 +455,7 @@ private struct LiveGuideChannelLine: View {
                 (Double(col + CGFloat($0.from) * LiveGuideSpec.perMinute), Double(col + CGFloat($0.to) * LiveGuideSpec.perMinute))
             }) { n in
                 let seg = segments[n]
-                tile(row.cells[seg.cell], cell: seg.cell, from: seg.from, to: seg.to, first: seg.first)
+                tile(row.cells[seg.cell], cell: seg.cell, from: seg.from, to: seg.to, first: seg.first, button: warm.contains(n))
                     .padding(.leading, max(0, col + CGFloat(seg.from) * LiveGuideSpec.perMinute))
                     .padding(.top, geo.tileTop)
             }
@@ -463,9 +467,38 @@ private struct LiveGuideChannelLine: View {
                 .zIndex(1).allowsHitTesting(false)
         }
         .frame(width: geo.contentWidth, height: geo.rowH + geo.rowGap, alignment: .topLeading)
+        #if targetEnvironment(macCatalyst)
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            guard case .active(let point) = phase, let n = segment(at: point, of: segments), !warm.contains(n) else { return }
+            warm = warm.suffix(2) + [n]
+        }
+        // A click without a move of the pointer before it (the guide was scrolled under it) meets a tile that is no button yet.
+        .onTapGesture { point in
+            if let n = segment(at: point, of: segments) { open(cell: segments[n].cell) }
+        }
+        #endif
     }
 
-    private func tile(_ cell: LiveGuideCell, cell cellIndex: Int, from: Int, to: Int, first: Bool) -> some View {
+    #if targetEnvironment(macCatalyst)
+    /// Which stretch lies at a point of the row; none in the gaps between the tiles.
+    private func segment(at point: CGPoint, of segments: [(cell: Int, from: Int, to: Int, first: Bool)]) -> Int? {
+        guard point.y >= geo.tileTop, point.y <= geo.tileTop + geo.tileH else { return nil }
+        let x = point.x - geo.col
+        return segments.firstIndex { x >= CGFloat($0.from) * LiveGuideSpec.perMinute && x <= CGFloat($0.to) * LiveGuideSpec.perMinute - LiveGuideSpec.gap }
+    }
+    #endif
+
+    private func open(cell: Int) {
+        guard let place = liveGuidePlace(of: row.channelId, drawnAt: index, in: store.guideRows) else { return }
+        switch store.activate(row: UInt32(place), cell: UInt32(cell)) {
+        case .tune(let id): store.select(id)
+        case .detail(let detail): openDetail(detail)
+        case .nothing: break
+        }
+    }
+
+    private func tile(_ cell: LiveGuideCell, cell cellIndex: Int, from: Int, to: Int, first: Bool, button: Bool) -> some View {
         let x = geo.col + CGFloat(from) * LiveGuideSpec.perMinute
         let width = max(0, CGFloat(to - from) * LiveGuideSpec.perMinute - LiveGuideSpec.gap)
         var isGap = false
@@ -554,14 +587,7 @@ private struct LiveGuideChannelLine: View {
         .frame(width: width, height: tileH, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
         .contentShape(Rectangle())
-        .modifier(LiveTapButton(dim: false) {
-            guard let place = liveGuidePlace(of: row.channelId, drawnAt: index, in: store.guideRows) else { return }
-            switch store.activate(row: UInt32(place), cell: UInt32(cellIndex)) {
-            case .tune(let id): store.select(id)
-            case .detail(let detail): openDetail(detail)
-            case .nothing: break
-            }
-        })
+        .modifier(GuideTileTap(button: button) { open(cell: cellIndex) })
         .accessibilityLabel(cell.label)
         .accessibilityHidden(!first)
     }
@@ -611,6 +637,23 @@ private struct LiveTapButton: ViewModifier {
     func body(content: Content) -> some View {
         let button = Button(action: action) { content.contentShape(Rectangle()) }
         if dim { button.buttonStyle(SwiftlyWashPressStyle(.dim)) } else { button.buttonStyle(SwiftlyPressStyle(.mini)) }
+    }
+}
+
+/// A programme's tile as a button. On the Mac only while the pointer is, or just was, over it: hundreds of tiles stand on screen there,
+/// and a button each (its press, its light under the pointer) took half the frames of every scroll. The others are drawn, and buttons
+/// for VoiceOver all the same.
+private struct GuideTileTap: ViewModifier {
+    let button: Bool
+    let action: () -> Void
+    @ViewBuilder func body(content: Content) -> some View {
+        #if targetEnvironment(macCatalyst)
+        if button { content.modifier(LiveTapButton(dim: false, action: action)) } else {
+            content.accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityAction(.default, action)
+        }
+        #else
+        content.modifier(LiveTapButton(dim: false, action: action))
+        #endif
     }
 }
 

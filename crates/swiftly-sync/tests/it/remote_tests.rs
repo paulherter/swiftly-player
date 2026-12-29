@@ -2,7 +2,42 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use swiftly_sync::remote::{KEEP_ALIVE, LinkError, RemoteControl, RemoteLink, RemoteOutput};
-use swiftly_sync::{PlayOrder, RemoteCommand, SyncPlayPostDirection};
+use swiftly_sync::{
+    KEEP_ALIVE_INTERVAL, LinkAbsence, PlayOrder, REFRESH_AFTER_OUTAGE, RemoteCommand,
+    SyncPlayPostDirection,
+};
+
+#[test]
+fn only_a_real_outage_asks_for_a_refresh_and_only_once() {
+    let mut link = LinkAbsence::default();
+    assert!(!link.received(0.0, 1000.0, false), "the first frame of all");
+    // Short: gone for less than the limit.
+    link.lost(10.0);
+    assert!(!link.received(10.0 + REFRESH_AFTER_OUTAGE - 0.1, 1015.0, true));
+    // Long: every failed reconnect counts from the first loss. The next frame asks for nothing more.
+    link.lost(20.0);
+    link.lost(24.0);
+    assert!(link.received(20.0 + REFRESH_AFTER_OUTAGE, 1025.0, true));
+    assert!(!link.received(26.0, 1026.0, false));
+}
+
+#[test]
+fn sleep_counts_as_an_outage_and_a_quiet_link_does_not() {
+    let mut link = LinkAbsence::default();
+    link.received(0.0, 0.0, false);
+    // A quiet link for ten minutes, only our own keep-alives, then a flap.
+    for n in 1..=20 {
+        link.kept_up(f64::from(n) * KEEP_ALIVE_INTERVAL);
+    }
+    link.lost(601.0);
+    assert!(!link.received(603.0, 603.0, true));
+    // The device sleeps for an hour: the awake clock stands still, a keep-alive into the dead socket proves nothing.
+    link.kept_up(4203.0);
+    link.lost(604.0);
+    assert!(link.received(606.0, 4205.0, true));
+    // Nobody knows how long: the refresh is the safe answer.
+    assert!(LinkAbsence::default().received(0.0, 0.0, true));
+}
 
 #[test]
 fn playstate_translation() {

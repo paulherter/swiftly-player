@@ -67,7 +67,7 @@ internal fun PlayerBackdrop(id: String, modifier: Modifier = Modifier, wide: Str
     val sigma = with(LocalDensity.current) { SwiftlyTokens.Blur.genreImage.radius.dp.toPx() }
     // RenderEffect takes a radius and blurs with sigma = 0.57735 * radius + 0.5; the token is the sigma.
     val radius = with(LocalDensity.current) { ((sigma - 0.5f) / 0.57735f).coerceAtLeast(0.1f).toDp() }
-    BoxWithConstraints(modifier.fillMaxSize().background(Color.Black).clipToBounds()) {
+    BoxWithConstraints(modifier.fillMaxSize().background(SwiftlyTokens.Colors.baseBlack.color).clipToBounds()) {
         val picture = Modifier.align(Alignment.TopCenter).requiredSize(maxWidth * BACKDROP_WIDTH, maxHeight * BACKDROP_HEIGHT)
             .blur(radius, BlurredEdgeTreatment.Unbounded)
         if (copy != null) Image(copy.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,

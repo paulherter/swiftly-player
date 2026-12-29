@@ -62,11 +62,14 @@ fn a_library_event_a_reconnect_and_a_delete_all_count() {
     );
     assert!(stale.version(&a) > seen, "LibraryChanged");
     seen = stale.version(&a);
+    let b = account("B");
+    let seen_b = stale.version(&b);
     cache.lists_changed(&a);
     assert!(
         stale.version(&a) > seen,
         "the refresh after a real drop and the polling fallback"
     );
+    assert_eq!(stale.version(&b), seen_b, "another account loads nothing");
     seen = stale.version(&a);
     cache.apply_event(
         &a,

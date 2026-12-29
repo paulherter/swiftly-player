@@ -33,6 +33,7 @@ enum EngineMark {
     static func known(_ url: URL) -> Bool {
         (UserDefaults.standard.stringArray(forKey: key) ?? []).contains(url.absoluteString)
     }
+    static var all: [String] { UserDefaults.standard.stringArray(forKey: key) ?? [] }
     static func set(_ url: URL, engine: Bool) {
         var list = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
         let before = list

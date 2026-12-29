@@ -77,6 +77,7 @@ struct LoadFlow: View {
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
+            .onChange(of: opened, initial: true) { if opened { management.spaceRefresh() } }
             .swiftlySheet(opened: $opened) {
                 if !inquiry.suffices {
                     spaceTight

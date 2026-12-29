@@ -23,6 +23,8 @@ share = ["swiftly-licence/give", "swiftly-l10n/share"]
 share-receive = ["share", "swiftly-licence/receive", "swiftly-l10n/share-receive"]
 # Direct builds only: a key of the website counts as this device's purchase, so it can connect others too.
 share-web = ["share", "swiftly-licence/web-purchase"]
+# The Mac app outside the App Store only (Werkzeuge/mac-dmg.sh): it gets the support from a phone.
+share-mac = ["share-receive", "swiftly-licence/outside-store"]
 
 # Android only: the settings sync of one profile over the host's store (`profile_sync.rs`). The Apple core does not contain it.
 profile-sync = []

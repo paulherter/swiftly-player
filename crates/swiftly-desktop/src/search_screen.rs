@@ -136,7 +136,10 @@ fn seerr_block(
     if typed {
         crate::pages_screen::seerr_views::search_block(&kit, &v.search, per, alone)
     } else {
-        crate::pages_screen::seerr_views::discover_rails(&kit, &v.discover, &v.own)
+        // The rails keep their measured place under the top row; only the page's own start is lower than `LIB_TOP`.
+        let air = crate::pages_screen::seerr_views::RAILS_AIR
+            - (crate::desk::SEARCH_TOP - crate::desk::LIB_TOP);
+        crate::pages_screen::seerr_views::discover_rails(&kit, &v.discover, &v.own, air)
     }
 }
 
@@ -250,6 +253,27 @@ fn result_grid(m: &Metrics, page_w: f32) -> browse::Grid {
     browse::grid(m, page_w)
 }
 
+/// A hit as its group draws it: under a series stand the year and its seasons ("2020 · 1 Staffel", `Item.groupedHitInfo`).
+/// The TV's line is another one (`Item.posterHitInfo`), so its tiles stay as they are.
+fn hit_tile(t: &Tile, form: Form) -> Tile {
+    let mut t = t.clone();
+    if form != Form::Tv
+        && t.facts.kind.as_deref() == Some("Series")
+        && let Some(count) = t.facts.child_count
+    {
+        let seasons = swiftly_l10n::plural(
+            "%lld Staffeln",
+            i64::from(count),
+            &[swiftly_l10n::Arg::Int(i64::from(count))],
+        );
+        t.subtitle = Some(match t.facts.year {
+            Some(year) => format!("{year} · {seasons}"),
+            None => seasons,
+        });
+    }
+    t
+}
+
 fn group_node(
     cx: &Cx,
     m: &Metrics,
@@ -264,17 +288,8 @@ fn group_node(
     } else {
         swiftly_l10n::tr("Filme")
     };
-    tiles_group(
-        cx,
-        m,
-        ctx,
-        title,
-        &g.tiles,
-        grid,
-        first_key,
-        "h",
-        title_shown,
-    )
+    let tiles: Vec<Tile> = g.tiles.iter().map(|t| hit_tile(t, m.form)).collect();
+    tiles_group(cx, m, ctx, title, &tiles, grid, first_key, "h", title_shown)
 }
 
 /// A titled group of poster tiles in the grid's columns (`SearchView.group`), the tile `i` keyed `{key}:{first_key + i}`.
@@ -391,6 +406,9 @@ fn person_tap(p: &swiftly_vm::OwnPerson) -> crate::pages_screen::PersonTap {
 /// "Auf deinem Server" with the number of everything the own server has for the word: the library's hits, the people and
 /// the collections (Catalyst `blockTitle`: `Theme.rail` + `lockRail`, `CountMark`, 16 above, 10 below).
 fn own_heading(cx: &Cx, m: &Metrics, count: usize) -> Node {
+    // `blockTitle`: 16 above, 0.5 less for the line box, under the desktop's `SEARCH_TOP`. The touch page starts elsewhere
+    // (its field stands above) and keeps its own distance.
+    let above = if m.form == Form::Desktop { 15.5 } else { 31.5 };
     Node::hstack(
         Align::Center,
         Some(8.0),
@@ -414,7 +432,7 @@ fn own_heading(cx: &Cx, m: &Metrics, count: usize) -> Node {
         ],
     )
     // 11.5 under the title: Catalyst's 22 pt Onest line is 1.5 taller than the desktop's box (the groups below stood 1 to 2.5 high).
-    .padding(ins(31.5, m.edge, 11.5, m.edge))
+    .padding(ins(above, m.edge, 11.5, m.edge))
 }
 
 /// The people and collections of the own library that Seerr's answer named, under the library's own groups
@@ -795,9 +813,8 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
     } else {
         24.0
     };
-    // The Mac page starts at `Theme.rootContentTop` (80): the strip and the air under the top row.
     let top = if m.form == Form::Desktop {
-        m.root_top()
+        crate::desk::SEARCH_TOP
     } else {
         m.top
     };
@@ -1638,6 +1655,11 @@ impl SearchScreen {
         self.desk = Some(desk);
     }
 
+    /// The server has no requests any more: the block goes.
+    pub fn clear_seerr(&mut self) {
+        self.desk = None;
+    }
+
     /// Whether the block is connected.
     pub fn has_seerr(&self) -> bool {
         self.desk.is_some()
@@ -2041,6 +2063,10 @@ impl SearchScreen {
                 crate::desk::request_play(id);
                 self.vm.send(SearchIntent::Remember);
             }
+            Some(Entry::FromStart) => {
+                crate::desk::request_play_from_start(id);
+                self.vm.send(SearchIntent::Remember);
+            }
             Some(Entry::Overview) => {
                 self.opened.push(id.to_owned());
                 self.vm.send(SearchIntent::Remember);
@@ -2058,7 +2084,7 @@ impl SearchScreen {
                     let _ = crate::tile_menu::run(e, t, &cx);
                 }
             }
-            Some(Entry::Remove) | None => {}
+            Some(Entry::Remove | Entry::Unload) | None => {}
         }
     }
 
@@ -2320,6 +2346,98 @@ impl SearchScreen {
 #[cfg(test)]
 mod channel_row_tests {
     use super::*;
+
+    #[test]
+    fn a_series_hit_names_its_seasons_under_the_poster() {
+        swiftly_l10n::set_thread_locale(Some(swiftly_l10n::Locale::parse("de")));
+        let hit = |kind: &str, year, child_count| Tile {
+            id: "t".into(),
+            row_key: "t".into(),
+            title: "Hafenlichter".into(),
+            subtitle: Some("2020".into()),
+            progress: None,
+            image: None,
+            badges: Vec::new(),
+            remaining: None,
+            facts: swiftly_vm::TileFacts {
+                kind: Some(kind.into()),
+                year,
+                child_count,
+                ..Default::default()
+            },
+        };
+        let line = |t: Tile, form| hit_tile(&t, form).subtitle.unwrap_or_default();
+        let one = || hit("Series", Some(2020), Some(1));
+        assert_eq!(line(one(), Form::Desktop), "2020 · 1 Staffel");
+        assert_eq!(
+            line(hit("Series", Some(2020), Some(3)), Form::Desktop),
+            "2020 · 3 Staffeln"
+        );
+        assert_eq!(
+            line(hit("Series", None, Some(1)), Form::Desktop),
+            "1 Staffel"
+        );
+        assert_eq!(line(hit("Series", Some(2020), None), Form::Desktop), "2020");
+        assert_eq!(
+            line(hit("Movie", Some(2020), Some(3)), Form::Desktop),
+            "2020"
+        );
+        assert_eq!(line(one(), Form::Tv), "2020");
+        swiftly_l10n::set_thread_locale(None);
+    }
+
+    /// "Auf deinem Server" stands at the same place as before `SEARCH_TOP`: on the desktop the page's start took over 16 of its
+    /// room, on touch the page starts where it did and the heading keeps all of it.
+    #[test]
+    fn the_own_heading_keeps_its_place_in_every_form() {
+        let under = |idiom, w: f32, h: f32| {
+            let env = Env::new(swiftly_layout::Size::new(w, h), 1.0, idiom);
+            let mut ui = Ui::new(
+                move |_: &u8, env: &Env, cx: &Cx| {
+                    let m = browse::metrics(env);
+                    let below = Node::fixed(10.0, 10.0).key("under");
+                    let col = vec![own_heading(cx, &m, 1), below];
+                    fill_frame(
+                        Node::vstack(Align::Start, Some(0.0), col),
+                        Alignment::TOP_LEADING,
+                    )
+                },
+                0u8,
+                env,
+                Cx::deterministic(),
+            );
+            let _ = ui.frame(0.0);
+            ui.frame_of("under").expect("the node below")[1]
+        };
+        let desktop = under(swiftly_ui::Idiom::Desktop, 1454.0, 909.0);
+        let phone = under(swiftly_ui::Idiom::Phone, 390.0, 844.0);
+        let moved = crate::desk::SEARCH_TOP - crate::desk::LIB_TOP;
+        assert!(
+            (phone - desktop - moved).abs() < 0.6,
+            "phone {phone}, desktop {desktop}"
+        );
+    }
+
+    /// Without Seerr the group's title is the first heading: the posters under it start 92 under the search field.
+    #[test]
+    fn the_first_group_stands_where_the_macs_does() {
+        let env = Env::new(
+            swiftly_layout::Size::new(1454.0, 909.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut s = SearchScreen::new(env, Cx::deterministic(), Scenario::Ready, &[]);
+        s.type_text("nord");
+        SearchScreen::settle(s.vm());
+        for i in 1..40 {
+            let _ = s.frame(f64::from(i) * 16.0);
+        }
+        let [_, y, _, _] = s.frame_of("h:0").expect("the first hit");
+        assert!(
+            (y - (crate::desk::TOP_CENTER + crate::desk::TOP_FIELD_H / 2.0 + 92.0)).abs() < 1.5,
+            "the first poster starts at {y}"
+        );
+    }
 
     #[test]
     fn a_found_channel_ends_at_the_window_with_the_time_left_in_view() {

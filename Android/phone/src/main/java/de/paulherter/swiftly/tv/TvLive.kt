@@ -1,6 +1,5 @@
 package de.paulherter.swiftly.tv
 
-import de.paulherter.swiftly.shared.motionReduced
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
@@ -262,7 +261,29 @@ class TvLiveModel private constructor(
     /** The channel row with this id. */
     fun row(channelId: String): LiveChannelRow? = channelRows.firstOrNull { it.channel.id == channelId }
     fun focused(row: UInt) = guide.send(LiveGuideIntent.Focused(row))
-    fun select(id: String) { de.paulherter.swiftly.AppLog.writeOut("[LiveTV] select"); vm.select(id) }
+    fun select(id: String) {
+        // A number typed just before Home: tuned on the return, never behind the home screen.
+        if (away) { held = id; return }
+        de.paulherter.swiftly.AppLog.writeOut("[LiveTV] select"); vm.select(id)
+    }
+    /** The app is off the screen, and the channel to come back to. */
+    private var away = false
+    private var held: String? = null
+    /** **Home**: the core never closes a stream for the background, so the sound and the tuner go here, by the same stop as leaving. */
+    fun screenLeft() {
+        away = true
+        held = liveHeldChannel(vm.session().phase) ?: return
+        de.paulherter.swiftly.AppLog.writeOut("[LiveTV] off the screen: stop")
+        stop()
+    }
+    /** Back on the screen: the same channel again, at the live edge, while its player still stands there ([playerOpen]). `true` if it tunes. */
+    fun screenBack(playerOpen: Boolean): Boolean {
+        away = false
+        val id = liveRejoins(held, playerOpen, vm.session().phase)
+        held = null
+        if (id != null) { de.paulherter.swiftly.AppLog.writeOut("[LiveTV] on the screen: tune again"); select(id) }
+        return id != null
+    }
     fun zapUp() { de.paulherter.swiftly.AppLog.writeOut("[LiveTV] zap up"); vm.sendSession(LiveSessionIntent.ZapUp) }
     fun zapDown() { de.paulherter.swiftly.AppLog.writeOut("[LiveTV] zap down"); vm.sendSession(LiveSessionIntent.ZapDown) }
     fun retry() = vm.sendSession(LiveSessionIntent.Retry)
@@ -281,6 +302,7 @@ class TvLiveModel private constructor(
         if (!hiddenChannels.ownerInFront) return
         send(LiveChannelsIntent.Hide(id, hidden)); refresh()
     }
+    fun listFailureText(f: LiveFailure): String = live.failureText(f)
     fun failureText(f: LiveTuneFailure): LiveTuneFailureText = vm.tuneFailureText(f)
     fun menuChannels(group: String): List<LiveChannelCard> = channels.miniList(group)
     fun tracks(): PlayerTracks = vm.player().tracks()
@@ -297,7 +319,8 @@ class TvLiveModel private constructor(
     fun activate(row: UInt, cell: UInt) = guide.activate(row, cell)
     fun detail(row: UInt, cell: UInt) = guide.cellDetail(row, cell)
 
-    fun release() { stopObserving(); reader.cancel(); engine.release() }
+    /** Ends the session too: a model let go while a channel plays (a profile switch) would keep the tuner. */
+    fun release() { stopObserving(); reader.cancel(); stop(); engine.release() }
 
     companion object {
         /** The key of the account `make` would build for (`null` account: empty). */
@@ -369,13 +392,6 @@ private val logoWidth = tvDp(kotlin.math.round(kotlin.math.round(DesignTokens.Tv
 /** The narrowest cell, so the focus block of a very short programme never vanishes (`guideCellMinTv`). */
 private val cellMinWidth = tvDp(48f)
 
-/** The focused programme grows a little, a wide one less than a tile, so its edge never runs over its neighbours (tvOS `cellView`). */
-@Composable
-private fun cellGrowth(on: Boolean, width: Float): androidx.compose.runtime.State<Float> {
-    val most = 1f + (TvTheme.focusMagnifierWide - 1f) * minOf(1f, tvDp(DesignTokens.Tv.SIZE_GUIDE_TILE_WIDTH).value / maxOf(width, 1f))
-    return androidx.compose.animation.core.animateFloatAsState(if (on && !motionReduced()) most else 1f, tvTween(TvSpec.focusMs), label = "cellGrowth")
-}
-
 /** The cell's second line (tvOS `meta`): the time left from a row that shows this very programme (`LiveGuideCell.remainingTextOf`), else the start time. */
 internal fun cellMeta(cell: LiveGuideCell, channel: LiveChannelRow?): String? = when (cell.kind) {
     is LiveCellKind.Gap -> null
@@ -394,7 +410,11 @@ fun TvLivePage(live: TvLiveModel, onTune: () -> Unit) {
     val chipFocus = remember { FocusRequester() }
     // The loading rows leave with the focus: the guide that takes their place gets it.
     var loadingHeld by remember { mutableStateOf(false) }
-    FocusFromLoading(live.guideState.let { it is LiveGuideState.Idle || it is LiveGuideState.Loading }, { loadingHeld }) { TvFocus.soon(gridFocus) }
+    val shows = liveGuideShows(live.guideState, live.guideRows.isNotEmpty())
+    FocusFromLoading(shows is LiveGuideShows.Loading, { loadingHeld }) { TvFocus.soon(gridFocus) }
+    // "Aktualisieren" on the failure page leaves with the page: what comes instead gets the focus.
+    var retryHeld by remember { mutableStateOf(false) }
+    FocusFromLoading(shows is LiveGuideShows.Failed, { retryHeld }) { TvFocus.soon(gridFocus) }
     var dayOpen by remember { mutableStateOf(false) }
     val dayButton = remember { FocusRequester() }
     var dayAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
@@ -486,8 +506,8 @@ fun TvLivePage(live: TvLiveModel, onTune: () -> Unit) {
             .padding(start = TvTheme.edgePage).padding(top = TvTheme.guideSafeTop + TvTheme.edgeTop + TvTheme.stripHeight)) {
         // The chips scroll in the room left of the day button, which stands at the right end of the row.
         Row(Modifier.fillMaxWidth().padding(end = TvTheme.edgePage).height(TvTheme.chipHeight + 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-          Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.md)), verticalAlignment = Alignment.CenterVertically) {
+          Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.sm)),
               verticalAlignment = Alignment.CenterVertically) {
             TvChip(translated("Suchen"), searching, modifier = Modifier.focusRequester(chipFocus)) { searching = true }
             live.groups.forEach { g -> TvChip(g.title, live.activeGroup == g.id) { live.group(g.id) } }
@@ -513,16 +533,19 @@ fun TvLivePage(live: TvLiveModel, onTune: () -> Unit) {
                         }
                     }
                 }, close = { searching = false; live.search("") })
-        } else when (val s = live.guideState) {
-            is LiveGuideState.Idle, is LiveGuideState.Loading -> LoadingRows(gridFocus) { loadingHeld = it }
-            is LiveGuideState.Empty -> Notice(translated("Keine Programmdaten"))
-            is LiveGuideState.NoLiveTv -> Notice(translated("Auf diesem Server gibts kein Live TV."))
-            else -> when (val b = live.body) {
+        } else when (shows) {
+            is LiveGuideShows.Loading -> LoadingRows(gridFocus) { loadingHeld = it }
+            is LiveGuideShows.Empty -> Notice(translated("Keine Programmdaten"))
+            is LiveGuideShows.NoLiveTv -> Notice(translated("Auf diesem Server gibts kein Live TV."))
+            is LiveGuideShows.Failed -> Notice(shows.failure?.let { live.listFailureText(it) } ?: translated("Kein Netz"),
+                action = translated("Aktualisieren") to { live.refreshGuide() }, focus = gridFocus, held = { retryHeld = it })
+            is LiveGuideShows.Grid -> when (val b = live.body) {
                 is LiveGuideBody.EmptyGroup -> Notice(b.text, action = translated("Alle Sender zeigen") to { live.group("all") }, focus = gridFocus)
                 is LiveGuideBody.Grid -> {
+                    val s = live.guideState
                     when {
                         s is LiveGuideState.Cached && s.refreshing -> Text(translated("Wird aktualisiert"), style = TvTheme.small, color = Theme.fontQuiet)
-                        s is LiveGuideState.Stale -> TvChip(translated("Aktualisieren"), false) { live.refreshGuide() }
+                        s is LiveGuideState.Stale || s is LiveGuideState.NeverUpdated -> TvChip(translated("Aktualisieren"), false) { live.refreshGuide() }
                         s is LiveGuideState.Offline -> Text(translated("Kein Netz"), style = TvTheme.small, color = Theme.fontQuiet)
                     }
                     Grid(live, focus, scrollMin, snapMin == scrollMin, now, gridFocus, onMenu = { channelMenu() }, onMove = move@{ dir, held ->
@@ -552,7 +575,7 @@ fun TvLivePage(live: TvLiveModel, onTune: () -> Unit) {
                                 focus = next; if (dir == LiveDir.UP || dir == LiveDir.DOWN) live.focused(next.row); reveal(next)
                             }
                             is LiveNeighbour.Paged -> live.focusAt(n.row, n.at)?.let { focus = it; reveal(it) }
-                            is LiveNeighbour.Edge -> if (dir == LiveDir.UP) { if (runCatching { chipFocus.requestFocus() }.isFailure) manager.moveFocus(FocusDirection.Up) }
+                            is LiveNeighbour.Edge -> if (dir == LiveDir.UP) { if (!chipFocus.findsTarget()) manager.moveFocus(FocusDirection.Up) }
                         }
                     }, onOk = {
                         val cur = focus
@@ -600,28 +623,28 @@ private fun DayBox(live: TvLiveModel, current: LiveDayChip?, anchor: androidx.co
         val y = with(density) { (a.bottom - origin.y).toDp() } + 6.dp
         Column(Modifier.offset(x = maxOf(0.dp, x), y = y).width(width)
                 .shadow(15.dp, smoothRoundedShape(TvTheme.cornerArea), ambientColor = Color.Black.copy(alpha = 0.5f), spotColor = Color.Black.copy(alpha = 0.5f))
-                .clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.area).padding(4.dp)
+                .clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.area).padding(tvDp(SwiftlyTokens.TV.Spacing.xs))
                 .focusProperties { exit = { FocusRequester.Cancel } }.focusGroup(),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(live.daySheetTitle, style = TvTheme.small, color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-            Column(Modifier.heightIn(max = 215.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs))) {
+            Text(live.daySheetTitle, style = TvTheme.small, color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.md), vertical = tvDp(SwiftlyTokens.TV.Spacing.xs)))
+            Column(Modifier.heightIn(max = 215.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs))) {
                 live.days.forEach { d ->
                     val chosen = d.dayStartUtcMs == current?.dayStartUtcMs
                     FocusArea(if (chosen || (current == null && d === live.days.first())) Modifier.focusRequester(first) else Modifier,
                               magnifier = 1f, perform = { choose(d) }) { focus ->
                         // tvOS `DayRowStyle`: quiet at rest, the day on screen in primary text, the focused row white with dark text.
                         Row(Modifier.fillMaxWidth().height(36.dp).clip(smoothRoundedShape(TvTheme.corner))
-                                .background(if (focus) TvTheme.focusWhite else Color.Transparent).padding(horizontal = 12.dp),
+                                .background(if (focus) TvTheme.focusWhite else Color.Transparent).padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.md)),
                             verticalAlignment = Alignment.CenterVertically) {
                             Text(d.title, style = TvTheme.button,
-                                 color = if (focus) Color.Black else if (chosen) Theme.fontText else Theme.fontQuiet, maxLines = 1, modifier = Modifier.weight(1f))
-                            if (chosen) Symbol(Glyph.Checkmark, 12.dp, color = if (focus) Color.Black else Theme.font, strength = Strength.Semibold)
+                                 color = if (focus) SwiftlyTokens.Colors.baseBlack.color else if (chosen) Theme.fontText else Theme.fontQuiet, maxLines = 1, modifier = Modifier.weight(1f))
+                            if (chosen) Symbol(Glyph.Checkmark, 12.dp, color = if (focus) SwiftlyTokens.Colors.baseBlack.color else Theme.font, strength = Strength.Semibold)
                         }
                     }
                 }
             }
             if (live.daySheetFootnote.isNotEmpty())
-                Text(live.daySheetFootnote, style = TvTheme.small, color = Theme.fontVeryQuiet, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                Text(live.daySheetFootnote, style = TvTheme.small, color = Theme.fontVeryQuiet, modifier = Modifier.padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.md), vertical = tvDp(SwiftlyTokens.TV.Spacing.xs)))
         }
     }
 }
@@ -629,12 +652,13 @@ private fun DayBox(live: TvLiveModel, current: LiveDayChip?, anchor: androidx.co
 /** A full-page state (tvOS `TVLiveNotice`): the symbol on its disc, the sentence, and the way out when there is one. */
 @Composable
 private fun Notice(text: String, symbol: Glyph = Glyph.Tv, action: Pair<String, () -> Unit>? = null, focus: FocusRequester? = null,
-                   modifier: Modifier = Modifier.fillMaxSize()) {
+                   modifier: Modifier = Modifier.fillMaxSize(), /** Whether the button holds the focus. */ held: (Boolean) -> Unit = {}) {
     Column(modifier.padding(end = TvTheme.edgePage), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         TvStatusDisc(symbol)
         Text(text, style = TvTheme.rail, color = Theme.fontText, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 20.dp))
         action?.let { (title, perform) ->
-            TvButton(title, modifier = Modifier.padding(top = 16.dp).then(if (focus != null) Modifier.focusRequester(focus) else Modifier), perform = perform)
+            TvButton(title, modifier = Modifier.padding(top = tvDp(SwiftlyTokens.TV.Spacing.lg)).onFocusChanged { held(it.hasFocus) }
+                .then(if (focus != null) Modifier.focusRequester(focus) else Modifier), perform = perform)
         }
     }
 }
@@ -715,13 +739,14 @@ private fun Grid(live: TvLiveModel, focus: LiveFocus?, scrollMin: Int, snap: Boo
                 if (x >= 0 && !covered) Text(t.label, style = TvTheme.small, color = Theme.fontQuiet, modifier = Modifier.offset(x = channelColumn + x.dp))
             }
             // The now tag above the line (design `.nowtag`: accent capsule centred on the line, text from the core).
+            // Its digits stand without the wide tracking of the uppercase overline, as on tvOS.
             if (nowShown && live.nowLabel.isNotEmpty()) Text(live.nowLabel,
-                style = Theme.group.copy(fontFeatureSettings = "tnum"), color = Theme.onAccent, maxLines = 1,
+                style = Theme.group.copy(letterSpacing = 0.sp, fontFeatureSettings = "tnum"), color = Theme.onAccent, maxLines = 1,
                 modifier = Modifier.layout { m, c ->
                         val p = m.measure(c.copy(minWidth = 0, maxWidth = androidx.compose.ui.unit.Constraints.Infinity))
                         layout(c.maxWidth, p.height) { p.place((nowX.dp.toPx() - p.width / 2f).toInt(), 0) }
                     }.height(18.dp).background(Theme.accent, androidx.compose.foundation.shape.CircleShape)
-                    .padding(horizontal = 4.dp).wrapContentHeight(Alignment.CenterVertically))
+                    .padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.xs)).wrapContentHeight(Alignment.CenterVertically))
         }
         Box(Modifier.padding(top = rulerHeight).fillMaxSize().clip(androidx.compose.ui.graphics.RectangleShape)) {
             val channelsById = remember(live.channelRows) { live.channelRows.associateBy { it.channel.id } }
@@ -731,8 +756,9 @@ private fun Grid(live: TvLiveModel, focus: LiveFocus?, scrollMin: Int, snap: Boo
                 val channel = channelsById[row.channelId]
                 Row(Modifier.offset(y = (cellHeight + cellGap) * (index - glide)).height(cellHeight)) {
                     // The channel column: logo (half a row high, 4:3), then number over name, on the page without a plate.
-                    Row(Modifier.width(channelColumn).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // It fills the row's height: centred beside its programmes, not at the row's top.
+                    Row(Modifier.width(channelColumn).fillMaxHeight().padding(end = tvDp(SwiftlyTokens.TV.Spacing.sm)), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.sm))) {
                         channel?.channel?.let { de.paulherter.swiftly.LogoTile(it, width = logoWidth, height = logoHeight) }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                             Text(channel?.channel?.number.orEmpty(), style = TvTheme.small.copy(fontFeatureSettings = "tnum"), color = Theme.fontQuiet, maxLines = 1)
@@ -755,10 +781,9 @@ private fun Grid(live: TvLiveModel, focus: LiveFocus?, scrollMin: Int, snap: Boo
                             val w = maxOf(cellMinWidth.value, rawW - (x - rawX))
                             // A cell too narrow for its text keeps its block but hides the words (tvOS `showsText`).
                             val showsText = w >= 16f + cellMinWidth.value
-                            val grown = cellGrowth(on, w)
-                            Column(Modifier.offset(x = x.dp).width(w.dp).height(cellHeight).graphicsLayer { scaleX = grown.value; scaleY = grown.value }.clip(smoothRoundedShape(TvTheme.corner))
-                                    .background(if (on) Theme.font else Theme.area).padding(horizontal = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
+                            Column(Modifier.offset(x = x.dp).width(w.dp).height(cellHeight).clip(smoothRoundedShape(TvTheme.corner))
+                                    .background(if (on) TvTheme.focusWhite else Theme.area).padding(horizontal = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs), Alignment.CenterVertically)) {
                                 if (showsText) Text(if (gap) translated("Keine Programmdaten") else cell.title, style = TvTheme.tile,
                                     color = if (on) Theme.reason else if (gap) Theme.fontVeryQuiet else Theme.fontText, maxLines = 1,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -773,7 +798,8 @@ private fun Grid(live: TvLiveModel, focus: LiveFocus?, scrollMin: Int, snap: Boo
                 }
             }
             val nx = (now - left) * perMinute.value
-            if (nx >= 0) Box(Modifier.offset(x = channelColumn + nx.dp).width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.28f)))
+            // The line ends with the last channel (tvOS `nowLineView`); with more channels below it runs to the edge.
+            if (nx >= 0) Box(Modifier.offset(x = channelColumn + nx.dp).width(1.dp).height((cellHeight + cellGap) * maxOf(0f, last - glide)).background(Color.White.copy(alpha = 0.28f)))
         }
     }
 }
@@ -790,7 +816,7 @@ private fun TvLiveDetailPage(d: LiveCellDetail, close: () -> Unit, tune: () -> U
     LaunchedEffect(Unit) { delay(TvTheme.focusDeadline); TvFocus.soon(button) }
     Column(Modifier.fillMaxSize().background(Theme.reason).padding(TvTheme.edgePage)
             .focusProperties { exit = { FocusRequester.Cancel } }.focusGroup(),
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+        verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.sm), Alignment.CenterVertically)) {
         val ends = androidx.compose.ui.text.style.TextOverflow.Ellipsis
         Text(d.title, style = TvTheme.titleLarge, color = Theme.fontText, maxLines = 2, overflow = ends)
         d.episodeTitle?.let { Text(it, style = TvTheme.body, color = Theme.fontQuiet, maxLines = 2, overflow = ends) }
@@ -822,10 +848,23 @@ fun TvLivePlayer(live: TvLiveModel, onClose: () -> Unit) {
     var controls by remember { mutableStateOf(true) }
     var controlsTick by remember { mutableIntStateOf(0) }
     val controlsShown = controls && !sheetOpen && !failed
-    LaunchedEffect(controlsTick, controls, sheetOpen) { if (controls && !sheetOpen) { delay(8000); controls = false } }
+    // A new state of the channel starts the wait again (tvOS `onChange(of: phase)`): a slow tune does not outlast the controls.
+    LaunchedEffect(controlsTick, controls, sheetOpen, phase) { if (controls && !sheetOpen) { delay(8000); controls = false } }
     var focusTarget by remember { mutableStateOf(pillChannels) }
     fun show(at: FocusRequester = pillChannels) { focusTarget = at; controls = true; controlsTick++; TvFocus.soon(at) }
     fun hide() { controls = false; TvFocus.soon(picture) }
+    // **Home ends the stream, the return tunes the channel again** with the controls up; an open sheet stays as it was.
+    @Suppress("DEPRECATION")
+    val lifeRun = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(live, lifeRun) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) live.screenLeft()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START &&
+                live.screenBack(TvLiveHolder.playing && TvLiveHolder.model === live) && !menu.isOpen && !listOpen) show()
+        }
+        lifeRun.addObserver(observer)
+        onDispose { lifeRun.removeObserver(observer); live.screenBack(false) }
+    }
     fun openMenu(kind: de.paulherter.swiftly.MenuKind, from: FocusRequester) {
         opener = from
         val t = runCatching { live.tracks() }.getOrNull()
@@ -853,7 +892,7 @@ fun TvLivePlayer(live: TvLiveModel, onClose: () -> Unit) {
     val look = app.settings.subtitleLook
     LaunchedEffect(captions, look, SystemCaptions.version) { captions?.apply(runCatching { SystemCaptions.facts(look, true) }.getOrNull()) }
     DisposableEffect(live) { onDispose { live.engine.captionsDrop() } }
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(SwiftlyTokens.Colors.baseBlack.color)) {
         AndroidView(factory = { live.engine.frame.also { (it.parent as? android.view.ViewGroup)?.removeView(it) } }, modifier = Modifier.fillMaxSize())
         val scrim by androidx.compose.animation.core.animateFloatAsState(if (controlsShown || sheetOpen) 1f else 0f, tween(controlsFadeMs), label = "liveScrim")
         val controlsAlpha by androidx.compose.animation.core.animateFloatAsState(if (controlsShown) 1f else 0f, tween(controlsFadeMs), label = "liveControls")
@@ -873,9 +912,9 @@ fun TvLivePlayer(live: TvLiveModel, onClose: () -> Unit) {
             // The programme's range, how far it is and when it ends (the shared live row, `.live` mode on the TV).
             row?.now?.let { now ->
                 row.afterText?.let { Text(it, style = TvTheme.tile.copy(fontWeight = FontWeight.Normal), color = SwiftlyTokens.Colors.textSecondary.color, maxLines = 1,
-                    modifier = Modifier.padding(bottom = 8.dp)) }
+                    modifier = Modifier.padding(bottom = tvDp(SwiftlyTokens.TV.Spacing.sm))) }
                 val times = TvTheme.tile.copy(fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum")
-                Row(Modifier.measureControlsTop(controlsTop), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.measureControlsTop(controlsTop), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.md))) {
                     Text(clockText(now.start), style = times, color = Theme.font)
                     // The shared progress line: accent on the quiet track, as every progress outside the film's own bar.
                     de.paulherter.swiftly.design.parts.SwiftlyProgress(row.progress ?: 0f, Modifier.weight(1f))
@@ -986,6 +1025,9 @@ private fun TvLiveChannelSheet(live: TvLiveModel, playing: String?, close: () ->
     val rows = live.channelRows
     val at = channels.indexOfFirst { it.id == playing }.coerceAtLeast(0)
     val current = remember { FocusRequester() }
+    // Up from the first row goes to the chip of the group on show (tvOS `onMoveCommand`), not to the nearest one.
+    val activeChip = remember { FocusRequester() }
+    val firstRow = if (live.groups.any { it.id == live.activeGroup }) Modifier.focusProperties { up = activeChip } else Modifier
     val list = androidx.compose.foundation.lazy.rememberLazyListState(maxOf(0, at - 2))
     de.paulherter.swiftly.TopWithEveryGroup(list, live.activeGroup)
     LaunchedEffect(Unit) { TvFocus.soon(current) }
@@ -1010,31 +1052,33 @@ private fun TvLiveChannelSheet(live: TvLiveModel, playing: String?, close: () ->
     Box(Modifier.fillMaxSize().focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()) {
         de.paulherter.swiftly.design.parts.SwiftlyPlayerGlassBackdrop(picture, wide = true, dark = 0.82f)
         // The head of the other player sheets: the title on the title-safe margin; the pane below, 860 pt wide (halved).
-        Column(Modifier.padding(start = 40.dp, top = 30.dp).width(430.dp).fillMaxHeight()) {
+        Column(Modifier.padding(start = tvDp(SwiftlyTokens.TV.Spacing.page), top = 30.dp).width(430.dp).fillMaxHeight()) {
             Box(Modifier.height(40.dp), contentAlignment = Alignment.CenterStart) {
                 Text(de.paulherter.swiftly.rustcore.playerListLabel(true, false),
                      style = TvTheme.titleLarge,
                      color = Theme.font, maxLines = 1)
             }
             Spacer(Modifier.height(16.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    live.groups.forEach { g -> TvChip(g.title, live.activeGroup == g.id) { live.group(g.id) } }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs))) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(tvDp(SwiftlyTokens.TV.Spacing.xs)), horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs))) {
+                    live.groups.forEach { g ->
+                        TvChip(g.title, live.activeGroup == g.id, if (live.activeGroup == g.id) Modifier.focusRequester(activeChip) else Modifier) { live.group(g.id) }
+                    }
                 }
-                LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(4.dp),
+                LazyColumn(Modifier.weight(1f), state = list, verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs)),
                            contentPadding = PaddingValues(top = 4.dp, bottom = 34.dp)) {
                     previous?.let { p ->
                         item(key = "__previous__") {
-                            FocusArea(Modifier, magnifier = 1f, perform = { pick(p.id) }) { focus ->
+                            FocusArea(firstRow, magnifier = 1f, perform = { pick(p.id) }) { focus ->
                                 Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(if (focus) TvTheme.focusWhite else Color.Transparent)
-                                        .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        .padding(start = tvDp(SwiftlyTokens.TV.Spacing.xs), end = tvDp(SwiftlyTokens.TV.Spacing.md), top = tvDp(SwiftlyTokens.TV.Spacing.xs), bottom = tvDp(SwiftlyTokens.TV.Spacing.xs)),
+                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.sm))) {
                                     Box(Modifier.size(60.dp, 34.dp), contentAlignment = Alignment.Center) {
                                         Symbol(Glyph.History, 15.dp, color = if (focus) Color.Black.copy(alpha = 0.6f) else Theme.fontQuiet)
                                     }
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs))) {
                                         Text(translated("Zurück zu %@", p.name), style = TvTheme.tile.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-                                             color = if (focus) Color.Black else Theme.font, maxLines = 1)
+                                             color = if (focus) SwiftlyTokens.Colors.baseBlack.color else Theme.font, maxLines = 1)
                                         Text(detail(p, false), style = TvTheme.small, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                              color = if (focus) Color.Black.copy(alpha = 0.6f) else Theme.fontVeryQuiet)
                                     }
@@ -1044,18 +1088,19 @@ private fun TvLiveChannelSheet(live: TvLiveModel, playing: String?, close: () ->
                     }
                     itemsIndexed(channels, key = { i, _ -> keys[i] }) { i, c ->
                         val now = c.id == playing
-                        FocusArea(if (i == at) Modifier.focusRequester(current) else Modifier, magnifier = 1f, perform = { pick(c.id) }) { focus ->
+                        FocusArea((if (i == 0 && previous == null) firstRow else Modifier).then(if (i == at) Modifier.focusRequester(current) else Modifier),
+                                  magnifier = 1f, perform = { pick(c.id) }) { focus ->
                             Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(if (focus) TvTheme.focusWhite else Color.Transparent)
-                                    .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    .padding(start = tvDp(SwiftlyTokens.TV.Spacing.xs), end = tvDp(SwiftlyTokens.TV.Spacing.md), top = tvDp(SwiftlyTokens.TV.Spacing.xs), bottom = tvDp(SwiftlyTokens.TV.Spacing.xs)),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.sm))) {
                                 Box(Modifier.size(60.dp, 34.dp).clip(smoothRoundedShape(TvTheme.cornerSmall))
                                         .background(Color.hsv(c.hue.toFloat(), 0.35f, 0.35f)), contentAlignment = Alignment.Center) {
-                                    c.logo?.let { ServerPicture(it.url, null, Modifier.fillMaxSize().padding(4.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit) }
+                                    c.logo?.let { ServerPicture(it.url, null, Modifier.fillMaxSize().padding(tvDp(SwiftlyTokens.TV.Spacing.xs)), contentScale = androidx.compose.ui.layout.ContentScale.Fit) }
                                         ?: LogoName(c.name)
                                 }
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs))) {
                                     Text("${c.number} · ${c.name}", style = TvTheme.tile.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-                                         color = if (focus) Color.Black else Theme.font, maxLines = 1)
+                                         color = if (focus) SwiftlyTokens.Colors.baseBlack.color else Theme.font, maxLines = 1)
                                     Text(detail(c, now), style = TvTheme.small, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                          color = if (focus) Color.Black.copy(alpha = if (now) 0.8f else 0.6f) else if (now) Theme.accent else Theme.fontVeryQuiet)
                                 }
@@ -1071,7 +1116,7 @@ private fun TvLiveChannelSheet(live: TvLiveModel, playing: String?, close: () ->
 /** The channel's name where a logo is missing (tvOS `TVLiveChannelPane`): two centred lines that shrink a little before they are cut. */
 @Composable
 private fun LogoName(name: String) {
-    BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(tvDp(SwiftlyTokens.TV.Spacing.xs)), contentAlignment = Alignment.Center) {
         val measurer = androidx.compose.ui.text.rememberTextMeasurer()
         val base = de.paulherter.swiftly.design.parts.partFont(de.paulherter.swiftly.design.SwiftlyPending.tvChannelName).copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         val room = constraints
@@ -1094,7 +1139,7 @@ private fun BoxScope.FailureCard(live: TvLiveModel, failure: LiveTuneFailure) {
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.sm))) {
         Text(text.text, style = TvTheme.titleLarge, color = Theme.font)
         text.detail?.let { Text(it, style = TvTheme.body, color = Theme.fontQuiet) }
-        Row(horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.sm))) {
+        Row(Modifier.padding(top = TvTheme.spacingAboveButtons), horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.lg))) {
             TvButton(translated("Erneut versuchen"), modifier = Modifier.focusRequester(r)) { live.retry() }
             val other = live.busy?.candidates?.firstOrNull()
             if (failure is LiveTuneFailure.TunerBusy && failure.canEnd && other != null)
@@ -1122,18 +1167,36 @@ object TvLiveHolder {
 @Composable
 fun TvLiveSetup(app: SwiftlyApplication) {
     val scope = rememberCoroutineScope()
+    // The model runs in this scope: it goes with it. Kept for the next screen of the same account it would stand still for good.
+    val mine = remember { arrayOfNulls<TvLiveModel>(1) }
+    DisposableEffect(Unit) {
+        onDispose {
+            val live = mine[0] ?: return@onDispose
+            mine[0] = null
+            if (TvLiveHolder.model === live) { TvLiveHolder.playing = false; TvLiveHolder.detail = null; TvLiveHolder.model = null; live.release() }
+        }
+    }
     // **One model per profile**: its rights (the server's Live TV answer is per user), channels and favourites belong to the account it was
     // built for. The holder outlives a profile switch (the start's "Wer schaut?" runs after the first model exists), so a model
     // of another account is dropped and built anew: otherwise the tab shows the previous profile's state.
     LaunchedEffect(app.rk, app.accountSwitch.intValue) {
         val wanted = TvLiveModel.accountKeyOf(app)
         val old = TvLiveHolder.model
-        if (old != null && old.accountKey == wanted) return@LaunchedEffect
+        // Only a model of this screen stays: one of the screen before (the app opened again while that one still closes) goes with it.
+        if (old != null && old === mine[0] && old.accountKey == wanted) return@LaunchedEffect
         TvLiveHolder.playing = false
         TvLiveHolder.detail = null
         TvLiveHolder.model = null
         old?.release()
-        TvLiveHolder.model = withContext(Dispatchers.IO) { TvLiveModel.make(app, scope) }
+        var made: TvLiveModel? = null
+        try {
+            withContext(Dispatchers.IO) { made = TvLiveModel.make(app, scope) }
+            mine[0] = made
+            TvLiveHolder.model = made
+        } finally {
+            // The screen or the profile went while the model was built: nobody else would let it go.
+            if (mine[0] !== made) made?.release()
+        }
     }
 }
 
@@ -1162,8 +1225,9 @@ private fun TvLiveSearch(live: TvLiveModel, onTune: (String) -> Unit, onLater: (
     LaunchedEffect(Unit) { delay(TvTheme.focusDeadline); focus.toKeys() }
     val term = live.searchText
     Row(Modifier.fillMaxSize().padding(top = tvDp(SwiftlyTokens.TV.Spacing.sm)), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-        TvSearchKeyboard(term, { edit -> live.search(edit(live.searchText)) }, focus, speaking = false, speak = null, modifier = Modifier.fitHeight())
-        LazyColumn(Modifier.fillMaxHeight().weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        TvSearchKeyboard(term, { edit -> live.search(edit(live.searchText)) }, focus, speaking = false, speak = null, modifier = Modifier.fitHeight(),
+                         placeholder = translated("Sender oder Sendung"))
+        LazyColumn(Modifier.fillMaxHeight().weight(1f), verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs))) {
             if (term.isNotEmpty()) {
                 val h = live.hits
                 val found = live.searchRows
@@ -1193,8 +1257,8 @@ private fun TvLiveSearch(live: TvLiveModel, onTune: (String) -> Unit, onLater: (
 @Composable
 private fun TvResultRow(time: String, title: String, meta: String?, airing: Boolean = false, perform: () -> Unit) {
     FocusArea(Modifier.fillMaxWidth(), magnifier = 1f, perform = perform) { focus ->
-        Row(Modifier.fillMaxWidth().height(42.dp).clip(smoothRoundedShape(TvTheme.corner)).background(tvRowSurface(focus)).padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth().height(42.dp).clip(smoothRoundedShape(TvTheme.corner)).background(tvRowSurface(focus)).padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.lg)),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.md))) {
             Text(time, style = TvTheme.small.copy(fontFeatureSettings = "tnum"), color = tvRowInk(focus).copy(alpha = 0.6f), maxLines = 1, modifier = Modifier.width(75.dp))
             Text(title, style = TvTheme.tile, color = tvRowInk(focus), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             meta?.let { Text(it, style = TvTheme.small, color = if (focus) tvRowQuiet(true) else if (airing) Theme.accent else Theme.fontVeryQuiet, maxLines = 1) }

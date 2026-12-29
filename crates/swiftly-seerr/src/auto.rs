@@ -12,6 +12,7 @@ use swiftly_net::{ErrorKind, HttpTransport};
 
 use crate::client::{CookieJar, SeerrClient, SeerrSessionState};
 use crate::models::SeerrAccess;
+use crate::session_owner::SessionOwner;
 
 /// Where the host keeps the Jellyfin account's password for the automatic Seerr sign-in: one slot per
 /// server and user (user names are not case sensitive), so another profile of the same server never gets (or deletes) this one's password.
@@ -36,6 +37,22 @@ pub fn session_slot(server: &str, user: &str) -> String {
 #[must_use]
 pub fn session_time_slot(server: &str, user: &str) -> String {
     format!("seerrSyncZeit|{server}|{}", user.trim().to_lowercase())
+}
+
+/// The settings key of a host that says whose Seerr account the session of an account is, same scope as [`session_slot`]. It
+/// stays on this device and is never part of the settings sync.
+///
+/// - true: another one than the media server account's own (e-mail and password,
+///   [`SignInMethod::Local`](crate::SignInMethod::Local)). Nothing signs in to that Seerr by itself with the media server account
+///   when the session ends: the page asks. Also after a session ended of which nobody could say whose it was.
+/// - false: the media server account's own ([`SessionOwner::MediaAccount`]). It signs in again by itself.
+/// - not there: not known, a session from before this was kept. While such a session of a Jellyfin account is stored, nothing signs
+///   in by itself; the next answer of Seerr with it says whose it is. Without a session the account signs in as ever.
+///
+/// "Disconnect" and a sign-out remove it.
+#[must_use]
+pub fn own_account_slot(server: &str, user: &str) -> String {
+    format!("seerrOwnAccount|{server}|{}", user.trim().to_lowercase())
 }
 
 /// The slot of a whole server (one password for every profile). Not used, hosts delete it.
@@ -167,6 +184,25 @@ pub async fn auto_sign_in<T: HttpTransport, J: CookieJar>(
     password: impl FnOnce() -> Option<String>,
     headers: &[OwnHeader],
 ) -> AutoSignIn {
+    auto_sign_in_for(transport, jar, typed, user, "", stored, password, headers)
+        .await
+        .0
+}
+
+/// [`auto_sign_in`] that also says whose account the stored session is ([`SessionOwner`]), from the answer it reads anyway:
+/// [`SessionOwner::Unknown`] unless that session works. `media_user` is the id of the Jellyfin account on this device.
+#[allow(clippy::too_many_arguments)] // The arguments of `auto_sign_in` and one id.
+pub async fn auto_sign_in_for<T: HttpTransport, J: CookieJar>(
+    transport: &T,
+    jar: &J,
+    typed: &str,
+    user: &str,
+    media_user: &str,
+    stored: Option<SeerrAccess>,
+    password: impl FnOnce() -> Option<String>,
+    headers: &[OwnHeader],
+) -> (AutoSignIn, SessionOwner) {
+    let mut owner = SessionOwner::Unknown;
     let step = |s: AutoSignIn, e: AutoEvent| s.transition(e).unwrap_or(AutoSignIn::Idle);
     let configured = !typed.trim().is_empty() || stored.is_some();
     let own = match &stored {
@@ -175,12 +211,13 @@ pub async fn auto_sign_in<T: HttpTransport, J: CookieJar>(
     };
     let mut state = step(AutoSignIn::Idle, AutoEvent::Begin { configured, stored });
     if let AutoSignIn::Checking(a) = &state {
-        let verdict = SeerrClient::<T, J>::session_state(transport, a).await;
-        state = step(state, AutoEvent::Checked(verdict));
+        let answer = SeerrClient::<T, J>::session_answer(transport, a, media_user).await;
+        owner = answer.owner;
+        state = step(state, AutoEvent::Checked(answer.state));
     }
     if state == AutoSignIn::SigningIn {
         let Some(secret) = password() else {
-            return step(state, AutoEvent::Password(false));
+            return (step(state, AutoEvent::Password(false)), owner);
         };
         state = step(state, AutoEvent::Password(true));
         let result =
@@ -193,5 +230,5 @@ pub async fn auto_sign_in<T: HttpTransport, J: CookieJar>(
             },
         );
     }
-    state
+    (state, owner)
 }

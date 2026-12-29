@@ -5,7 +5,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -122,7 +121,7 @@ fun TvLogLinkPage(app: SwiftlyApplication, back: () -> Unit, body: String? = nul
     BackHandler(onBack = back)
     val focus = firstFocus()
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 30.dp),
+        Column(Modifier.fillMaxSize().padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.page), vertical = 30.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Text(translated("Protokoll teilen"), style = TvTheme.titleLarge, color = Theme.fontText)
             Text(if (failed) translated("Das Protokoll ließ sich nicht bereitstellen. Prüf, ob der Fernseher im WLAN ist.")
@@ -139,7 +138,7 @@ fun TvLogLinkPage(app: SwiftlyApplication, back: () -> Unit, body: String? = nul
             }
             TvButton(translated("Zurück"), modifier = Modifier.padding(top = tvDp(gaps.xl)).focusRequester(focus)) { back() }
             // After a crash the page also answers the notice: the report was handed over, so it is done.
-            done?.let { TvButton(translated("Fertig"), modifier = Modifier.padding(top = 12.dp)) { it() } }
+            done?.let { TvButton(translated("Fertig"), modifier = Modifier.padding(top = tvDp(SwiftlyTokens.TV.Spacing.md))) { it() } }
         }
     }
 }
@@ -167,13 +166,13 @@ fun TvCrashNotice() {
     BackHandler(onBack = answer)
     val focus = firstFocus()
     Box(Modifier.fillMaxSize().background(Theme.reason), contentAlignment = Alignment.Center) {
-        Column(Modifier.padding(horizontal = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.page)), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(translated("Swiftly ist beim letzten Mal abgestürzt"), style = TvTheme.titleLarge, color = Theme.fontText, textAlign = TextAlign.Center)
             Text(translated("Den Bericht kannst du teilen. Er enthält Version, System und Fehlerort, keine Zugangsdaten."),
                  style = TvTheme.body, color = Theme.fontQuiet, textAlign = TextAlign.Center,
                  modifier = Modifier.width(560.dp).padding(top = 10.dp))
             TvButton(translated("Bericht teilen"), modifier = Modifier.padding(top = 28.dp).focusRequester(focus)) { showCode = true }
-            TvButton(translated("Nicht teilen"), modifier = Modifier.padding(top = 12.dp)) { answer() }
+            TvButton(translated("Nicht teilen"), modifier = Modifier.padding(top = tvDp(SwiftlyTokens.TV.Spacing.md))) { answer() }
         }
     }
 }
@@ -189,13 +188,13 @@ internal fun QrCode(address: String, size: androidx.compose.ui.unit.Dp = 176.dp,
         }.getOrNull()
     } ?: return
     // The description is generic on purpose: a log link holds a secret, so the address is never read out.
-    Box(Modifier.size(size + frame).clip(smoothRoundedShape(TvTheme.corner)).background(Color.White)
+    Box(Modifier.size(size + frame).clip(smoothRoundedShape(TvTheme.corner)).background(SwiftlyTokens.Colors.baseWhite.color)
             .semantics { contentDescription = description; role = androidx.compose.ui.semantics.Role.Image },
         contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(size)) {
             val cell = this.size.width / matrix.width
             for (y in 0 until matrix.height) for (x in 0 until matrix.width) {
-                if (matrix[x, y]) drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))
+                if (matrix[x, y]) drawRect(SwiftlyTokens.Colors.baseBlack.color, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))
             }
         }
     }

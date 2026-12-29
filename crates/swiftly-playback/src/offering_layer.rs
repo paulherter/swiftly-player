@@ -154,6 +154,11 @@ impl OfferingLayer {
         self.occasion == Occasion::NextEpisode && !self.closed && !self.triggered
     }
 
+    /// The card has stepped aside for the open controls and comes back with them ([`Self::card_waits_controls`]).
+    pub fn card_waits(&self) -> bool {
+        self.card_waits_controls && self.card_counts() && self.controls_cover()
+    }
+
     /// After a jump the countdown starts over (OfferingLayer.swift:127-130).
     ///
     /// A card whose countdown already ran out (`triggered`) is armed again too: when its hand-over was held

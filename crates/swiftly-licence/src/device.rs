@@ -146,11 +146,13 @@ pub enum DeviceClass {
     AndroidTv,
     Linux,
     Windows,
+    /// A Swiftly Engine. It has a place of its own, whatever machine it runs on.
+    Engine,
 }
 
 impl DeviceClass {
     /// Every kind.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Iphone,
         Self::Ipad,
         Self::Mac,
@@ -159,6 +161,7 @@ impl DeviceClass {
         Self::AndroidTv,
         Self::Linux,
         Self::Windows,
+        Self::Engine,
     ];
 
     /// The word on the wire.
@@ -172,6 +175,7 @@ impl DeviceClass {
             Self::AndroidTv => "androidtv",
             Self::Linux => "linux",
             Self::Windows => "windows",
+            Self::Engine => "engine",
         }
     }
 
@@ -191,6 +195,7 @@ impl DeviceClass {
             Self::AndroidTv => "Android TV",
             Self::Linux => "Linux",
             Self::Windows => "Windows",
+            Self::Engine => "Swiftly Engine",
         }
     }
 }

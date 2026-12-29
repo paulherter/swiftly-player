@@ -104,9 +104,13 @@ xcodebuild -project Swiftly.xcodeproj -scheme Swiftly-iOS \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
 ```
 
-The Apple player, AetherEngine, and its FFmpeg frameworks come in as Swift
-packages (`Packages/SwiftlyAether`) and are resolved by Xcode on the first
-build. The Swift package tests run with `cd Packages/JellyfinKit && swift test`.
+The Apple player is AetherEngine, an LGPL component. `Packages/AetherEngine`
+holds our modified copy of release 7.58.0 and is compiled with the app; what
+differs from upstream is in `Packages/AetherEngine/SWIFTLY-CHANGES.md`. To use
+your own version, change that folder, or name the original package in
+`Packages/SwiftlyAether/Package.swift`, and build the app again. Its FFmpeg
+frameworks are Swift packages that Xcode resolves on the first build.
+`cd Packages/SwiftlyAether && swift test` runs the tests of the player part. The Swift package tests run with `cd Packages/JellyfinKit && swift test`.
 
 <br>
 

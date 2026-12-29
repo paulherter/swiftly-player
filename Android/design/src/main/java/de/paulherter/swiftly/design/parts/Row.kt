@@ -276,7 +276,8 @@ fun SwiftlySettingGroup(
                     .layout { m, c ->
                         val p = m.measure(c)
                         val h = hairline.dp.roundToPx()
-                        layout(p.width, p.height - h) { p.place(0, -h) }
+                        // The last row can go while the page still stands (the last account signs out): an empty card is 0 high.
+                        layout(p.width, (p.height - h).coerceAtLeast(0)) { p.place(0, -h) }
                     },
             ) {
                 CompositionLocalProvider(LocalSwiftlyRowInGroup provides true) { content() }

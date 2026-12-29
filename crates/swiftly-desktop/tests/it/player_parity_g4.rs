@@ -179,7 +179,7 @@ fn a_failed_start_keeps_the_top_bar() {
         let img = run(&mut s, &mut now, wait);
         assert!(white(&img, title) > 50, "the title after {now} ms");
         let mut right = 0.0;
-        for key in ["handover", "fullscreen", "close"] {
+        for key in ["handover", "mute", "fullscreen", "close"] {
             let at = s.frame_of(key).unwrap_or_else(|| panic!("no {key}"));
             assert!(at[0] > right, "{key} stands right of the one before");
             right = at[0];

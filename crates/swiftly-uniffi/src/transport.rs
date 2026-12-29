@@ -8,6 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use swiftly_jellyfin::OwnHeaders;
 use swiftly_net::{
     ErrorKind, HttpRequest, HttpResponse, HttpTransport, LayerConfig, LayeredTransport, Method,
     RequestOptions, Timer, Url,
@@ -125,7 +126,14 @@ pub trait HttpClient: Send + Sync {
 pub struct ForeignTransport(pub(crate) Arc<dyn HttpClient>);
 
 impl HttpTransport for ForeignTransport {
-    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+    async fn send(&self, mut request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        // The host adds the user's own headers by the address it is asked for. A request that is led on needs them from here:
+        // the new address of the own server (http to https) is not in the table. A value the request brings itself stays.
+        for own in OwnHeaders::cleaned(&OwnHeaders::of(&request.url)) {
+            if request.header(&own.name).is_none() {
+                request.set_own_header(&own.name, &own.value);
+            }
+        }
         // The host checks every certificate, so an https answer says whose server it is.
         swiftly_net::follow(
             request,
@@ -178,6 +186,7 @@ impl ForeignTransport {
                 .collect(),
             body: answer.body,
             url: answer.url.and_then(|u| Url::parse(&u).ok()),
+            elsewhere: false,
         })
     }
 }
@@ -244,10 +253,11 @@ impl CoreTransport {
 
 impl HttpTransport for CoreTransport {
     async fn send(&self, mut request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
-        self.moved
+        let verdict = self
+            .moved
             .settle(&mut request, || CoreTimer.sleep(swiftly_seerr::MOVE_WAIT))
             .await?;
-        if request.timeout.is_some() {
+        let answer = if request.timeout.is_some() {
             // A request with its own short timeout is a probe (address check, Plex connection
             // race): it is answered as given, not retried.
             let options = RequestOptions {
@@ -257,7 +267,8 @@ impl HttpTransport for CoreTransport {
             self.layer.send_with(request, options).await
         } else {
             self.layer.send(request).await
-        }
+        };
+        verdict.of(answer)
     }
 }
 
@@ -355,6 +366,135 @@ mod tests {
             answer.url.map(String::from).as_deref(),
             Some("https://own.test:8920/in")
         );
+    }
+
+    /// Leads on by these pairs. Notes what the core asks for, and the own header `X-Gate` as it goes out: a real host puts the
+    /// table's value for the address in the place of one of the same name.
+    struct Way(
+        Vec<(String, String)>,
+        Mutex<Vec<(NetRequest, Option<String>)>>,
+    );
+
+    #[async_trait::async_trait]
+    impl HttpClient for Way {
+        async fn send(&self, request: NetRequest) -> Result<NetResponse, HttpFailure> {
+            let to = self.0.iter().find(|(from, _)| *from == request.url);
+            let table = OwnHeaders::of(&Url::parse(&request.url).unwrap());
+            let gate = |h: &NetHeader| h.name == "X-Gate";
+            let own = table.into_iter().find(|h| h.name == "X-Gate");
+            let out = own
+                .filter(|_| !request.no_own_headers)
+                .map(|h| h.value)
+                .or_else(|| Some(request.headers.iter().find(|h| gate(h))?.value.clone()));
+            let url = Some(request.url.clone());
+            self.1.lock().unwrap().push((request, out));
+            Ok(NetResponse {
+                status: if to.is_some() { 301 } else { 200 },
+                headers: to
+                    .map(|(_, to)| NetHeader {
+                        name: "Location".into(),
+                        value: to.clone(),
+                    })
+                    .into_iter()
+                    .collect(),
+                body: vec![],
+                url,
+            })
+        }
+    }
+
+    /// Asks `way[0]`, which leads on to each next address. `gate`: the user's own header for that server; `brings`:
+    /// the one the request has already. What was asked for, and the header as it went out, address by address.
+    fn gated(
+        way: &[&str],
+        gate: Option<&str>,
+        brings: Option<&str>,
+    ) -> Vec<(NetRequest, Option<String>)> {
+        let first = Url::parse(way[0]).unwrap();
+        // The table is the whole process's: every test has a server of its own.
+        let own: Vec<_> = gate
+            .iter()
+            .map(|v| swiftly_jellyfin::OwnHeader::new("X-Gate", v))
+            .collect();
+        OwnHeaders::set_down(&own, &first.join("/").unwrap());
+        let pairs = way.windows(2).map(|w| (w[0].into(), w[1].into())).collect();
+        let host = Arc::new(Way(pairs, Mutex::default()));
+        let mut r = HttpRequest::new(Method::Get, first.clone());
+        r.set_header("Accept", "application/json");
+        if let Some(value) = brings {
+            r.set_own_header("X-Gate", value);
+        }
+        let transport = ForeignTransport(Arc::<Way>::clone(&host));
+        futures_executor::block_on(transport.send(r)).unwrap();
+        OwnHeaders::set_down(&[], &first.join("/").unwrap());
+        let seen = std::mem::take(&mut *host.1.lock().unwrap());
+        assert_eq!(seen.len(), way.len());
+        seen
+    }
+
+    fn went_out(seen: &[(NetRequest, Option<String>)]) -> Vec<Option<&str>> {
+        seen.iter().map(|(_, gate)| gate.as_deref()).collect()
+    }
+
+    /// Seerr at the address of the media server, whose gateway wants a header and sends http on to https.
+    #[test]
+    fn the_own_header_goes_along_to_https_of_the_own_server() {
+        let seen = gated(
+            &[
+                "http://gate-a.test/api/v1/x",
+                "https://gate-a.test/api/v1/x",
+            ],
+            Some("made-up"),
+            None,
+        );
+        assert_eq!(went_out(&seen), [Some("made-up"); 2]);
+    }
+
+    #[test]
+    fn another_server_never_gets_the_own_header_nor_does_the_way_back() {
+        let seen = gated(
+            &[
+                "http://gate-b.test/x",
+                "https://elsewhere.test/x",
+                "http://gate-b.test/y",
+            ],
+            Some("made-up"),
+            None,
+        );
+        assert_eq!(went_out(&seen), [Some("made-up"), None, None]);
+    }
+
+    #[test]
+    fn without_an_own_header_the_request_is_as_it_was() {
+        let seen = gated(
+            &["http://gate-c.test/x", "https://gate-c.test/x"],
+            None,
+            None,
+        );
+        for (asked, _) in &seen {
+            let names: Vec<_> = asked.headers.iter().map(|h| h.name.as_str()).collect();
+            assert_eq!(names, ["Accept"]);
+        }
+    }
+
+    /// Seerr has an own header of the same name: both addresses get what they got before the core knew the table's.
+    #[test]
+    fn a_header_the_request_brings_keeps_its_value() {
+        let seen = gated(
+            &["http://gate-d.test/x", "https://gate-d.test/x"],
+            Some("media"),
+            Some("seerr"),
+        );
+        assert_eq!(went_out(&seen), [Some("media"), Some("seerr")]);
+        for (asked, _) in &seen {
+            let values: Vec<_> = asked
+                .headers
+                .iter()
+                .filter(|h| h.name == "X-Gate")
+                .collect();
+            assert_eq!(values.len(), 1);
+            assert_eq!(values[0].value, "seerr");
+        }
     }
 
     /// Leads on for ever and takes 100 ms for every answer.

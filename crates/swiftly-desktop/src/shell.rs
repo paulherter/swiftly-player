@@ -240,6 +240,13 @@ impl Shell {
         }
     }
 
+    /// The frame of the control `key` on the settings or sign-in page in front, in window points (scripts).
+    pub fn top_frame_of(&self, key: &str) -> Option<[f32; 4]> {
+        let mut f = self.suite.as_ref()?.top_frame_of(key)?;
+        f[1] += self.strip_pt();
+        Some(f)
+    }
+
     /// What a screen reader gets for the screen in front: its title and nodes in window points.
     pub fn a11y_nodes(&self) -> (&'static str, Vec<swiftly_ui::a11y::A11yNode>) {
         let (title, mut nodes) = match (&self.suite, &self.home) {
@@ -256,6 +263,14 @@ impl Shell {
                 n.children.iter_mut().for_each(|c| down(c, dy));
             }
             nodes.iter_mut().for_each(|n| down(n, dy));
+        }
+        if let Some(st) = &self.strip {
+            // The strip is measured in logical window pixels, the pages in their own points.
+            let k = self.os_scale / self.scale.max(0.5);
+            nodes.extend(st.a11y_nodes().into_iter().map(|mut n| {
+                n.bounds = n.bounds.map(|b| b.map(|v| v * k));
+                n
+            }));
         }
         (title, nodes)
     }
@@ -305,6 +320,11 @@ impl Shell {
                 .suite
                 .as_ref()
                 .is_some_and(|s| s.player_cursor_hidden())
+    }
+
+    /// Whether a window that draws nothing still steps its player.
+    pub fn player_steps_unseen(&self) -> bool {
+        self.suite.as_ref().is_some_and(|s| s.player_steps_unseen())
     }
 
     /// Whether the player is open over the app.
@@ -463,11 +483,11 @@ impl Shell {
         let strip = self.strip_px() as f64;
         if let Some(st) = &mut self.strip {
             if px.1 < strip && !self.pressed {
-                st.pointer(self.raw);
+                st.pointer(self.raw, now);
                 self.cursor_left_inner(now);
                 return;
             }
-            st.leave();
+            st.leave(now);
         }
         let px = (px.0, px.1 - strip);
         let p = (px.0 as f32 / self.scale, px.1 as f32 / self.scale);
@@ -491,7 +511,7 @@ impl Shell {
     /// The pointer left the window: an open press is cancelled.
     pub fn cursor_left(&mut self, now: f64) {
         if let Some(st) = &mut self.strip {
-            st.leave();
+            st.leave(now);
         }
         self.cursor_left_inner(now);
     }
@@ -644,6 +664,10 @@ impl Shell {
                 self.cursor_moved(px, now);
                 self.primary_button(false, now);
                 self.finger = None;
+                // A finger that lifted hovers nothing.
+                if let Some(st) = &mut self.strip {
+                    st.leave(now);
+                }
                 if let Some(s) = &mut self.suite {
                     s.pointer_leave(now);
                 }
@@ -942,6 +966,7 @@ impl Shell {
     /// The real app is idle: it polls a few times a second instead of every vsync.
     pub fn live_idle(&self, now: f64) -> bool {
         self.suite.as_ref().is_some_and(|s| s.live_idle(now))
+            && !self.strip.as_ref().is_some_and(|s| s.needs_frame())
             && !self.wheel.is_active()
             && self.auto.is_none()
     }

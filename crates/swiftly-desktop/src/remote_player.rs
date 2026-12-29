@@ -314,7 +314,7 @@ fn header(cx: &Cx, g: &Glyphs, s: &Shown) -> Node {
 /// The cover, as large as the column leaves it; a plain surface until the picture is there.
 fn cover(s: &Shown) -> Node {
     let (alpha, blur, dy) = COVER_SHADOW;
-    let radius = touch::RADIUS_AREA;
+    let radius = swiftly_ui::corner::AREA;
     // The shadow first: painted after the fill it would lie on it.
     let mut kids = vec![
         Node::flexible()

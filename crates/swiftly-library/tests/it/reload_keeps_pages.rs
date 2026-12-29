@@ -22,9 +22,13 @@ impl Server {
         else {
             panic!("a page is asked for: {command:?}");
         };
-        let items = self.0.iter().skip(*since).take(*count).cloned().collect();
-        let total = self.0.len() as i64;
-        (*run, Some(Page { items, total }))
+        let items: Vec<Item> = self.0.iter().skip(*since).take(*count).cloned().collect();
+        let page = Page {
+            delivered: items.len(),
+            items,
+            total: self.0.len() as i64,
+        };
+        (*run, Some(page))
     }
 }
 

@@ -9,6 +9,7 @@ struct SwiftlySwitchMetrics {
         switch size {
         case .phone, .pad: CGSize(width: SwiftlyTokens.Size.switchWidth, height: SwiftlyTokens.Size.switchHeight)
         case .mac: SwiftlyPartsTheme.switchMac
+        case .window: SwiftlyWindowMetric.switchTrack
         case .tv: SwiftlyPartsTheme.switchTV
         }
     }
@@ -16,13 +17,14 @@ struct SwiftlySwitchMetrics {
         switch size {
         case .phone, .pad: SwiftlyTokens.Size.switchKnob
         case .mac: SwiftlyPartsTheme.switchKnobMac
+        case .window: SwiftlyWindowMetric.switchKnob
         case .tv: SwiftlyPartsTheme.switchKnobTV
         }
     }
     /// Gap between knob and track edge.
     var inset: CGFloat {
         switch size {
-        case .phone, .pad: (track.height - knob) / 2
+        case .phone, .pad, .window: (track.height - knob) / 2
         case .mac: SwiftlyPartsTheme.switchInsetMac
         case .tv: SwiftlyPartsTheme.switchInsetTV
         }
@@ -37,12 +39,14 @@ public struct SwiftlySwitchGlyph: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let isOn: Bool
     private let onFill: Color
-    private let size: SwiftlyRowSize
+    private let givenSize: SwiftlyRowSize
+    @Environment(\.swiftlyRowSize) private var placeSize
+    private var size: SwiftlyRowSize { placeSize ?? givenSize }
 
     public init(isOn: Bool, onFill: Color, size: SwiftlyRowSize = .platform) {
         self.isOn = isOn
         self.onFill = onFill
-        self.size = size
+        self.givenSize = size
     }
 
     private var metrics: SwiftlySwitchMetrics { SwiftlySwitchMetrics(size) }

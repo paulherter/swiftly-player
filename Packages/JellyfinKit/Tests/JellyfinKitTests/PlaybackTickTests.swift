@@ -62,6 +62,19 @@ struct PlaybackTickTests {
         #expect(next != timed)
     }
 
+    // MARK: - "Schaust du noch?"
+
+    @Test("Die Frage steht, solange die Folge am letzten Bild wartet")
+    func theQuestionStands() {
+        #expect(PlaybackTick.asksToGoOn(running: false, position: 1_500, duration: 1_500))
+        #expect(PlaybackTick.asksToGoOn(running: false, position: 1_499.2, duration: 1_500))
+        // Answered: it plays, or someone went back.
+        #expect(!PlaybackTick.asksToGoOn(running: true, position: 1_500, duration: 1_500))
+        #expect(!PlaybackTick.asksToGoOn(running: false, position: 1_480, duration: 1_500))
+        // A notice at the start of a title is none.
+        #expect(!PlaybackTick.asksToGoOn(running: false, position: 0, duration: 0))
+    }
+
     // MARK: - Jumps
 
     /// A running title, one minute after opening.

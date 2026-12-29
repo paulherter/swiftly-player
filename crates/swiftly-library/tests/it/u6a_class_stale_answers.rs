@@ -33,10 +33,12 @@ fn op() -> impl Strategy<Value = Op> {
 
 /// What the server answers for a list at an offset: every title carries the list it came from.
 fn page(tag: &str, since: usize, count: usize) -> Page {
+    let items: Vec<Item> = (since..TOTAL.min(since + count))
+        .map(|n| Item::new(format!("{tag}:{n}"), format!("{tag}:{n}"), None))
+        .collect();
     Page {
-        items: (since..TOTAL.min(since + count))
-            .map(|n| Item::new(format!("{tag}:{n}"), format!("{tag}:{n}"), None))
-            .collect(),
+        delivered: items.len(),
+        items,
         total: TOTAL as i64,
     }
 }

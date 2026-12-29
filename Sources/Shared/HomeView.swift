@@ -1,6 +1,7 @@
 import enum SwiftlyCore.HomeRowOrder
 import func SwiftlyCore.homeLivePlace
 import func SwiftlyCore.ruleTileTarget
+import struct SwiftlyCore.StartPictures
 import JellyfinKit
 import SwiftUI
 import SwiftlyDesign
@@ -119,7 +120,10 @@ struct HomeView: View {
             // rows; nothing for the original look), margins and the scroll to the top come from there.
             framed
                 .onChange(of: glowImage, initial: true) { _, url in if let url { StartGlow.image = url } }
-                .onChange(of: driftPictures, initial: true) { _, urls in if !urls.isEmpty { StartPictures.urls = urls } }
+                .onChange(of: driftPictures, initial: true) { _, urls in
+                    // Right after an account switch the rows are still the ones of the account before.
+                    if !state.outdated(model) { StartPictures().keep(urls, of: model.session) }
+                }
                 // Below the header and the takeover selection, above the content; see
                 // `sectionBar()`.
                 .sectionBar()
@@ -403,13 +407,6 @@ struct HomeView: View {
                     DisturbHint(model: model, retry: { newTry() }, spacingTop: 0, loads: loadsNew)
                         .transition(.opacity)
                 }
-                // **The rare support notice, at the very top**: free for everyone, one tap closes it.
-                // Rules in the core's `SupportPrompt`.
-                #if !os(tvOS) // the TV has its own support page
-                if state.loaded, SupportModel.shared.cardVisible {
-                    SupportAsk()
-                }
-                #endif
                 // **Genres as chips, at the very top**, when enabled. An entry point, not
                 // content: a tap opens the genre.
                 // **Not built at all during the switch** (experiment `experiment-glas`): on tap
@@ -438,6 +435,10 @@ struct HomeView: View {
                         .transition(.opacity)
                         .railEntrance(0, present: showItem)
                 }
+                // The rare support hint stands under "Weiterschauen"; without that row it is the first thing.
+                #if !os(tvOS)
+                if hintShown, hintRail == nil { SupportAsk() }
+                #endif
                 ForEach(Array(orderedRows.enumerated()), id: \.element.id) { i, row in
                     switch row {
                     case .live:
@@ -445,6 +446,9 @@ struct HomeView: View {
 
                     case .fixed(let rail):
                         pinned(rail).railEntrance(i + 1, present: showItem)
+                        #if !os(tvOS) // the TV has its own support page
+                        if rail == hintRail { SupportAsk() }
+                        #endif
                     case .seerrArrival:
                         if state.loaded {
                             SeerrHomeBlock(part: .arrival, flow: seerr, model: model, play: playArrival, open: openArrival)
@@ -593,6 +597,16 @@ struct HomeView: View {
                           missing: { message = String(localized: "Der Server hat keine Datei zu diesem Titel.") },
                           line: line, play: { play = $0 })
     }
+
+    #if !os(tvOS)
+    private var hintShown: Bool { state.loaded && SupportModel.shared.cardVisible }
+
+    /// The row the support hint stands under, while both are there.
+    private var hintRail: StartRail? {
+        guard hintShown, !state.continueWatching.isEmpty else { return nil }
+        return orderedRows.contains { if case .fixed(.continueWatching) = $0 { true } else { false } } ? .continueWatching : nil
+    }
+    #endif
 
     /// One fixed row: the same layout as before, but fetchable individually so the
     /// order from Settings applies.
@@ -991,6 +1005,7 @@ private struct Rail: View {
             // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
             .swiftlyRailHoverRoom()
             .scrollIndicators(.hidden)
+            .railPaging(landscape ? .landscape(wide: wide) : .posters(wide: wide))
         }
         // So `LazyVStack` does not have to estimate; the reasoning is at `railsHeightValue`.
         // Aligned top so a tile without a subtitle does not hang in the middle.
@@ -1060,15 +1075,34 @@ struct ShareTitleLink: View {
         return nil
     }
 
+    #if os(iOS)
+    @Environment(\.pushedTopRow) private var topRow
+    #endif
+
+    #if !os(tvOS)
+    private func button(_ url: URL) -> some View {
+        SwiftlyShareButton(url: url, subject: Text(verbatim: name),
+                           glyph: Image(icon: "square.and.arrow.up", size: SwiftlyPartsTheme.iconGlyph),
+                           label: Text("Teilen"), surface: .glass)
+    }
+    #endif
+
     var body: some View {
         #if os(tvOS)
         EmptyView()
         #else
         if let url {
             // The package's header share button: the back arrow's twin on the right side, on the same glass disc.
-            SwiftlyShareButton(url: url, subject: Text(verbatim: name),
-                               glyph: Image(icon: "square.and.arrow.up", size: SwiftlyPartsTheme.iconGlyph),
-                               label: Text("Teilen"), surface: .glass)
+            #if os(iOS)
+            if topRow {
+                SwiftlyShareButton(url: url, subject: Text(verbatim: name),
+                                   glyph: Image(icon: "square.and.arrow.up", size: SwiftlyTopRow.glyph(SwiftlyPartsTheme.iconGlyph)),
+                                   label: Text("Teilen"), surface: .glass)
+                    .swiftlyTopDisc()
+            } else { button(url) }
+            #else
+            button(url)
+            #endif
         }
         #endif
     }

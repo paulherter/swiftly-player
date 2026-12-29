@@ -71,7 +71,7 @@ pub(crate) fn node(cx: &Cx, r: &StripPart) -> Node {
                 cx,
                 &e.label,
                 swiftly_design::TextStyle {
-                    size: 11.0,
+                    size: swiftly_design::tokens_generated::desktop::TEXT_OVERLINE_GROUP.size,
                     weight: 600,
                     tracking: 0.0,
                     uppercase: false,

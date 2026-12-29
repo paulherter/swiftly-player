@@ -146,14 +146,18 @@ struct CastStrip: View {
 
     var body: some View {
         strip {
-            ForEach(folks) { person in
-                // A button with an empty action used to sit here. It looked like a way
-                // forward and was none: built but not wired up.
-                NavigationLink(value: PersonRoute(person: person, origin: origin)) {
-                    SwiftlyTile(person: model.personImage(person, maxHeight: 440),
-                                     name: person.name, role: person.role)
+            // At most twelve (the core's limit), so not lazy: a lazy row takes its height from the first person, and a later
+            // name on two lines was cut to "Carl…".
+            HStack(alignment: .top, spacing: Theme.tileSpacing) {
+                ForEach(folks) { person in
+                    // A button with an empty action used to sit here. It looked like a way
+                    // forward and was none: built but not wired up.
+                    NavigationLink(value: PersonRoute(person: person, origin: origin)) {
+                        SwiftlyTile(person: model.personImage(person, maxHeight: 440),
+                                         name: person.name, role: person.role)
+                    }
+                    .buttonStyle(TileStyle())
                 }
-                .buttonStyle(TileStyle())
             }
         }
     }
@@ -314,7 +318,8 @@ struct EpisodesStrip: View {
                                  blur: blurs[episode.id],
                                  slot: ArrivalSlot(order: order, index: index),
                                  // On the picture, not over the tile: it grows and moves with the focused picture.
-                                 leadingCorner: running == episode.id ? AnyView(RunningMark()) : nil)
+                                 leadingCorner: running == episode.id ? AnyView(RunningMark()) : nil,
+                                 playerMark: inPlayer)
                     .opacity(missing.contains(episode.id) ? 0.55 : 1)
                     .animation(SwiftlyMotion.select, value: missing.contains(episode.id))
                     .accessibilityValue(missing.contains(episode.id) ? Text("Nicht auf dem Server") : Text(verbatim: ""))
@@ -449,7 +454,7 @@ struct CollectionRail: View {
                     }
                     .buttonStyle(SwiftlyButtonStyle(.quiet, stretches: false, tinted: true,
                                                     look: SwiftlyButtonLook(accent: SwiftlyTokens.Colors.textPrimary.color),
-                                                    radius: SwiftlyTokens.TV.Radius.button))
+                                                    radius: SwiftlyTVLook.button))
                     .padding(.leading, -SwiftlyButtonStyle.horizontalPadding(.quiet))
                     .focusSection()
                 } content: {

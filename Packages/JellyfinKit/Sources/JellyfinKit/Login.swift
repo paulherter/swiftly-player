@@ -82,8 +82,12 @@ extension JellyfinClient {
             throw JellyfinError.transport(translated("Der Server hat nicht geantwortet."))
         }
         guard http.statusCode == 200 else {
-            if http.statusCode == 503 {
+            // Real Jellyfin says 401. The call is anonymous, so that is never a sign-in that ended.
+            if http.statusCode == 401 {
                 throw JellyfinError.transport(translated("Der Server hat Quick Connect abgeschaltet."))
+            }
+            if http.statusCode == 503 {
+                throw await quickConnectUnavailable(data)
             }
             throw JellyfinError.http(status: http.statusCode,
                                      body: String(data: data.prefix(200), encoding: .utf8))

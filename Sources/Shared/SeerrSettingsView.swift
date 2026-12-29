@@ -17,6 +17,8 @@ struct SeerrSettingsView: View {
 
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
+    /// In the Mac's settings the page is as wide as the other areas.
+    @Environment(\.settingsWindow) private var settingsWindow
     @State private var address = ""
     /// The Jellyfin name or the Seerr e-mail, whichever way is chosen.
     @State private var user = ""
@@ -33,6 +35,9 @@ struct SeerrSettingsView: View {
     /// server suffix), so every device of the profile opens this page in the same mode.
     @State private var modeRaw = "auto"
     private var modeKey: String { "seerrModus" + (model.session?.serverSuffix ?? "") }
+    /// "Adresse ändern" next to what the Swiftly Engine answers itself: the form stands in place of the connection until a sign-in
+    /// there worked. Leaving the page or opening it again takes it back.
+    @State private var changing = false
     /// "Erneut versuchen": counts up, the page opens again.
     @State private var retry = 0
 
@@ -47,7 +52,7 @@ struct SeerrSettingsView: View {
             // (`gruppengrund`) because pure black under a card was the whole jump at once;
             // since the background is #101010 the jump is a fifth of that and needs no
             // exception.
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             VStack(spacing: 0) {
                 // Title next to the arrow, not below it; see `SettingsView`.
                 ScrollView { content }.scrollIndicators(.hidden)
@@ -68,9 +73,12 @@ struct SeerrSettingsView: View {
         // The core's screen opens in the mode, checks the session, looks for Seerr, signs in; its status row follows.
         .task(id: OpenKey(mode: modeRaw, retry: retry)) {
             if method == nil, model.session?.kind == .plex { method = .plex }
+            changing = false
             let fresh = SeerrSetupFlow(seerr: seerr)
             flow = fresh
             await fresh.openLinked(mode: mode)
+            // Asked for while the page was still looking.
+            if changing, !Task.isCancelled { fresh.editAddress() }
         }
     }
 
@@ -88,15 +96,19 @@ struct SeerrSettingsView: View {
             // Until the first automatic attempt has ended the page says "Sucht Seerr…", never a half-way state.
             if let flow, flow.opened, let link = flow.link { statusPart(link) } else { loadingLine }
 
-            // Automatic mode is one status line (plus the one field or button it needs): no address, no "disconnect".
-            // Those belong to the manual mode.
-            if mode == .manual { if seerr.connected { connectedPart } else { formSheet } }
+            // Automatic mode is one status line, plus the one field or button it needs, and what is connected can be disconnected
+            // there too (F-589). Not where the Engine answers itself: another address belongs to the manual mode.
+            if mode == .manual {
+                if seerr.connected, !(changing && seerr.answeredByEngine) { connectionGroup; homeGroup } else { formSheet }
+            } else if let flow, flow.opened, seerr.connected, !seerr.answeredByEngine {
+                connectionGroup
+            }
 
             Spacer(minLength: 40)
         }
         // `formWidth`, not 520: the same role as sign-in and server onboarding, so
         // the same measure. 520 was the second answer to "how wide may a form get".
-        .frame(maxWidth: Theme.formWidth, alignment: .leading)
+        .frame(maxWidth: !settingsWindow ? Theme.formWidth : .infinity, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: wide ? .center : .leading)
     }
 
@@ -144,6 +156,12 @@ struct SeerrSettingsView: View {
                     SwiftlyField.app(text: $address, symbol: "link", placeholder: "seerr.example.de", address: true)
                 }
                 if link.asksPassword {
+                    // Nobody types a password for an address the page does not show.
+                    if let known = link.address {
+                        Text(verbatim: known)
+                            .growing(15).foregroundStyle(Theme.fontQuiet)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
                     SwiftlyField.app(text: $password, symbol: "lock", placeholder: "Passwort", secret: true, kind: .password)
                 }
                 if let error = flow.info.error {
@@ -187,22 +205,34 @@ struct SeerrSettingsView: View {
 
     // MARK: Connected
 
-    @ViewBuilder
-    private var connectedPart: some View {
+    private var connectionGroup: some View {
         SettingGroup(title: "Verbunden") {
             SwiftlyRow(.value, symbol: "link", title: Text(verbatim: seerr.address ?? ""))
             // **Not "Sign out" but "Disconnect".** On Seerr's side everything stays as it
             // is; only this one access here is affected.
-            SwiftlyRow(.navigation, symbol: "xmark.circle", title: Text("Verbindung trennen"),
-                      action: { if let flow { flow.disconnect() } else { seerr.disconnect() }; address = ""; password = "" })
+            if seerr.answeredByEngine {
+                SwiftlyRow(.navigation, symbol: "link", title: Text("Adresse ändern"),
+                          action: { changing = true; flow?.editAddress() })
+            } else {
+                SwiftlyRow(.navigation, symbol: "xmark.circle", title: Text("Verbindung trennen"), action: disconnect)
+            }
         }
         .padding(.top, SwiftlyTokens.Spacing.xl)
+    }
 
+    private var homeGroup: some View {
         SettingGroup(title: "Home") {
             SwiftlyRow(.toggle, symbol: "bell.badge", title: Text("Ankunft-Hinweise anzeigen"),
                       isOn: $arrivalHint)
         }
         .padding(.top, SwiftlyTokens.Spacing.xl)
+    }
+
+    private func disconnect() {
+        if let flow { flow.disconnect() } else { seerr.disconnect() }
+        address = ""; password = ""; changing = false
+        // The Engine answers again: the page opens on that.
+        if seerr.answeredByEngine { retry += 1 }
     }
 
     // MARK: Formular
@@ -279,6 +309,7 @@ struct SeerrSettingsView: View {
                             .accessibilityAddTraits(row.method == chosen?.method ? .isSelected : [])
                         }
                     }
+                    .padding(.horizontal, -Theme.margin(wide: wide))   // the group brings its own margin, like the groups above it
                 }
                 if let chosen {
                     if let label = chosen.userLabel {
@@ -332,6 +363,7 @@ struct SeerrSettingsView: View {
 
     private func signIn(_ row: SwiftlyCore.SetupMethodRow, _ flow: SeerrSetupFlow) async {
         await flow.signIn(row.method, address: address, headers: headers, name: user, password: password)
-        if seerr.connected { password = "" }
+        // Next to the Engine something is connected either way: only the sign-in itself says that it worked.
+        if flow.info.phase == .connected { password = ""; changing = false }
     }
 }

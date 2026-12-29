@@ -58,7 +58,7 @@ import Testing
     @Test func onlyTheFocusIsWhiteInTheManagementTabs() throws {
         let style = try Self.body(of: "struct HubTabStyle", until: "\n}\n", in: Self.source("Sources/tvOS/TVManagementHub.swift"))
         #expect(style.contains(".foregroundStyle(focused ? Theme.reason : Theme.font)"))
-        #expect(style.contains("fill(focused ? SwiftlyTokens.Colors.stateFocusFill.color"))
+        #expect(style.contains("fill(focused ? Theme.focusWhite\n"))
     }
 
     /// Both players on the TV report the top of their bottom controls, or the subtitles stand under them.
@@ -87,7 +87,7 @@ import Testing
     @Test func thePlayerSheetShowsItsFocus() throws {
         let menu = try Self.source("Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/MenuRows.swift")
         let face = try Self.body(of: "struct MenuCapsuleFace", until: "\n}\n", in: menu)
-        #expect(face.contains("if focused { return (SwiftlyTokens.Colors.onLight.color, SwiftlyTokens.Colors.stateFocusFill.color) }"))
+        #expect(face.contains("if focused { return (SwiftlyTokens.Colors.onLight.color, SwiftlyPartsTheme.tvFocusWhite) }"))
         #expect(face.contains("if on { return (SwiftlyTokens.Colors.textPrimary.color, SwiftlyTokens.Colors.glassPlayerOpen.color) }"))
         #expect(try Self.body(of: "struct MenuPress", until: "\n}\n", in: menu).contains("SheetRowTVStyle("))
         #expect(try Self.body(of: "func stepButton(", until: "\n    }\n", in: menu).contains("SheetRowTVStyle("))
@@ -123,7 +123,7 @@ import Testing
     @Test func searchGoesBackToTheOpenedTile() throws {
         let search = try Self.source("Sources/tvOS/SearchView.swift")
         #expect(search.contains(".defaultFocus($focused, opened ?? .key(lastKey), priority: .userInitiated)"))
-        #expect(search.contains("focused = back ?? .key(lastKey)") && search.contains("opened = lastPlace }"))
+        #expect(search.contains("let back = opened\n") && search.contains("focused = (round < 20 ? back : nil) ?? .key(lastKey)") && search.contains("opened = lastPlace }"))
         #expect(search.contains("railTile(card).focused($focused, equals: .rail("))
     }
 

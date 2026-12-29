@@ -22,8 +22,10 @@ extension EnvironmentValues {
     /// The field that is typed into; `nil` when no word is on its way.
     private(set) var source: UUID?
     var running: Bool { source != nil }
+    /// How many words have set out; the search page goes by it when it is in front already.
+    private(set) var arrivals = 0
 
-    func type(_ word: String, from field: UUID) { source = field; term = word }
+    func type(_ word: String, from field: UUID) { if source == nil { arrivals += 1 }; source = field; term = word }
     /// The search page's field has the keyboard (or never got it): the next key is its own.
     func end() { source = nil; term = "" }
 }
@@ -44,12 +46,24 @@ struct PadTopSearch: View {
     var submit: () -> Void = {}
     /// iPad or Mac; a bar holding the live field is `.search` on both.
     var platform: SwiftlyTopSearchMode = .pad
+    /// The way back at the row's start (iPad, Mac); `nil`: a row without one (the Duo's inner display).
+    var lead: Lead? = nil
+    /// What the page adds before the picture (share).
+    var action: AnyView? = nil
+    enum Lead {
+        /// A root page: nothing behind it, the disc keeps the place.
+        case rest
+        case back(() -> Void)
+    }
     /// Opens the search area; the typed letters wait in `PadSearchHandoff`.
     let openSearch: () -> Void
     let openProfile: () -> Void
     @FocusState private var focus: Bool
     @State private var typed = ""
     @State private var name = UUID()
+    /// Where the picture stands, for the Mac's menu under it; a class, so a new place draws nothing anew.
+    @State private var place = PicturePlace()
+    private final class PicturePlace { var frame: CGRect = .zero }
     @Environment(\.sectionActive) private var sectionActive
 
     private var text: Binding<String> {
@@ -71,8 +85,32 @@ struct PadTopSearch: View {
         })
     }
 
+    private var mode: SwiftlyTopSearchMode { live != nil || field != nil ? .search : platform }
+
     var body: some View {
-        SwiftlyTopSearch(live != nil || field != nil ? .search : platform) {
+        if let lead {
+            if let action {
+                SwiftlyTopSearch(mode) { entry } picture: { picture(SwiftlyTopRow.height) } lead: { leading(lead) } action: { action }
+            } else {
+                SwiftlyTopSearch(mode) { entry } picture: { picture(SwiftlyTopRow.height) } lead: { leading(lead) }
+            }
+        } else {
+            SwiftlyTopSearch(mode) { entry } picture: { picture(SwiftlyTopSearch<EmptyView, EmptyView>.avatarTopBar) }
+        }
+    }
+
+    @ViewBuilder private func leading(_ lead: Lead) -> some View {
+        switch lead {
+        case .rest: SwiftlyTopBackRest()
+        case .back(let back):
+            // no-navbar-ok: a part of the page headers; the page that carries it hides the system's bar
+            SwiftlyBackButton(topRow: back)
+                // The row's place is fixed: a page opened from the sidebar's bookmarks has its way back too.
+                .environment(\.swiftlyBackHidden, false)
+        }
+    }
+
+    @ViewBuilder private var entry: some View {
             if let field {
                 field
             } else {
@@ -132,10 +170,27 @@ struct PadTopSearch: View {
                     }
                     #endif
             }
-        } picture: {
-            Button { openProfile() } label: {
+    }
+
+    /// The Mac draws the picture smaller than its place in the row.
+    private func drawn(_ size: CGFloat) -> CGFloat {
+        #if targetEnvironment(macCatalyst)
+        min(size, SwiftlyTopRow.pictureMac)
+        #else
+        size
+        #endif
+    }
+
+    private func picture(_ size: CGFloat) -> some View {
+            Button {
+                #if targetEnvironment(macCatalyst)
+                MacProfileMenu.shared.toggle(from: place.frame)
+                #else
+                openProfile()
+                #endif
+            } label: {
                 // As tall as the search field beside it, on the same centre line.
-                ProfileCharacter(name: model.session?.userName ?? "?", image: model.userImageURL(), size: SwiftlyTopSearch<EmptyView, EmptyView>.avatarTopBar)
+                ProfileCharacter(name: model.session?.userName ?? "?", image: model.userImageURL(), size: drawn(size))
                     // „Wer schaut?“ on the Mac: the picked circle flies here and is the one picture until it rests (as the
                     // phone's header, `HeaderTargets`).
                     .opacity(LaunchEntrance.shared.profileHeld ? 0 : 1)
@@ -143,10 +198,12 @@ struct PadTopSearch: View {
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
                         if sectionActive { LaunchEntrance.shared.headerProfile = frame }
                     }
+                    .frame(width: size, height: size)
+                    .contentShape(Rectangle())
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { place.frame = $0 }
             }
             .buttonStyle(Theme.PressButton())
             .accessibilityLabel(Text("Profil"))
-        }
     }
 }
 
@@ -171,7 +228,8 @@ struct SidebarBookmarks: View {
         VStack(alignment: .leading, spacing: 0) {
             Button { openList() } label: {
                 HStack {
-                    Text("Merkliste").font(.app(size: SwiftlyTokens.TypeScale.labelGroup.size, weight: .semibold))
+                    Text("Merkliste").font(.appScaled(size: SwiftlyTokens.TypeScale.labelGroup.size, weight: .semibold))
+                        .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.accessibility1)  // the row keeps its height
                     Spacer(minLength: 0)
                     Image(icon: "chevron.right", size: Theme.chevronSize)
                         .flipsForRightToLeftLayoutDirection(true)
@@ -205,6 +263,7 @@ struct SidebarBookmarks: View {
                 }
             }
             .scrollIndicators(.hidden)
+            .pointerCalm()
         }
         .padding(.horizontal, SwiftlyTokens.Spacing.sm)
         .task(id: "\(model.session?.accountKey ?? "")|\(model.accountSwitch)|\(model.listenRefresh)") { await bookmarks.load(model) }

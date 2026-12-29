@@ -3,7 +3,9 @@ package de.paulherter.swiftly
 import de.paulherter.swiftly.rustcore.CoreException
 import de.paulherter.swiftly.rustcore.LoadFailKind
 import de.paulherter.swiftly.rustcore.LoadState
+import de.paulherter.swiftly.rustcore.ServerStartWords
 import de.paulherter.swiftly.rustcore.refusalSentence
+import de.paulherter.swiftly.rustcore.serverStartWords
 import de.paulherter.swiftly.shared.translated
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
@@ -82,12 +84,15 @@ enum class PageAction { Retry, SignInAgain }
 /**
  * Heading and sentence of the whole-page Home error for a [homeFailure]; the words of `LoadFailure::copy` in the core. A 403 says why in
  * our own words, in the language of the app (`refusal`, never the server's text), without a known reason a short neutral line.
+ * `server`: the whole address behind the name `address`, `null` when the page does not know it. `starting`: the core's words for a server
+ * that says it is starting, `null` for every other one.
  */
-internal fun homeTrouble(address: String, failure: String?, refusal: () -> String? = ::refusalSentence): Pair<String, String> = when (failure) {
+internal fun homeTrouble(address: String, failure: String?, server: String? = null, starting: (String) -> ServerStartWords? = ::serverStartWords,
+                         refusal: () -> String? = ::refusalSentence): Pair<String, String> = when (failure) {
     "verwehrt" -> translated("Nicht verfügbar") to (refusal() ?: translated("Das hat nicht geklappt."))
     "abgelehnt" -> translated("Anmeldung abgelehnt") to translated("%@ hat die Anmeldung abgelehnt. Wechsel den Server oder melde dich neu an.", address)
     "unlesbar" -> translated("Antwort unlesbar") to translated("%@ hat etwas geschickt, das die App nicht lesen kann. Versuch es gleich nochmal.", address)
-    else -> translated("Server ist abgetaucht") to translated("%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?", address)
+    else -> server?.let(starting)?.let { it.title to it.text } ?: (translated("Server ist abgetaucht") to translated("%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?", address))
 }
 
 /**

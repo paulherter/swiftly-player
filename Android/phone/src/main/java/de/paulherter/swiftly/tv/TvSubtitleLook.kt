@@ -216,7 +216,7 @@ fun TvSubtitleLook(app: SwiftlyApplication, back: () -> Unit) {
 
 /** "Zurücksetzen" asks first in the action panel; the focus starts on "Abbrechen", as in every question that takes something away. */
 private fun askReset(app: SwiftlyApplication, confirm: () -> Unit) {
-    app.sheet.value = de.paulherter.swiftly.SheetRequest(translated("Untertitel-Aussehen zurücksetzen?"), emptyList(), null, content = { close ->
+    app.sheet.value = de.paulherter.swiftly.SheetRequest(translated("Untertitel-Aussehen zurücksetzen?"), emptyList(), null, tvPlace = TvPanelPlace.Center, content = { close ->
         val start = remember { FocusRequester() }
         TvFocusOn(Unit, start)
         TvMenuRow(translated("Zurücksetzen"), symbol = de.paulherter.swiftly.shared.Glyph.Ruecksetzen, cautionary = true) {
@@ -277,7 +277,7 @@ private fun UnfoldingRow(key: String, title: String, value: String, opened: Stri
                             set(field, step.word); trialLost(owner); setOpened(null); runCatching { header.requestFocus() }
                         }) { focus ->
                         Row(Modifier.fillMaxWidth().height(TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.corner))
-                                .background(if (focus) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Transparent).padding(horizontal = TvSpec.rowInset),
+                                .background(if (focus) TvTheme.focusWhite else androidx.compose.ui.graphics.Color.Transparent).padding(horizontal = TvSpec.rowInset),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSpec.rowSpacing)) {
                             // The check mark is in the type colour, not the accent (spec).
                             Box(Modifier.width(TvSpec.choiceCheckWidth), contentAlignment = Alignment.Center) {

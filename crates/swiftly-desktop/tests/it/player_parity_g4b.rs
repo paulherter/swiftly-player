@@ -60,9 +60,9 @@ fn mute_is_volume_zero_and_the_arrow_counts_up_from_it() {
     );
 }
 
-/// Reference is now Catalyst build 61: no speaker button (the system sets the volume); the key M still mutes (above).
+/// The speaker is one control named for what a press does: "Ton aus" while it plays, "Ton an" at volume 0.
 #[test]
-fn there_is_no_speaker_button() {
+fn the_speaker_is_named_for_what_a_press_does() {
     let mut s = screen();
     run(&mut s, 0, 120);
     let find = |s: &PlayerScreen, name: &str| {
@@ -71,10 +71,10 @@ fn there_is_no_speaker_button() {
         }
         walk(&s.a11y_nodes(), name)
     };
-    assert!(!find(&s, "Ton aus"));
+    assert!(find(&s, "Ton aus") && !find(&s, "Ton an"));
     s.key(PlayerKey::Char('m'), 2000.0);
     run(&mut s, 125, 250);
-    assert!(!find(&s, "Ton an"));
+    assert!(find(&s, "Ton an") && !find(&s, "Ton aus"));
 }
 
 /// The account's own next-episode wish counts when the player has no own choice; an own choice wins (`Advance.applies`).
@@ -350,6 +350,117 @@ fn an_ended_episode_with_a_next_one_keeps_its_card_paused_at_the_end() {
     let n = s.now_playing().expect("the card stays at the end");
     assert!(!n.playing, "paused, not playing");
     assert!(n.position_s > 0.0);
+}
+
+/// "Schaust du noch?": play on the held chain means the next episode, it does not start the ended one over. Without the question it does.
+#[test]
+fn play_on_the_question_starts_the_next_episode() {
+    use swiftly_playback::engine::{EngineEvent, EngineState};
+    use swiftly_vm::PlayerIntent;
+    let pressed_at_the_end = |run_before: u8, next_automatic: bool| {
+        let mut s = screen();
+        s.vm().set_autoplay_run(run_before);
+        s.vm().set_prefs(swiftly_vm::PlayerPrefs {
+            next_automatic,
+            ..Default::default()
+        });
+        run(&mut s, 0, 150);
+        s.use_external_clock();
+        let length = s.vm().transport().duration;
+        s.jump_clock(length - 1.0, 150.0 * 16.0);
+        s.engine_event(EngineEvent::State(EngineState::Ended), 151.0 * 16.0);
+        run(&mut s, 152, 400);
+        let switches = |s: &PlayerScreen| {
+            s.log()
+                .iter()
+                .filter(|l| l.starts_with("effect switch"))
+                .count()
+        };
+        assert_eq!(switches(&s), 0, "PRECONDITION: nothing starts by itself");
+        let loads = |s: &PlayerScreen| {
+            s.engine_calls()
+                .iter()
+                .filter(|c| c.starts_with("load"))
+                .count()
+        };
+        let before = loads(&s);
+        s.send_intent(PlayerIntent::TogglePlay, 401.0 * 16.0);
+        (switches(&s), loads(&s) - before)
+    };
+    assert_eq!(pressed_at_the_end(swiftly_vm::LIMIT, true), (1, 0));
+    assert_eq!(pressed_at_the_end(0, false), (0, 1), "no question");
+}
+
+/// "Schaust du noch?": the pointer on its way to the close button, the controls and Esc are no answer; the next episode stays where it is.
+#[test]
+fn a_look_around_on_the_question_starts_nothing() {
+    use swiftly_playback::engine::{EngineEvent, EngineState};
+    use swiftly_vm::PlayerIntent;
+    let mut s = screen();
+    s.vm().set_autoplay_run(swiftly_vm::LIMIT);
+    run(&mut s, 0, 150);
+    s.use_external_clock();
+    let length = s.vm().transport().duration;
+    s.jump_clock(length - 1.0, 150.0 * 16.0);
+    s.engine_event(EngineEvent::State(EngineState::Ended), 151.0 * 16.0);
+    run(&mut s, 152, 400);
+    let mut frame = 400;
+    for intent in [
+        PlayerIntent::WakeControls,
+        PlayerIntent::WakeControlsBeside,
+        PlayerIntent::ToggleControls,
+        PlayerIntent::Volume(40),
+    ] {
+        s.send_intent(intent.clone(), f64::from(frame) * 16.0);
+        run(&mut s, frame, frame + 400);
+        frame += 400;
+        assert!(
+            !s.log().iter().any(|l| l.starts_with("effect switch")),
+            "{intent:?} started the next episode"
+        );
+    }
+    s.key(PlayerKey::Escape, f64::from(frame) * 16.0);
+    run(&mut s, frame, frame + 100);
+    frame += 100;
+    if !s.is_closed() {
+        // The card stood without the controls: Esc takes it first.
+        s.key(PlayerKey::Escape, f64::from(frame) * 16.0);
+    }
+    assert!(s.is_closed(), "the player is still open");
+    assert!(!s.log().iter().any(|l| l.starts_with("effect switch")));
+}
+
+/// While an episode plays the pointer still counts as somebody being there, and play from another device answers the question.
+#[test]
+fn the_pointer_counts_during_an_episode_and_a_remote_play_answers() {
+    use swiftly_desktop::together::HubEvent;
+    use swiftly_playback::engine::{EngineEvent, EngineState};
+    use swiftly_vm::PlayerIntent;
+    let mut s = screen();
+    run(&mut s, 0, 150);
+    s.vm().set_autoplay_run(swiftly_vm::LIMIT);
+    s.send_intent(PlayerIntent::WakeControlsBeside, 150.0 * 16.0);
+    assert_eq!(
+        s.vm().autoplay_run(),
+        0,
+        "the pointer during the episode does not count"
+    );
+    s.vm().set_autoplay_run(swiftly_vm::LIMIT);
+    s.use_external_clock();
+    let length = s.vm().transport().duration;
+    s.jump_clock(length - 1.0, 151.0 * 16.0);
+    s.engine_event(EngineEvent::State(EngineState::Ended), 152.0 * 16.0);
+    run(&mut s, 153, 400);
+    s.hub_event(
+        HubEvent::Command(swiftly_sync::RemoteCommand::Proceed),
+        400.0 * 16.0,
+    );
+    let switches = s
+        .log()
+        .iter()
+        .filter(|l| l.starts_with("effect switch"))
+        .count();
+    assert_eq!(switches, 1, "a remote play does not start the next episode");
 }
 
 /// F-264: nothing follows the title, so its end closes the player; an open menu of the core keeps it until it is shut.

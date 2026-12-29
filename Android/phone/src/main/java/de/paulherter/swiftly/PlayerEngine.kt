@@ -26,7 +26,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -531,8 +530,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
             .build()
     }
 
-    private fun dataSources() = DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setUserAgent("Swiftly")
-        .setAllowCrossProtocolRedirects(true)).setTransferListener(byteCounter)
+    private fun dataSources() = DefaultDataSource.Factory(context, PlayerSources.of()).setTransferListener(byteCounter)
 
     private fun buildMedia3(): ExoPlayer {
         val deviceSound = soundSelector({ ffmpegAudioFirst }, ::ffmpegDecodes)

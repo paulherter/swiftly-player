@@ -17,6 +17,10 @@ struct WhatsNewPane: View {
     /// The gift of the entry can still be picked up (in its window, not owned).
     let giftAvailable: Bool
     let icon: Namespace.ID
+    /// Opened from a page of its own accord (``WhatsNewOverPage``): what closes it there. `nil`: the gift sheet's flow.
+    var leave: (() -> Void)?
+
+    private func close() { if let leave { leave() } else { GiftFlow.shared.close() } }
 
     private var gift: Look? { giftAvailable ? entry.giftLook : nil }
 
@@ -65,14 +69,14 @@ struct WhatsNewPane: View {
                 Button(action: primary) { Text(primaryTitle) }
                     .buttonStyle(.primary(lockedArea: Theme.raised))
                 if gift != nil {
-                    Button { GiftFlow.shared.close() } label: { Text("Nicht jetzt") }
+                    Button(action: close) { Text("Nicht jetzt") }
                         .buttonStyle(.secondary(area: Theme.raised))
                 }
             }
         }
         .padding(.horizontal, Theme.sheetInset)
         .padding(.bottom, SwiftlyTokens.Spacing.lg)
-        .closeCorner { GiftFlow.shared.close() }
+        .closeCorner(action: close)
     }
 
     /// One entry: the symbol in a fixed 28 pt square, centered on the text block beside it
@@ -116,9 +120,49 @@ struct WhatsNewPane: View {
         if action.hasPrefix("applyLook:"), let gift {
             GiftFlow.shared.grab(gift)
         } else if action == "open:looks" {
+            guard leave == nil else { close(); return GiftFlow.shared.openLooksOnHome() }
             GiftFlow.shared.openLooks()
         } else {
-            GiftFlow.shared.close()
+            close()
         }
     }
 }
+
+#if os(iOS)
+/// **"Was ist neu" over the page that asked for it** ("Hilfe"). The gift sheet hangs at the root of the app, and the profile is a
+/// sheet or cover of the system above that root: the news opened there stood unseen under the profile. The gift is not offered
+/// here; it has its own moment on the home page.
+private struct WhatsNewOverPage: ViewModifier {
+    @Binding var opened: Bool
+    let version: String
+    @Namespace private var icon
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    func body(content: Content) -> some View {
+        let palette = LookStore.shared.palette
+        content
+            // lint-components: allow this is the app's own sheet host (`sheet(opened:)`), not a new sheet
+            .sheet(opened: $opened, light: palette.glowColor.color, lightTint: palette.glowTint?.color, centeredOnMac: true) {
+                if let entry = WhatsNewPage.bundled(for: version) {
+                    let pane = WhatsNewPane(entry: entry, giftAvailable: false, icon: icon, leave: { opened = false })
+                    // As in the gift sheet: at the accessibility text sizes it is tall and scrolls.
+                    if typeSize.isAccessibilitySize {
+                        ScrollView { pane.padding(.bottom, SwiftlyLookMetric.sheetBottomRoom) }
+                            .scrollBounceBehavior(.basedOnSize)
+                            .containerRelativeFrame(.vertical) { height, _ in height * 0.8 }
+                    } else {
+                        pane
+                            .frame(maxWidth: .infinity, alignment: .top)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+    }
+}
+
+extension View {
+    func whatsNewOverPage(opened: Binding<Bool>, version: String) -> some View {
+        modifier(WhatsNewOverPage(opened: opened, version: version))
+    }
+}
+#endif

@@ -480,6 +480,12 @@ struct DownloadsView: View {
     @State private var deleteSheet = false
     /// The real title page of a tapped row, pushed like every title page and zooming out of the row's picture.
     @State private var openItem: Item?
+    @Environment(\.titleOpener) private var opener
+
+    /// Beside the sidebar the title opens the way of the other sections, in the section's own stack: the sidebar stays.
+    private func openTitle(_ item: Item) {
+        if wide, !subpage, let opener { opener.open(item) } else { openItem = item }
+    }
 
     private var management: DownloadManager { model.downloads }
 
@@ -492,7 +498,7 @@ struct DownloadsView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
 
             // **One list, two frames**: a tab (Live TV off) is a ``TabPage`` with the storage bar under the title,
             // from the profile a ``Subpage`` with edit on the right.
@@ -592,6 +598,7 @@ struct DownloadsView: View {
                         DownloadRow(model: model, entries: p,
                                       edit: edit,
                                       selected: binding(for: [p.id]))
+                            .swiftlyContextMenu { removeEntry([p.id]) }
                         // No separator line: the row carries an image, and that separates already.
                         // See the brand rules, "The row with image".
                     }
@@ -632,7 +639,8 @@ struct DownloadsView: View {
             DownloadRow(model: model, entries: p, edit: edit,
                           selected: binding(for: [p.id]),
                           zoomID: p.id,
-                          start: p.state == .done ? { openItem = p.asItem } : nil)
+                          start: p.state == .done ? { openTitle(p.asItem) } : nil)
+                .swiftlyContextMenu { removeEntry([p.id]) }
         case let .series(id, title, episodes):
             // **One row in both modes, no swap.** There used to be a `NavigationLink`
             // outside and a second row in edit mode - two different views to SwiftUI, so
@@ -642,8 +650,14 @@ struct DownloadsView: View {
                           group: (title, episodes), edit: edit,
                           selected: binding(for: episodes.map(\.id)),
                           zoomID: id,
-                          start: { openItem = Item(id: id, name: title, type: "Series") })
+                          start: { openTitle(Item(id: id, name: title, type: "Series")) })
+                .swiftlyContextMenu { removeEntry(episodes.map(\.id)) }
         }
+    }
+
+    /// The long press of a row (a series: all its episodes). None while ticking rows: the bar below removes then.
+    @ViewBuilder private func removeEntry(_ ids: [String]) -> some View {
+        if !edit { TileMenu.removeDownload(ids, management) }
     }
 
     /// A series is selected as a whole - half-selected groups would only exist to

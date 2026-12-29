@@ -39,7 +39,6 @@ import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.SwiftlyAvatar
 import org.json.JSONArray
-import org.json.JSONObject
 
 // MARK: Building blocks
 
@@ -75,7 +74,7 @@ private data class ServerCard(val address: String, val host: String, val active:
  * the abandoned account stays valid for the way back.
  */
 @Composable
-fun AccountCards(app: SwiftlyApplication, server: Pair<String, String>?, open: (Destination) -> Unit) {
+fun AccountCards(app: SwiftlyApplication, server: ServerShown?, open: (Destination) -> Unit) {
     val bundle = app.store.accounts.orEmpty()
     val cards = remember(bundle) {
         JSONArray(KernRules.bundleOverview(bundle)).let { a ->
@@ -104,6 +103,25 @@ fun AccountCards(app: SwiftlyApplication, server: Pair<String, String>?, open: (
     }
 }
 
+/** What both account lists say about each account (iOS `AccountSwitchPeople`): picture, name, and "Swiftly Engine · Servername". */
+internal fun accountPeople(app: SwiftlyApplication): List<SwiftlySwitcherPerson> {
+    val bundle = app.store.accounts.orEmpty()
+    return JSONArray(KernRules.bundleOverview(bundle)).let { a ->
+        (0 until a.length()).flatMap { i ->
+            val card = a.getJSONObject(i)
+            // The connected server by its name, every other by its address (iOS `serverLabel(for:)`).
+            val host = if (card.getBoolean("aktiv")) app.serverName.value.orEmpty().ifEmpty { card.getString("host") } else card.getString("host")
+            val konten = card.getJSONArray("konten")
+            (0 until konten.length()).map { j ->
+                val e = konten.getJSONObject(j)
+                val kind = app.accountKindShown(bundle, e.getString("kennung"), card.getString("adresse"), card.optString("art"))
+                SwiftlySwitcherPerson(e.getString("kennung"), e.getString("name"), "$kind \u00b7 $host",
+                    image = if (e.isNull("bild")) null else e.getString("bild"), active = card.getBoolean("aktiv") && e.getBoolean("aktiv"))
+            }
+        }
+    }
+}
+
 /**
  * **The list of every account** (iOS `AccountSwitchList`, the "Konten" group of "Konto"): a row per person with the kind and the server, the check on the
  * account in use; a tap switches to it.
@@ -111,22 +129,7 @@ fun AccountCards(app: SwiftlyApplication, server: Pair<String, String>?, open: (
 @Composable
 fun AccountList(app: SwiftlyApplication) {
     val bundle = app.store.accounts.orEmpty()
-    val people = remember(bundle, app.accountSwitch.intValue) {
-        JSONArray(KernRules.bundleOverview(bundle)).let { a ->
-            (0 until a.length()).flatMap { i ->
-                val card = a.getJSONObject(i)
-                val kind = ServerKind.from(card.optString("art"))
-                // The connected server by its name, every other by its address (iOS `serverLabel(for:)`).
-                val host = if (card.getBoolean("aktiv")) app.serverName.value.orEmpty().ifEmpty { card.getString("host") } else card.getString("host")
-                val konten = card.getJSONArray("konten")
-                (0 until konten.length()).map { j ->
-                    val e = konten.getJSONObject(j)
-                    SwiftlySwitcherPerson(e.getString("kennung"), e.getString("name"), "${kind.shownName} \u00b7 $host",
-                        image = if (e.isNull("bild")) null else e.getString("bild"), active = card.getBoolean("aktiv") && e.getBoolean("aktiv"))
-                }
-            }
-        }
-    }
+    val people = remember(bundle, app.accountSwitch.intValue) { accountPeople(app) }
     SwiftlySwitcher(SwiftlySwitcherMode.List, people,
         checkGlyph = { Symbol(Glyph.Checkmark, 16.dp, color = Theme.accent, strength = Strength.Semibold) }, accent = Theme.accent, line = Theme.line,
         pick = { id -> if (people.firstOrNull { it.id == id }?.active != true) AccountSwitchTransition.start(app, id, "", null, androidx.compose.ui.geometry.Rect.Zero, Theme.groupsArea, 1f, true) })
@@ -137,7 +140,7 @@ fun AccountList(app: SwiftlyApplication) {
  * opens "Konto", where the accounts and every account action live. With several accounts "Wechseln" opens the same page.
  */
 @Composable
-fun AccountCardCompact(app: SwiftlyApplication, server: Pair<String, String>?, open: (Destination) -> Unit) {
+fun AccountCardCompact(app: SwiftlyApplication, server: ServerShown?, open: (Destination) -> Unit) {
     val bundle = app.store.accounts.orEmpty()
     val servers = remember(bundle) {
         JSONArray(KernRules.bundleOverview(bundle)).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
@@ -145,7 +148,6 @@ fun AccountCardCompact(app: SwiftlyApplication, server: Pair<String, String>?, o
     val active = servers.firstOrNull { it.getBoolean("aktiv") } ?: servers.firstOrNull() ?: return
     val accounts = active.getJSONArray("konten").let { k -> (0 until k.length()).map { k.getJSONObject(it) } }
     val front = accounts.firstOrNull { it.getBoolean("aktiv") } ?: accounts.firstOrNull() ?: return
-    val kind = ServerKind.from(active.optString("art"))
     val name = front.getString("name")
     val image = if (front.isNull("bild")) null else front.getString("bild")
     // The ring marks the signed-in person once there is more than one server; "Wechseln" shows with more than one account.
@@ -160,8 +162,8 @@ fun AccountCardCompact(app: SwiftlyApplication, server: Pair<String, String>?, o
                 }
                 Column(Modifier.weight(1f)) {
                     AccountCardName(name, oneLine = several && LocalWide.current)
-                    val row = server?.first?.takeIf { it.isNotEmpty() } ?: app.serverName.value.orEmpty()
-                    val sub = server?.second?.takeIf { it.isNotEmpty() }?.let { "${kind.shownName} $it" } ?: ""
+                    val row = server?.name?.takeIf { it.isNotEmpty() } ?: app.serverName.value.orEmpty()
+                    val sub = server?.shownLine ?: ""
                     Text(row.ifEmpty { " " }, style = Theme.footnote, color = Theme.fontVeryQuiet, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     Text(sub.ifEmpty { " " }, style = Theme.footnote, color = Theme.fontVeryQuiet, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
@@ -174,7 +176,7 @@ fun AccountCardCompact(app: SwiftlyApplication, server: Pair<String, String>?, o
                 Box(Modifier.padding(start = if (LocalWide.current) 0.dp else Theme.edgeSpacing, end = Theme.edgeNarrow)) { de.paulherter.swiftly.design.parts.SwiftlyButton(translated("Wechseln"),
                     de.paulherter.swiftly.design.parts.SwiftlyButtonStyle(de.paulherter.swiftly.design.parts.SwiftlyButtonMode.Secondary,
                         size = de.paulherter.swiftly.design.parts.SwiftlyButtonSize.Compact, stretches = false, look = AppLogin.buttons),
-                    { accountSwitchSheetShow(app, servers) }) }
+                    { accountSwitchSheetShow(app) }) }
             }
         }
     }
@@ -190,16 +192,8 @@ internal fun AccountCardName(name: String, oneLine: Boolean) {
 }
 
 /** "Konto wechseln" (iOS `AccountSwitchSheet`): every account in the bundle as a row, the signed-in one ticked. */
-private fun accountSwitchSheetShow(app: SwiftlyApplication, servers: List<JSONObject>) {
-    val people = servers.flatMap { server ->
-        // The connected server by its name, every other by its address (iOS `serverLabel(for:)`).
-        val host = if (server.getBoolean("aktiv")) app.serverName.value.orEmpty().ifEmpty { server.optString("host") } else server.optString("host")
-        val kind = ServerKind.from(server.optString("art")).shownName
-        server.getJSONArray("konten").let { k -> (0 until k.length()).map { k.getJSONObject(it) } }.map { e ->
-            de.paulherter.swiftly.design.parts.SwiftlySwitcherPerson(e.getString("kennung"), e.getString("name"), under = "$kind · $host",
-                image = if (e.isNull("bild")) null else e.getString("bild"), active = e.getBoolean("aktiv") && server.getBoolean("aktiv"))
-        }
-    }
+private fun accountSwitchSheetShow(app: SwiftlyApplication) {
+    val people = accountPeople(app)
     app.sheet.value = SheetRequest(translated("Konto wechseln"), emptyList(), null, content = { close ->
         val list = rememberScrollState()
         Column(Modifier.heightIn(max = de.paulherter.swiftly.design.parts.SwiftlyPartsTheme.sheetListMax.dp)
@@ -214,7 +208,7 @@ private fun accountSwitchSheetShow(app: SwiftlyApplication, servers: List<JSONOb
 }
 
 @Composable
-private fun CardContent(app: SwiftlyApplication, card: ServerCard, multiple: Boolean, server: Pair<String, String>?, open: (Destination) -> Unit) {
+private fun CardContent(app: SwiftlyApplication, card: ServerCard, multiple: Boolean, server: ServerShown?, open: (Destination) -> Unit) {
     val front = card.accounts.firstOrNull { it.active } ?: card.accounts.firstOrNull() ?: return
     val other = card.accounts.filter { it.identifier != front.identifier }
     // The own header row switches nothing; that of a foreign server switches there.
@@ -239,8 +233,8 @@ private fun CardContent(app: SwiftlyApplication, card: ServerCard, multiple: Boo
             // past the 56 of the icon, everything below (divider and the row of other accounts) shifted down
             // and looked "loaded late".
             val (row, subline) = if (card.active)
-                (server?.first?.takeIf { it.isNotEmpty() } ?: app.serverName.value.orEmpty()) to
-                    (server?.second?.takeIf { it.isNotEmpty() }?.let { "${card.kind.shownName} $it" } ?: "")
+                (server?.name?.takeIf { it.isNotEmpty() } ?: app.serverName.value.orEmpty()) to
+                    (server?.shownLine ?: "")
             else card.host to translated("Antippen zum Wechseln")
             Text(row.ifEmpty { " " }, style = Theme.footnote, color = Theme.fontVeryQuiet, maxLines = 1)
             Text(subline.ifEmpty { " " }, style = Theme.footnote, color = Theme.fontVeryQuiet, maxLines = 1)

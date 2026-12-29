@@ -448,11 +448,13 @@ struct MacScale: ViewModifier {
 /// reports none, so the header stood at the very edge. The root controller gets the same 32 pt as additional safe area:
 /// the pages' backgrounds still run to the top, only what respects the safe area (search row, sidebar rows, headers) moves.
 enum MacTopRoom {
+    /// The hidden title bar's height on screen.
+    static let height: CGFloat = 32
     /// The additional room is whatever the system's own top inset lacks to 32 pt, recomputed whenever the safe area changes,
     /// so system plus additional stays 32 pt through the full-screen transition and the header never jumps.
     @MainActor static func apply(_ window: UIWindow?) {
         guard let window, let root = window.rootViewController else { return }
-        let want = max(0, 32 - window.safeAreaInsets.top)
+        let want = max(0, height - window.safeAreaInsets.top)
         if root.additionalSafeAreaInsets.top != want { root.additionalSafeAreaInsets.top = want }
     }
 

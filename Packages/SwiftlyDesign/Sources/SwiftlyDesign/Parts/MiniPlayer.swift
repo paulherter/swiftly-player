@@ -82,9 +82,6 @@ extension EnvironmentValues {
     @Entry public var swiftlyMiniLook: SwiftlyMiniLook = SwiftlyMiniLook()
     /// Test handle of the capsule's open button (cover and lines); empty = none.
     @Entry public var swiftlyMiniOpenIdentifier: String = ""
-    /// Only the face (lines and glyphs at their places): no glass, an empty cover slot. For an app whose flight draws the
-    /// glass and the cover itself and needs the part's exact lines on top (Music's sheet card).
-    @Entry public var swiftlyMiniFaceOnly: Bool = false
 }
 
 /// Values the mini player needs that no design token names as a type step.
@@ -99,6 +96,12 @@ public enum SwiftlyMiniTheme {
     public static let innerPad: CGFloat = SwiftlyTokens.Spacing.sm
     /// The capsule's height: the cover and the inner padding on both sides.
     public static let height: CGFloat = SwiftlyTokens.Size.miniPlayer
+    /// The capsule where its lines grow with the system text size (`swiftlyMiniTextGrows`): the two lines and 5 points above
+    /// and below them, never lower than `height`.
+    public static func height(textScale: CGFloat) -> CGFloat {
+        let lines = SwiftlyTokens.TypeScale.labelMiniTitle.lineHeight + SwiftlyTokens.TypeScale.captionSmall.lineHeight
+        return max(height, (lines * textScale + 10).rounded())   // token-lint: allow air above and below grown lines
+    }
     /// Music: the space left of the square cover: the capsule's radius minus the cover's corner. The cover's corner then
     /// keeps the top/bottom inset to the capsule's rounding all around (square, a bit further right, not round).
     public static let musicCoverLead: CGFloat = height / 2 - SwiftlyTokens.Radius.small
@@ -112,6 +115,14 @@ public enum SwiftlyMiniTheme {
     static let glyphBar = TypeToken(size: SwiftlyTokens.Size.barGlyph, weight: .regular, tracking: 0, lineHeight: SwiftlyTokens.Size.barGlyph)
     static let glyphMeta = TypeToken(size: SwiftlyTokens.Size.miniMetaGlyph, weight: .regular, tracking: 0, lineHeight: SwiftlyTokens.Size.miniMetaGlyph)
     static let glyphMetaBar = TypeToken(size: SwiftlyTokens.Size.barMetaGlyph, weight: .regular, tracking: 0, lineHeight: SwiftlyTokens.Size.barMetaGlyph)
+}
+
+extension EnvironmentValues {
+    /// The capsule's two lines follow the system text size and the capsule grows with them. Its app then leaves
+    /// `SwiftlyMiniTheme.height(textScale:)` of room.
+    @Entry public var swiftlyMiniTextGrows = false
+    /// Share of `glass.mini` over the blur: under 1 more of the page shows through (Swiftly Music).
+    @Entry public var swiftlyMiniVeil = 1.0
 }
 
 /// Pure rules, apart from the view so a test can read them.
@@ -173,7 +184,9 @@ public struct SwiftlyMiniTime: Sendable, Equatable {
 public struct SwiftlyMiniPlayer<Cover: View, Trailing: View>: View {
     @Environment(\.swiftlyMiniLook) private var look
     @Environment(\.swiftlyMiniOpenIdentifier) private var openIdentifier
-    @Environment(\.swiftlyMiniFaceOnly) private var faceOnly
+    @Environment(\.swiftlyMiniTextGrows) private var textGrows
+    /// As `PartFont` measures it.
+    @ScaledMetric(relativeTo: .body) private var scaleOf15: CGFloat = 15
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let app: SwiftlyMiniApp
@@ -243,7 +256,7 @@ public struct SwiftlyMiniPlayer<Cover: View, Trailing: View>: View {
 
     @ViewBuilder private var fixedHeightBody: some View {
         Group { if SwiftlyMiniRules.isBar(device) { bar } else { capsule } }
-            // Fixed-height capsule and bar: the text keeps its size (the cover and buttons would not follow it).
+            // Fixed-height bar, and the capsule unless its app lets it grow: the cover and the buttons keep their size.
             .environment(\.swiftlyTextScales, false)
     }
 
@@ -254,10 +267,8 @@ public struct SwiftlyMiniPlayer<Cover: View, Trailing: View>: View {
     private func coverView(bar: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: SwiftlyMiniRules.coverRadius(app, bar: bar), style: .continuous)
         return ZStack {
-            if !faceOnly {
-                SwiftlyTokens.Colors.surfaceRaised.color
-                if !loading { cover.scaledToFill() }
-            }
+            SwiftlyTokens.Colors.surfaceRaised.color
+            if !loading { cover.scaledToFill() }
         }
         .frame(width: SwiftlyMiniRules.coverWidth(app, bar: bar), height: SwiftlyMiniRules.coverHeight(bar: bar))
         .clipShape(shape)
@@ -330,7 +341,7 @@ public struct SwiftlyMiniPlayer<Cover: View, Trailing: View>: View {
             Button(action: open) {
                 HStack(spacing: SwiftlyTokens.Spacing.md) {
                     coverView(bar: false)
-                    lines(bar: false)
+                    lines(bar: false).environment(\.swiftlyTextScales, textGrows)
                 }
                 .contentShape(Rectangle())
             }
@@ -343,7 +354,7 @@ public struct SwiftlyMiniPlayer<Cover: View, Trailing: View>: View {
         }
         .padding(.leading, SwiftlyMiniRules.coverLead(app))
         .padding(.trailing, SwiftlyTokens.Spacing.sm)
-        .frame(height: SwiftlyMiniTheme.height)
+        .frame(height: textGrows ? SwiftlyMiniTheme.height(textScale: scaleOf15 / 15) : SwiftlyMiniTheme.height)
         .modifier(MiniGlass(shape: Capsule(), tint: tint))
         .modifier(MiniPadWidth(device: device))
     }
@@ -415,16 +426,14 @@ extension SwiftlyMiniPlayer where Trailing == EmptyView {
 struct MiniGlass<S: InsettableShape>: ViewModifier {
     let shape: S
     var tint: Color? = nil
+    /// The whole surface gives way under a touch. Off for a wide player with sliders and many buttons.
+    var presses = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.swiftlyMiniFaceOnly) private var faceOnly
+    @Environment(\.swiftlyMiniVeil) private var veil
     @State private var pressed = false
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if faceOnly { content } else { glass(content) }
-    }
-
-    private func glass(_ content: Content) -> some View {
+    func body(content: Content) -> some View {
         content
             .background {
                 // Reduce Transparency: an opaque raised surface instead of blur and glass.
@@ -433,30 +442,38 @@ struct MiniGlass<S: InsettableShape>: ViewModifier {
                 } else {
                     // glass-check: allow the mini player keeps its own look (Glass.swift header).
                     shape.fill(.ultraThinMaterial)
-                    shape.fill(SwiftlyTokens.Colors.glassMini.color)
+                    shape.fill(SwiftlyTokens.Colors.glassMini.color.opacity(veil))
                 }
                 if pressed { shape.fill(SwiftlyTokens.Colors.glassPlayerPressed.color) }
                 if let tint { shape.fill(tint.opacity(SwiftlyMiniTheme.tintShare)) }
             }
             .overlay { shape.strokeBorder(SwiftlyTokens.Colors.glassMiniEdge.color, lineWidth: SwiftlyPartsTheme.rowHairline) }
-            .scaleEffect(pressed && !reduceMotion ? SwiftlyTokens.State.pressedMini : 1)
+            .scaleEffect(SwiftlyMotion.pressScale(SwiftlyTokens.State.pressedMini, pressed: pressed, reduceMotion: reduceMotion))
             .animation(SwiftlyMotion.resolve(pressed ? SwiftlyMotion.instant : SwiftlyMotion.press, reduceMotion: reduceMotion),
                        value: pressed)
             // Press feedback starts on touch-down and never takes the touch from the buttons inside.
-            .modifier(MiniPressFeedback(pressed: $pressed))
+            .modifier(MiniPressFeedback(pressed: $pressed, on: presses))
+    }
+}
+
+extension View {
+    /// The mini player's glass on another shape, without its press: the wide floating player of Music on iPad and Mac.
+    public func swiftlyMiniGlass<S: InsettableShape>(in shape: S, tint: Color? = nil) -> some View {
+        modifier(MiniGlass(shape: shape, tint: tint, presses: false))
     }
 }
 
 /// Touch-down feedback; the TV has no touch, focus is its feedback.
 private struct MiniPressFeedback: ViewModifier {
     @Binding var pressed: Bool
+    let on: Bool
     func body(content: Content) -> some View {
         #if os(tvOS)
         content
         #else
         content.simultaneousGesture(DragGesture(minimumDistance: 0)
             .onChanged { _ in pressed = true }
-            .onEnded { _ in pressed = false })
+            .onEnded { _ in pressed = false }, including: on ? .all : .subviews)
         #endif
     }
 }

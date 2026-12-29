@@ -199,7 +199,7 @@ struct TVLoginFlowView: View {
                 Image(icon: s.step == .certificate ? "info.circle" : "wifi.exclamationmark")
                     .font(.app(size: 52, weight: .medium)).foregroundStyle(Theme.font)  // lint-components: allow tv type role pending (Design)
                     .frame(width: Spec.appMark, height: Spec.appMark)
-                    .background(Mark.markArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+                    .background(Mark.markArea, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.cardCover, style: .continuous))
                     .accessibilityHidden(true)
                 Text(verbatim: problemName)
                     .font(.app(size: SwiftlyTokens.TV.Metrics.catFont, weight: .semibold)).foregroundStyle(Theme.font).lineLimit(2)
@@ -211,7 +211,7 @@ struct TVLoginFlowView: View {
             }
         }
         .padding(SwiftlyTokens.TV.Spacing.lg).frame(width: Spec.formWidth, alignment: .leading)
-        .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+        .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.card, style: .continuous))
         .padding(.top, SwiftlyTokens.TV.Spacing.xl).padding(.bottom, SwiftlyTokens.TV.Spacing.xl)
     }
 
@@ -226,7 +226,7 @@ struct TVLoginFlowView: View {
                 Image(icon: "person.crop.circle")
                     .font(.app(size: 52, weight: .medium)).foregroundStyle(Theme.font)  // lint-components: allow tv type role pending (Design)
                     .frame(width: Spec.appMark, height: Spec.appMark)
-                    .background(Mark.markArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+                    .background(Mark.markArea, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.cardCover, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.guideCellGap) {
                     Text(verbatim: accountName)
@@ -239,7 +239,7 @@ struct TVLoginFlowView: View {
             }
             .accessibilityElement(children: .combine)
             .padding(SwiftlyTokens.TV.Spacing.lg).frame(width: Spec.formWidth, alignment: .leading)
-            .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+            .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.card, style: .continuous))
             .padding(.vertical, SwiftlyTokens.TV.Spacing.xl)
         }
     }
@@ -326,15 +326,15 @@ struct TVLoginFlowView: View {
                         ForEach(0..<6, id: \.self) { i in
                             if i == 3 { Color.clear.frame(width: 6, height: 1) }
                             Text(i < chars.count ? String(chars[i]) : "").font(.app(size: 54, weight: .bold)).monospacedDigit().foregroundStyle(Theme.font)  // lint-components: allow tv type role pending (Design)
-                                .frame(width: 72, height: 96).background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                                .frame(width: 72, height: 96).background(Theme.raised, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.key, style: .continuous))
                         }
                     }
                     .opacity(fetching && pulse ? 0.45 : 1)
                     .padding(SwiftlyTokens.TV.Spacing.sm)
-                    .overlay { RoundedRectangle(cornerRadius: SwiftlyTokens.TV.Radius.tileWide, style: .continuous).stroke(Theme.selected, lineWidth: 6) }
+                    .overlay { RoundedRectangle(cornerRadius: SwiftlyTVLook.tile, style: .continuous).stroke(Theme.selected, lineWidth: 6) }
                     .overlay {
                         if !fetching {
-                            RoundedRectangle(cornerRadius: SwiftlyTokens.TV.Radius.tileWide, style: .continuous).trim(from: 0, to: c.fraction).stroke(Theme.accent, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                            RoundedRectangle(cornerRadius: SwiftlyTVLook.tile, style: .continuous).trim(from: 0, to: c.fraction).stroke(Theme.accent, style: StrokeStyle(lineWidth: 6, lineCap: .round))
                         }
                     }
                     .padding(.top, SwiftlyTokens.TV.Spacing.lg)
@@ -350,7 +350,7 @@ struct TVLoginFlowView: View {
             }
         }
         .padding(.vertical, SwiftlyTokens.TV.Spacing.xl).padding(.horizontal, SwiftlyTokens.TV.Spacing.md).frame(width: 600)
-        .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+        .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.card, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 
@@ -503,9 +503,9 @@ struct TVLoginFlowView: View {
         VStack(spacing: SwiftlyTokens.TV.Spacing.xl) {
             HStack(spacing: SwiftlyTokens.TV.Spacing.railTitle) {
                 ForEach(0..<4, id: \.self) { i in
-                    RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                    RoundedRectangle(cornerRadius: SwiftlyTVLook.cardCover, style: .continuous)
                         .fill(Theme.raised)
-                        .overlay(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                        .overlay(RoundedRectangle(cornerRadius: SwiftlyTVLook.cardCover, style: .continuous)
                             .inset(by: 2).stroke(Theme.font, lineWidth: i == Int(p.filled) && !p.checking ? 4 : 0))
                         .overlay(Circle().fill(Theme.font).frame(width: 28, height: 28).opacity(i < Int(p.filled) ? 1 : 0))
                         .frame(width: 120, height: 160)
@@ -605,7 +605,7 @@ struct TVLoginFlowView: View {
                 Image(decorative: image, scale: 1).interpolation(.none).resizable()
                     .frame(width: TVSpec.plexQrSize, height: TVSpec.plexQrSize)
                     .padding(TVSpec.plexQrInset)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                    .background(SwiftlyTokens.Colors.baseWhite.color, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.button, style: .continuous))
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.md) {
@@ -687,7 +687,7 @@ struct TVKindPlate: View {
             }
         }
         .frame(width: size, height: size)
-        .background { if !bare { RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous).fill(Mark.markArea) } }
+        .background { if !bare { RoundedRectangle(cornerRadius: SwiftlyTVLook.cardCover, style: .continuous).fill(Mark.markArea) } }
         .accessibilityHidden(true)
     }
 }
@@ -698,7 +698,7 @@ private extension SwiftlyCore.ServerKind {
 }
 
 
-/// A quiet text button in the accent colour; focus gives it the surface and the same lift as the other buttons.
+/// A quiet text button in the accent colour; focus gives it the same white surface as the other buttons.
 struct TVQuietLinkStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     func makeBody(configuration: Configuration) -> some View { Inner(configuration: configuration) }
     private struct Inner: View {
@@ -709,8 +709,8 @@ struct TVQuietLinkStyle: ButtonStyle {  // lint-components: allow tv focus style
                 .font(Theme.button).lineLimit(1)
                 .foregroundStyle(focus ? Theme.reason : Theme.accent)
                 .padding(.horizontal, SwiftlyTokens.TV.Spacing.titleGap).frame(height: Theme.buttonHeight)
-                .background(focus ? Theme.font : Color.clear, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-                .scaleEffect(configuration.isPressed ? 0.97 : (focus ? Theme.focusMagnifier : 1))
+                .background(focus ? Theme.focusWhite : Color.clear, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.button, style: .continuous))
+                .scaleEffect(configuration.isPressed ? 0.97 : (focus ? Theme.focusPillMagnifier : 1))
                 .animation(Theme.reveal, value: focus)
         }
     }

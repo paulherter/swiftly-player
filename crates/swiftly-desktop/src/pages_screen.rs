@@ -370,7 +370,7 @@ fn header(k: &Kit, title: &str, right: Option<Node>) -> Node {
 
 /// The head of a page that is opened over another one: the title stacks below the pinned 44-point Back row, as the Mac's
 /// `SubpageHeader` does (`stacked`). Beside it nothing of the row is free, a title that started higher lay under the disc.
-/// On the desktop the number of titles is in the Back row ([`back_row_count`]), elsewhere at the end of the title's line.
+/// The number of titles stands at the end of the title's line.
 pub(crate) fn pushed_header(k: &Kit, title: &str, count: Option<usize>) -> Node {
     if k.lk.form != crate::home::Form::Desktop {
         return header(k, title, count.map(|n| count_mark(k, n))).padding(ins(58.0, 0.0, 0.0, 0.0));
@@ -383,7 +383,10 @@ pub(crate) fn pushed_header(k: &Kit, title: &str, count: Option<usize>) -> Node 
         .with_line_height(LineHeight::Points(line_height));
     // Text paints to its own bounds. Give the paint the whole row so single-line
     // truncation uses the available width instead of the intrinsic text width.
-    Node::fixed(width, line_height)
+    // The number of titles stands at the end of the title's line and never under a long title.
+    let count = count.map(|n| count_mark(k, n));
+    let room = if count.is_some() { COUNT_ROOM } else { 0.0 };
+    let name = Node::fixed((width - room).max(0.0), line_height)
         .paint(Paint::Text {
             text: title.to_owned(),
             style,
@@ -391,14 +394,19 @@ pub(crate) fn pushed_header(k: &Kit, title: &str, count: Option<usize>) -> Node 
             lines: Some(1),
             align: swiftly_text::Align::Start,
         })
-        .a11y_label(swiftly_ui::a11y::Role::Heading, title)
-        .padding(ins(
-            crate::desk::TOP_CENTER + 22.0,
-            k.lk.edge,
-            0.0,
-            k.lk.edge,
-        ))
+        .a11y_label(swiftly_ui::a11y::Role::Heading, title);
+    let line = name.frame(Some(width), Some(line_height), Alignment::LEADING);
+    let line = match count {
+        Some(count) => line.overlay(count, Alignment::TRAILING),
+        None => line,
+    };
+    line.padding(ins(SUBPAGE_TOP, k.lk.edge, 0.0, k.lk.edge))
 }
+
+/// Where the title of a pushed page starts on the desktop: 24 under the window's top row.
+const SUBPAGE_TOP: f32 = crate::desk::TOP_CENTER + 24.0 + 24.0;
+/// What a long title leaves free for the number of titles behind it.
+const COUNT_ROOM: f32 = 96.0;
 
 /// The number of titles (`CountMark`).
 fn count_mark(k: &Kit, n: usize) -> Node {
@@ -416,13 +424,6 @@ fn count_mark(k: &Kit, n: usize) -> Node {
         swiftly_l10n::plural("%lld Titel", n, &[]),
     );
     crate::browse::count_place(Some((word, number)))
-}
-
-/// The number of titles at the end of the pinned Back row (`SubpageHeader`'s `right`), on the arrow's line.
-fn back_row_count(k: &Kit, n: usize) -> Node {
-    count_mark(k, n)
-        .frame(None, Some(2.0 * crate::desk::TOP_CENTER), Alignment::CENTER)
-        .padding(ins(0.0, 0.0, 0.0, k.lk.edge))
 }
 
 /// From the title of an opened page down to its first row, on the desktop: under the header 18 + 12, over the grid 8
@@ -798,7 +799,7 @@ fn person_titles(k: &Kit, title: &str, tiles: Vec<Tile>) -> Node {
         columns: 1,
         w: PERSON_TILE.w,
         h: PERSON_TILE.h,
-        gap: 12.0,
+        gap: swiftly_design::tokens_generated::desktop::SPACE_MD,
     };
     let height = g.h + 8.0 + crate::browse::text_height(k.cx, &m);
     let mut lk = look(k.env);
@@ -965,8 +966,10 @@ fn person_page(k: &Kit, p: &PersonPart, art: &PersonArt, drift: f32) -> Node {
     }
     if p.disrupted && p.titles.is_empty() {
         // `DisturbHint(spacingTop: 26)`, always with the words for a server that does not answer.
-        let (title, text) =
-            swiftly_vm::LoadFailure::Offline.copy(&crate::desk::card().server_name());
+        let (title, text) = crate::net::failure_copy(
+            swiftly_vm::LoadFailure::Offline,
+            &crate::desk::card().server_name(),
+        );
         kids.push(arrives(
             "person-trouble",
             wide(
@@ -997,15 +1000,18 @@ fn playlist_page(k: &Kit, p: &PlaylistPart, tiles: &[Tile]) -> Node {
     let desk = k.lk.form == crate::home::Form::Desktop;
     let can_play = !p.shown.is_empty();
     kids.push(if desk {
-        // The Mac's chip (`AppParts.chip`, `play.fill`), faint and without a tap while there is nothing to play.
+        // The Mac's chip (`AppParts.chip`, `play.fill`): while there is nothing to play it looks the same and takes no tap.
         let label = swiftly_l10n::tr("Abspielen");
-        let key = if can_play { "play" } else { "play.off" };
-        crate::browse::popup_chip(k.cx, k.icons, Some("play.fill"), label, key)
-            .opacity(
-                if can_play { 1.0 } else { 0.4 },
-                swiftly_ui::Motion::Instant,
+        let icon = Some("play.fill");
+        let chip = if can_play {
+            crate::browse::popup_chip(k.cx, k.icons, icon, label, "play")
+        } else {
+            crate::browse::pad_chip_face(k.cx, k.icons, icon, label, false, "play.off").a11y(
+                swiftly_ui::a11y::A11yNode::new("", swiftly_ui::a11y::Role::Button, label)
+                    .disabled(true),
             )
-            .padding(ins(TITLE_TO_CHIPS, k.lk.edge, 0.0, 0.0))
+        };
+        chip.padding(ins(TITLE_TO_CHIPS, k.lk.edge, 0.0, 0.0))
     } else {
         primary(
             k,
@@ -1358,6 +1364,7 @@ fn season_overlay(k: &Kit, p: &SeerrPart) -> Node {
     Node::zstack(Alignment::TOP_LEADING, vec![catcher, panel])
         .frame(Some(w), Some(h), Alignment::TOP_LEADING)
         .key("seasons-overlay")
+        .over_window()
 }
 
 /// The request button's words (`SeerrDetailView.buttonText`): a series names the step, the count is on the button.
@@ -1674,23 +1681,11 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
             Alignment::TOP,
         );
     } else if !d.embedded {
-        // `ShareTitleLink(tmdb:)`: the page of a title the server does not have shares TMDB's public page.
-        let share = matches!(d.body, Body::Title(_));
         page = page.overlay(
-            crate::detail_screen::top_bar_share(&k, &title, sx.header, None, share)
+            crate::detail_screen::top_bar(&k, &title, sx.header, None)
                 .driven_by(Rc::new(sx.title_header.clone())),
             Alignment::TOP,
         );
-        let count = match &d.body {
-            Body::Playlist(p, _) => p.count,
-            Body::Grid { count, .. } => *count,
-            Body::Discover(p) => Some(p.tiles.len()),
-            _ => None,
-        }
-        .filter(|n| *n > 0);
-        if let (Some(n), crate::home::Form::Desktop) = (count, k.lk.form) {
-            page = page.overlay(faded(back_row_count(&k, n)), Alignment::TOP_TRAILING);
-        }
     }
     if let Some(note) = grid_note(&d.body) {
         page = page.overlay(faded(grid_status(&k, &note)), Alignment::TOP_LEADING);
@@ -3464,6 +3459,16 @@ impl PageScreen {
         self.host.ui().visible_tooltip(now)
     }
 
+    /// Whether the page has a link to share (the window's top row shows the button).
+    pub fn can_share(&self) -> bool {
+        self.kind == Kind::SeerrTitle
+    }
+
+    /// The top row's share button was pressed.
+    pub(crate) fn press_share(&mut self) {
+        self.host.injected.push(Action::from("share"));
+    }
+
     /// An anchored panel is open.
     pub fn menu_open(&mut self) -> bool {
         self.host.sx.menu.is_open()
@@ -4004,7 +4009,13 @@ mod tests {
                     hold_mood: false,
                 };
                 let mut col = vec![
-                    seerr_views::discover_rails(&k, &rails, &Default::default()).expect("one rail"),
+                    seerr_views::discover_rails(
+                        &k,
+                        &rails,
+                        &Default::default(),
+                        seerr_views::RAILS_AIR,
+                    )
+                    .expect("one rail"),
                 ];
                 col.push(seerr_views::seerr_card_grid(&k, &tiles, 6, "seerr-0"));
                 Node::scroll(

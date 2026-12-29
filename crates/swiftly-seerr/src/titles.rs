@@ -1,9 +1,12 @@
 //! Account, settings, search, title pages, related titles, people and collections.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
+use futures_util::StreamExt as _;
 use serde::Deserialize;
-use swiftly_net::HttpTransport;
+use swiftly_net::{HttpTransport, Priority, RequestOptions, scoped};
 
 use crate::client::{CookieJar, SeerrClient};
 use crate::errors::AskError;
@@ -35,7 +38,33 @@ struct RawCredits {
     crew: Vec<RawResult>,
 }
 
-#[derive(Deserialize, Default)]
+/// How long a season page that was read stands for the next one who asks (a page opened again right away).
+const SEASON_KEPT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The season pages read lately, by series and season.
+#[derive(Default)]
+pub(crate) struct SeasonShelf(Mutex<HashMap<(i64, i64), (Instant, RawSeasonPage)>>);
+
+impl SeasonShelf {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(i64, i64), (Instant, RawSeasonPage)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn get(&self, key: (i64, i64)) -> Option<RawSeasonPage> {
+        self.lock()
+            .get(&key)
+            .filter(|(read, _)| read.elapsed() < SEASON_KEPT)
+            .map(|(_, page)| page.clone())
+    }
+
+    fn put(&self, key: (i64, i64), page: &RawSeasonPage) {
+        let mut shelf = self.lock();
+        shelf.retain(|_, (read, _)| read.elapsed() < SEASON_KEPT);
+        shelf.insert(key, (Instant::now(), page.clone()));
+    }
+}
+
+#[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
 struct RawSeasonPage {
     air_date: Option<String>,
@@ -54,6 +83,9 @@ impl RawSeasonPage {
         })
     }
 }
+
+/// How many season pages of a series are read side by side.
+const SEASONS_AT_ONCE: usize = 4;
 
 fn unique(cards: Vec<TitleCard>) -> Vec<TitleCard> {
     let mut seen = HashSet::new();
@@ -107,9 +139,13 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
         let mut info = raw.into_info(art);
         if art == "tv" {
             let numbers: Vec<i64> = info.seasons.iter().map(|s| s.season_number).collect();
-            let fetched =
-                futures_util::future::join_all(numbers.iter().map(|n| self.season_page(tmdb, *n)))
-                    .await;
+            // A few side by side, behind the titles themselves: a series of twenty seasons is no burst.
+            let around = RequestOptions::with_priority(Priority::Prefetch);
+            let fetched: Vec<_> = futures_util::stream::iter(numbers.clone())
+                .map(|n| scoped(around, self.season_page(tmdb, n)))
+                .buffered(SEASONS_AT_ONCE)
+                .collect()
+                .await;
             for (n, page) in numbers.iter().zip(fetched) {
                 let Some(season) = info.seasons.iter_mut().find(|s| s.season_number == *n) else {
                     continue;
@@ -124,11 +160,59 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
         Ok(info)
     }
 
+    /// What a request row or a card shows of a title: `GET movie/{id}` or `tv/{id}`, one call. A series that is still
+    /// running is completed with the season that airs now (its next episode's day) and with seasons without a day of
+    /// their own; the episodes of the rest are nobody's business here. The title page uses [`Self::title`].
+    pub async fn title_facts(
+        &self,
+        art: &str,
+        tmdb: i64,
+        today: &str,
+    ) -> Result<TitleInfo, AskError> {
+        let raw: RawTitle = self.get_json(&format!("{art}/{tmdb}"), &[]).await?;
+        let mut info = raw.into_info(art);
+        if art != "tv" || info.is_over() {
+            return Ok(info);
+        }
+        let airing = info
+            .seasons
+            .iter()
+            .filter(|s| {
+                s.air_date
+                    .as_deref()
+                    .is_some_and(|d| !d.is_empty() && d <= today)
+            })
+            .map(|s| s.season_number)
+            .max();
+        for season in &mut info.seasons {
+            let undated = season.air_date.as_deref().is_none_or(str::is_empty);
+            if season.season_number < 1 || !(undated || Some(season.season_number) == airing) {
+                continue;
+            }
+            let Some(page) = self.season_page(tmdb, season.season_number).await else {
+                continue;
+            };
+            if undated {
+                season.air_date = page.air_date();
+            }
+            season.episodes = page.episodes;
+        }
+        Ok(info)
+    }
+
     /// One season page (`GET tv/{id}/season/{n}`); `None` when it does not answer.
     async fn season_page(&self, tmdb: i64, season: i64) -> Option<RawSeasonPage> {
-        self.get_json(&format!("tv/{tmdb}/season/{season}"), &[])
-            .await
-            .ok()
+        let path = format!("tv/{tmdb}/season/{season}");
+        // The paint from the stash neither fills nor reads the shelf: it shows what is stored.
+        if crate::client::is_replaying() {
+            return self.get_json(&path, &[]).await.ok();
+        }
+        if let Some(page) = self.season_shelf.get((tmdb, season)) {
+            return Some(page);
+        }
+        let page: RawSeasonPage = self.get_json(&path, &[]).await.ok()?;
+        self.season_shelf.put((tmdb, season), &page);
+        Some(page)
     }
 
     /// The air date of one season (`GET tv/{id}/season/{n}`); `None` when unknown.

@@ -21,6 +21,7 @@ import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.translated
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -31,7 +32,7 @@ import org.json.JSONObject
  * Long press on a tile opens the same menu everywhere (mirrors `TileMenu.swift` in Shared).
  *
  * Every movie, series and episode tile has the same list, with a preview in the tile's shape (the
- * same image, the cache answers immediately): play or resume, watched/unwatched, download, watch
+ * same image, the cache answers immediately): play or resume, from the start, watched/unwatched, download, watch
  * together, and for "Continue watching" also "Go to overview" and "Remove from Continue watching".
  * The actions themselves are the existing ones.
  */
@@ -65,6 +66,8 @@ data class TileMenuRequest(
     /** Playback was started (a bar on the tile): "unwatched" then also applies. */
     val started: Boolean = false,
 ) {
+    /** A film or episode with a place to resume (iOS `item.resumeFrom`): "Fortsetzen" and "Von vorn" instead of "Abspielen". */
+    val resumes: Boolean get() = type != "Series" && KernRules.resumeFrom(resumeSeconds, runtimeSeconds) != null
     /** Movies, series and episodes. Collections, people and folders have nothing to play or mark. */
     val carries: Boolean get() = type in setOf("Movie", "Series", "Episode")
 }
@@ -78,15 +81,15 @@ val LocalTileMenu = staticCompositionLocalOf<((TileMenuRequest) -> Unit)?> { nul
  */
 internal fun tileMenuEntries(app: SwiftlyApplication, w: TileMenuRequest): List<Triple<String, String, Glyph>> = buildList {
     val isSeries = w.type == "Series"
-    val resumes = KernRules.resumeFrom(w.resumeSeconds, w.runtimeSeconds) != null
-    if (!w.inPlayer) add(Triple("abspielen", if (!isSeries && resumes) translated("Fortsetzen") else translated("Abspielen"), Glyph.Play))
+    if (!w.inPlayer) add(Triple("abspielen", if (w.resumes) translated("Fortsetzen") else translated("Abspielen"), Glyph.Play))
+    // Right under "Fortsetzen", as in `TileMenu.swift` and in the desktop's menu; the icon of the title page's "Mehr".
+    if (!w.inPlayer && w.resumes) add(Triple(MORE_FROM_START, translated("Von vorn"), Glyph.Rewind))
     if (w.continueWatching) add(Triple("uebersicht", translated("Zur Übersicht"), Glyph.Info))
     // **Only the entry that has an effect**, except for series (partly watched) and started titles: an episode that was only
     // skipped through counts as started, and "unwatched" takes it out of "Continue watching" (iOS `TileMenu.entries`).
     // A caller that does not know the state keeps both entries.
-    // Begun = there is a place to resume, the same fact that makes the first entry "Fortsetzen" (iOS `item.resumeFrom`). A tile of a
-    // library list carries no place and therefore offers "Als gesehen markieren" only, as on the iPhone.
-    val begun = w.started || resumes
+    // Begun = there is a place to resume, the same fact that makes the first entry "Fortsetzen" (iOS `item.resumeFrom`).
+    val begun = w.started || w.resumes
     if (!w.watchKnown || isSeries || !w.watched) add(Triple("gesehen", translated("Als gesehen markieren"), Glyph.CheckmarkCircle))
     if (!w.watchKnown || isSeries || w.watched || begun) add(Triple("ungesehen", translated("Als ungesehen markieren"), Glyph.Auge))
     // The watchlist from the tile, as on the page's button row (iOS: "Merken", or "Gemerkt" to take it off); not for episodes.
@@ -122,21 +125,29 @@ fun WatchStateChange(app: SwiftlyApplication, perform: suspend () -> Unit) {
 /** The core's hint for a refused "Aus Weiterschauen entfernen" (`HomeVm.notice`), the one sentence every system shows. */
 internal const val REMOVAL_REFUSED = "Das Entfernen hat nicht geklappt."
 
+/** Why the series did not answer; "nothing comes after this" would be a lie then. */
+private fun seriesTrouble(app: SwiftlyApplication, e: Exception): String = when (val why = failureWord(e)) {
+    null -> errorString(app, e)
+    "offline", "server" -> errorString(app, java.io.IOException(e))
+    else -> homeTrouble(app.serverAddress(), why).second
+}
+
 internal fun tileMenuAct(app: SwiftlyApplication, w: TileMenuRequest, was: String, open: (Destination) -> Unit) {
     val afterwards = w.afterwards
     if (app.playOnChosen(was, w.id)) return
     app.applicationRun.launch {
         when (was) {
-            "abspielen" -> {
+            "abspielen", MORE_FROM_START -> {
                 // Fetch fresh: the position in the list entry is often stale. For a series, the episode you are
                 // on.
-                if (w.type == "Series") {
-                    val state = runCatching { JSONObject(withContext(Dispatchers.IO) { app.rk.series(w.id).await() }).optJSONObject("stand") }.getOrNull()
-                    if (state == null) { app.message.value = translated("Danach kommt nichts mehr."); return@launch }
-                    playDefault(app, state.getString("id"), if (state.isNull("ab")) null else state.getDouble("ab"))
-                } else {
-                    if (!continueWatchingAsking(app, w.id)) open(Destination(w.id, w.name, w.type))
+                val id = if (w.type != "Series") w.id else {
+                    val series = try { JSONObject(withContext(Dispatchers.IO) { app.rk.series(w.id).await() }) }
+                                 catch (e: CancellationException) { throw e }
+                                 catch (e: Exception) { app.message.value = seriesTrouble(app, e); return@launch }
+                    series.optJSONObject("stand")?.getString("id")
+                        ?: run { app.message.value = translated("Danach kommt nichts mehr."); return@launch }
                 }
+                if (!continueWatchingAsking(app, id, fromStart = was == MORE_FROM_START)) app.message.value = translated("Der Server hat keine Datei zu diesem Titel.")
             }
             "uebersicht" -> open(Destination(w.id, w.name, w.type))
             "gesehen", "ungesehen" -> {

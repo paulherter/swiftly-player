@@ -14,7 +14,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use futures_util::future::{join, join_all, join4};
 use swiftly_jellyfin::{JellyfinClient, Watcher};
@@ -38,6 +38,8 @@ use crate::host::Host;
 use crate::load_state::{LoadFailure, server_silent};
 use crate::parts::{ImageRef, Tile};
 use crate::plex::{ImageAddresses, Plex, build_plex_client, is_plex};
+use crate::pressed_marks::PressedMarks;
+use crate::reload_pause::{Answered, ReloadPause};
 use crate::tile::{Words, grid_tile, keyed_tiles, plex_grid_tile};
 use crate::title_text::{
     TitleText, addresses, header_blur_hash, header_image_waiting, logo_image, person_image,
@@ -443,6 +445,11 @@ pub enum DetailIntent {
 
 struct Live<T: HttpTransport + 'static> {
     switch: u64,
+    /// The number of the last load that started, and the load each part of the page is from.
+    load: u64,
+    title_from: Answered,
+    plan_from: Answered,
+    lists_from: Answered,
     /// The cache scope of the account on screen (`None`: signed out).
     scope: Option<swiftly_cache::Scope>,
     client: Option<Arc<Client<T>>>,
@@ -464,6 +471,8 @@ struct Live<T: HttpTransport + 'static> {
     title_silent: bool,
     watched: bool,
     watchlist: crate::series::WatchlistState,
+    /// The presses on these two, against loads that began before them.
+    marks: PressedMarks,
     downloaded: bool,
     toggle_error: Option<String>,
     similar: Vec<Item>,
@@ -609,6 +618,10 @@ impl<T: HttpTransport + 'static> DetailVm<T> {
         };
         let live = Live {
             switch: 1,
+            load: 0,
+            title_from: Answered::default(),
+            plan_from: Answered::default(),
+            lists_from: Answered::default(),
             scope,
             engine: engine_layer(&transport, &host, account.as_ref(), client.as_ref()),
             client,
@@ -625,6 +638,7 @@ impl<T: HttpTransport + 'static> DetailVm<T> {
                 .and_then(|d| d.played)
                 .unwrap_or(false),
             watchlist: crate::series::WatchlistState::Loading,
+            marks: PressedMarks::default(),
             downloaded: false,
             toggle_error: None,
             similar: Vec::new(),
@@ -704,32 +718,33 @@ impl<T: HttpTransport + 'static> DetailVm<T> {
         Ok(vm)
     }
 
-    /// An event naming this title (or the polling fallback) fetches it again; a burst reloads once.
+    /// An event of the account (or the polling fallback) fetches the title again (`reload_pause`).
     fn watch_cache(&self) {
         let Some(cache) = self.inner.host.cache.clone() else {
             return;
         };
         let weak = Arc::downgrade(&self.inner);
-        let last = Mutex::new(f64::NEG_INFINITY);
+        let page = Weak::clone(&weak);
+        let pause = ReloadPause::new(&self.inner.host, move |scope| {
+            let Some(inner) = page.upgrade() else {
+                return true;
+            };
+            let own = inner.live().scope.clone();
+            if own.as_ref() == Some(scope) {
+                Inner::start_fresh(&inner, false);
+            }
+            true
+        });
         cache.watch(move |change| {
             let Some(inner) = weak.upgrade() else {
                 return false;
             };
-            let (scope, named) = match change {
-                swiftly_cache::CacheChange::ListsStale(s) => (s, true),
-                swiftly_cache::CacheChange::ItemsChanged(s, ids) => {
-                    (s, ids.contains(&inner.item.id))
+            // The titles an event names come right after this (`ItemsChanged`): one message, one load.
+            if let swiftly_cache::CacheChange::ListsStale(scope) = change {
+                let own = inner.live().scope.clone();
+                if own.as_ref() == Some(scope) {
+                    pause.heard(scope);
                 }
-                swiftly_cache::CacheChange::ScopeDropped(_)
-                | swiftly_cache::CacheChange::WatchlistChanged(_) => return true,
-            };
-            let own = inner.live().scope.clone();
-            let now = inner.host.clock.now();
-            let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
-            if named && own.as_ref() == Some(scope) && now - *last >= 3.0 {
-                *last = now;
-                drop(last);
-                Inner::start_fresh(&inner, false);
             }
             true
         });
@@ -1199,6 +1214,8 @@ impl<T: HttpTransport + 'static> Inner<T> {
         };
         let jelly = live.client.clone();
         let switch = live.switch;
+        live.load += 1;
+        let load = live.load;
         // What the account offers is remembered under the key of the account, as everything else kept for it is.
         let offering = crate::offered::Whose::new(
             live.scope.as_ref().map_or("", |scope| scope.0.as_str()),
@@ -1253,12 +1270,28 @@ impl<T: HttpTransport + 'static> Inner<T> {
             }
             live.title_answered = true;
             match answer {
-                Ok(fresh) => {
+                // A later load has answered already. That this one got through as well still ends the error of the page.
+                Ok(_) if live.title_from.after(load) => {
+                    if all {
+                        live.versions_failed = false;
+                        live.title_failure = None;
+                    }
+                    inner.publish(&mut live, false);
+                    return;
+                }
+                Err(_) if live.title_from.after(load) => return,
+                Ok(mut fresh) => {
+                    live.title_from.by(load);
+                    let outdated = live.marks.watched.outdates(load);
+                    let (watched, on_list) = live.marks.over(&mut fresh, load);
+                    live.watched = watched;
+                    live.watchlist = crate::series::WatchlistState::from_flag(on_list);
                     if let Some((cache, _, ticket)) = &remembered {
                         cache.write_title(ticket, &fresh);
                     }
-                    // The start of Play takes this copy instead of asking for the title again.
-                    if let Some(who) = &who_item {
+                    // The start of Play takes this copy instead of asking for the title again. Not one from before a press on
+                    // "Gesehen": its resume point is out of date.
+                    if let Some(who) = who_item.as_ref().filter(|_| !outdated) {
                         crate::prefetch::remember_item(who, &fresh, inner.host.clock.now());
                     }
                     live.fresh = Some(fresh);
@@ -1277,11 +1310,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 }
                 Err(_) => {}
             }
-            if live.fresh.is_some() {
-                let data = live.fresh.as_ref().and_then(|f| f.user_data.clone());
-                live.watchlist = crate::series::WatchlistState::from_data(data.as_ref());
-                live.watched = data.as_ref().and_then(|d| d.played).unwrap_or(false);
-            } else if live.watchlist == crate::series::WatchlistState::Loading {
+            if live.watchlist == crate::series::WatchlistState::Loading {
                 // The fresh title failed: fall back to what the list knew rather than stay unknown.
                 live.watchlist =
                     crate::series::WatchlistState::from_data(inner.item.user_data.as_ref());
@@ -1299,6 +1328,13 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 Some(p) => Ok(Some((**p).clone())),
                 None => c.plan(&inner.item.id, bitrate, None).await,
             };
+            let mut live = inner.live();
+            if live.switch != switch || live.plan_from.after(load) {
+                return;
+            }
+            if planned.is_ok() {
+                live.plan_from.by(load);
+            }
             if local.is_none()
                 && let (Some(who), Ok(Some(plan))) = (&who, &planned)
             {
@@ -1311,10 +1347,6 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     plan,
                     inner.host.clock.now(),
                 );
-            }
-            let mut live = inner.live();
-            if live.switch != switch {
-                return;
             }
             // The plan is replaced even by "none" (a refresh asks again), the page shows the
             // proof row once it is answered. A copy on the device keeps standing in for it.
@@ -1357,8 +1389,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 .await;
                 {
                     let mut live = inner.live();
-                    if live.switch != switch {
+                    if live.switch != switch || live.lists_from.after(load) {
                         return;
+                    }
+                    if similar.is_ok() {
+                        live.lists_from.by(load);
                     }
                     live.collections = collections;
                     live.watchers = watchers;
@@ -1378,7 +1413,10 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 if crate::offered::version(&offering) != seen {
                     let fresh = client.collection_rails(&offering, &own).await;
                     let mut live = inner.live();
-                    if live.switch == switch && live.collections != fresh {
+                    if live.switch == switch
+                        && !live.lists_from.after(load)
+                        && live.collections != fresh
+                    {
                         live.collections = fresh;
                         inner.publish(&mut live, false);
                     }
@@ -1424,6 +1462,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
             return;
         };
         live.toggle_error = None;
+        let shown = match (watchlist, live.watchlist) {
+            (false, _) => live.watched,
+            (true, crate::series::WatchlistState::Loading) => !on,
+            (true, state) => state == crate::series::WatchlistState::On,
+        };
+        let press = live.marks.of(watchlist).pressed(on, shown);
         if watchlist {
             live.watchlist = crate::series::WatchlistState::from_flag(on);
         } else {
@@ -1449,27 +1493,44 @@ impl<T: HttpTransport + 'static> Inner<T> {
         let inner = Arc::clone(self);
         self.host.spawner.spawn(Box::pin(async move {
             let done = client.set_flag(&id, on, watchlist).await;
-            // The stored title follows, else a page opened without the server says "Merken" again (F-443).
-            if let (true, Some((ticket, cache))) = (done.is_ok(), &stored)
-                && let Some(mut title) = cache.read_title(ticket.scope(), &id)
-            {
-                title.user_data.get_or_insert_default().is_favorite = Some(on);
-                cache.write_title(ticket, &title);
-            }
             if let Some(who) = &who {
                 // Again once the server has the new state: a start in between must not have put the old one back.
                 crate::prefetch::forget(who, &id);
             }
             let mut live = inner.live();
-            if live.switch != switch {
+            // What the page shows now and what the server has; `None`: another account is on the page.
+            let marks = (live.switch == switch).then(|| {
+                let load = live.load;
+                let mark = live.marks.of(watchlist);
+                let shows = match &done {
+                    Ok(()) => mark.taken(press, on, load),
+                    Err(_) => mark.refused(press),
+                };
+                (shows, mark.server())
+            });
+            // The stored title follows, else a page opened without the server says "Merken" again (F-443). Under the lock: an
+            // older answer that comes in at the same time stores the title as well.
+            if let (true, Some((ticket, cache))) = (done.is_ok(), &stored)
+                && let Some(mut title) = cache.read_title(ticket.scope(), &id)
+            {
+                let server = marks.map_or(on, |(_, server)| server);
+                title.user_data.get_or_insert_default().is_favorite = Some(server);
+                cache.write_title(ticket, &title);
+            }
+            let Some((shows, server)) = marks else {
                 return;
+            };
+            if watchlist && let Some(fresh) = live.fresh.as_mut() {
+                fresh.user_data.get_or_insert_default().is_favorite = Some(server);
+            }
+            match shows {
+                Some(on) if watchlist => {
+                    live.watchlist = crate::series::WatchlistState::from_flag(on);
+                }
+                Some(on) => live.watched = on,
+                None => {}
             }
             if let Err(e) = done {
-                if watchlist {
-                    live.watchlist = crate::series::WatchlistState::from_flag(!on);
-                } else {
-                    live.watched = !on;
-                }
                 // The failure is said on the page (the hint strip), not only kept for hosts that look for it.
                 let said = inner.words.error(&e);
                 live.toggle_error = Some(said.clone());
@@ -1694,6 +1755,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             let data = self.item.user_data.clone();
             live.watched = data.as_ref().and_then(|d| d.played).unwrap_or(false);
             live.watchlist = crate::series::WatchlistState::Loading;
+            live.marks = PressedMarks::default();
             self.publish(&mut live, false);
         }
         self.start_fresh(true);

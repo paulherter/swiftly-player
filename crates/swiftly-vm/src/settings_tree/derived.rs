@@ -24,9 +24,11 @@ pub enum Quality {
 }
 
 impl Quality {
-    const PRESETS: [Quality; 5] = [
+    const PRESETS: [Quality; 7] = [
         Quality::Original,
         Quality::Automatic,
+        Quality::Mbit(80),
+        Quality::Mbit(40),
         Quality::Mbit(20),
         Quality::Mbit(8),
         Quality::Mbit(4),
@@ -79,7 +81,7 @@ impl Quality {
         }
     }
 
-    /// [`Self::options`] plus the current value when it is none of the presets (a limit of 40 or 80 stays selectable).
+    /// [`Self::options`] plus the current value when it is none of the presets (a stored limit stays selectable).
     pub fn options_with(can_convert: bool, current: Quality) -> Vec<Quality> {
         let mut all = Self::options(can_convert);
         if !all.contains(&current) {
@@ -121,8 +123,8 @@ pub struct SkipPair {
 }
 
 impl SkipPair {
-    /// The offered pairs.
-    pub const PRESETS: [SkipPair; 3] = [
+    /// The offered pairs. 10/30 was the default up to 1.1.1, 60 s its longest skip.
+    pub const PRESETS: [SkipPair; 6] = [
         SkipPair {
             back: 10,
             forward: 10,
@@ -134,6 +136,18 @@ impl SkipPair {
         SkipPair {
             back: 5,
             forward: 15,
+        },
+        SkipPair {
+            back: 10,
+            forward: 30,
+        },
+        SkipPair {
+            back: 30,
+            forward: 30,
+        },
+        SkipPair {
+            back: 60,
+            forward: 60,
         },
     ];
 

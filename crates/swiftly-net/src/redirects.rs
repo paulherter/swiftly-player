@@ -4,14 +4,17 @@
 //! * At most [`MAX_REDIRECTS`]. 303 turns every request into a GET without content, 301 and 302 only a POST; 307 and 308
 //!   keep method and content. A PATCH is never followed.
 //! * The own server that sends http on to https keeps the POST at 301 and 302 as well: an account may stay at the http
-//!   address, and a playback report that arrives as a GET is none.
+//!   address, and a playback report that arrives as a GET is none. A request with [`HttpRequest::keep_method`] goes along
+//!   there too; wherever else its method would change, the 3xx answer is the result.
 //! * Content goes to the own server ([`same_server`]) only, and never from https to http: the 3xx answer is the result then.
 //! * A request without the transport's cookie store ([`HttpRequest::no_stored_cookies`]) takes along what the own server set on
 //!   this way, and the answer names it too. Another server's cookies are never taken over.
 //! * One time limit for the whole way: from the first redirect on, what is left of the request's own timeout, or of the
 //!   transport's.
-//! * Another server gets none of the headers but `Accept`, `Content-Type`, `Range` and `User-Agent`, and the address without
-//!   the values the request signed in with ([`SignIn`]). Once the way led there, nothing comes back for the own server either.
+//! * Another server gets none of the headers but `Accept`, `Content-Type`, `Range` and `User-Agent`, these with the
+//!   app's own value also where the user set an own header of that name, and the address without
+//!   the values the request signed in with ([`SignIn`]). Once the way led there, nothing comes back for the own server either,
+//!   and the answer says so ([`HttpResponse::elsewhere`]).
 
 use std::future::Future;
 use std::pin::pin;
@@ -40,6 +43,8 @@ pub trait HopAnswer {
     fn location(&self) -> Option<&str>;
     /// The address that answered, for a transport that does not name it.
     fn answered_from(&mut self, _url: Url) {}
+    /// The way led over another server.
+    fn led_elsewhere(&mut self) {}
     /// The header fields, where the answer is handed on to whoever asked.
     fn fields(&mut self) -> Option<&mut Vec<(String, String)>> {
         None
@@ -56,6 +61,9 @@ impl HopAnswer for HttpResponse {
     fn answered_from(&mut self, url: Url) {
         self.url.get_or_insert(url);
     }
+    fn led_elsewhere(&mut self) {
+        self.elsewhere = true;
+    }
     fn fields(&mut self) -> Option<&mut Vec<(String, String)>> {
         Some(&mut self.headers)
     }
@@ -70,6 +78,9 @@ impl HopAnswer for HttpStream {
     }
     fn answered_from(&mut self, url: Url) {
         self.url.get_or_insert(url);
+    }
+    fn led_elsewhere(&mut self) {
+        self.elsewhere = true;
     }
     fn fields(&mut self) -> Option<&mut Vec<(String, String)>> {
         Some(&mut self.headers)
@@ -133,17 +144,13 @@ where
             .then(|| answer.location().and_then(|l| current.url.join(l).ok()))
             .flatten();
         let Some(mut next) = next.filter(|_| !current.no_redirects) else {
-            if hop > 0 {
-                answer.answered_from(current.url);
-            }
-            return Ok(answer);
+            return Ok(ended(answer, hop, current.url, elsewhere));
         };
         let vouched = vouched(&next);
         let own = !elsewhere && same_server(&current.url, &next, vouched);
-        // Whoever asked for the 3xx instead of another method ([`HttpRequest::keep_method`]) gets it as ever.
+        // On its own way to https a POST stays one, so [`HttpRequest::keep_method`] has nothing to refuse there.
         let to_https = own && current.url.scheme() == "http" && next.scheme() == "https";
-        let turns = becomes_get(status, current.method)
-            && (status == 303 || current.keep_method || !to_https);
+        let turns = becomes_get(status, current.method) && (status == 303 || !to_https);
         let leaves_https = current.url.scheme() == "https" && next.scheme() == "http";
         // A sign-in session never turns its POST into a GET, and content stays with the own server.
         if (current.keep_method && turns)
@@ -151,10 +158,7 @@ where
             || (with_content && leaves_https)
             || (current.body.is_some() && !turns && !own)
         {
-            if hop > 0 {
-                answer.answered_from(current.url);
-            }
-            return Ok(answer);
+            return Ok(ended(answer, hop, current.url, elsewhere));
         }
         // Only http(s) targets: a redirect to file:, ftp: and the like is refused outright.
         if !matches!(next.scheme(), "http" | "https") {
@@ -177,6 +181,17 @@ where
     Err(ErrorKind::Network {
         code: url_error::TOO_MANY_REDIRECTS,
     })
+}
+
+/// The answer at the end of the way, `hop` redirects after the first address.
+fn ended<A: HopAnswer>(mut answer: A, hop: usize, at: Url, elsewhere: bool) -> A {
+    if hop > 0 {
+        answer.answered_from(at);
+    }
+    if elsewhere {
+        answer.led_elsewhere();
+    }
+    answer
 }
 
 /// What the own server set on the way of one request: name and whole `Set-Cookie` value, the newer one of a name.
@@ -327,6 +342,7 @@ fn redirect(mut from: HttpRequest, next: Url, drop_body: bool, vouched: bool) ->
         from.body = None;
     }
     if !same_server(&from.url, &next, vouched) {
+        from.leave_own_headers();
         from.headers.retain(|(n, _)| {
             let n = n.to_ascii_lowercase();
             matches!(n.as_str(), "accept" | "range" | "user-agent")
@@ -390,6 +406,32 @@ mod tests {
             true,
         );
         assert!(r.header("Authorization").is_none());
+    }
+
+    /// An own header under a name the app uses, too, is for the own server: another one gets the app's value, or none.
+    #[test]
+    fn an_own_header_never_stands_in_for_the_apps_elsewhere() {
+        let go = |r: HttpRequest, to: &str| redirect(r, Url::parse(to).expect("url"), false, true);
+        for usual in [None, Some("app/1")] {
+            let mut r = HttpRequest::new(Method::Get, Url::parse("https://a.test/x").expect("url"));
+            if let Some(usual) = usual {
+                r.set_header("User-Agent", usual);
+            }
+            // Twice, as two layers of the app do.
+            r.set_own_header("user-agent", "made-up");
+            r.set_own_header("user-agent", "made-up");
+            let r = go(r, "https://a.test/y");
+            assert_eq!(r.header("User-Agent"), Some("made-up"));
+            let r = go(r, "https://b.test/x");
+            assert_eq!(r.header("User-Agent"), usual);
+            // Back at the own one it stays so.
+            assert_eq!(go(r, "https://a.test/z").header("User-Agent"), usual);
+        }
+        // What the app sets afterwards is its own.
+        let mut r = HttpRequest::new(Method::Get, Url::parse("https://a.test/x").expect("url"));
+        r.set_own_header("Range", "bytes=1-");
+        r.set_header("Range", "bytes=5-");
+        assert_eq!(go(r, "https://b.test/x").header("Range"), Some("bytes=5-"));
     }
 
     /// `URLSession` joins the fields of an answer with commas; a date has one inside.

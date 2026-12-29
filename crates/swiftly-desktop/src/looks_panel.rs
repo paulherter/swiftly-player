@@ -130,6 +130,10 @@ pub(crate) fn effects_title(look: &Look) -> &'static str {
 /// The clock of the season windows. `SWIFTLY_LOOK_DATE` (unix seconds) stands in for it in the proof runs, like the
 /// Mac's `-lookDate`.
 pub(crate) fn now_seconds() -> f64 {
+    #[cfg(test)]
+    if let Some(t) = TEST_NOW.with(std::cell::Cell::get) {
+        return t;
+    }
     if let Some(t) = std::env::var("SWIFTLY_LOOK_DATE")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
@@ -139,6 +143,12 @@ pub(crate) fn now_seconds() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The date of the season windows in a test of this thread; `None`: the clock.
+    pub(crate) static TEST_NOW: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
 }
 
 fn tappable(n: Node, key: &str) -> Node {

@@ -144,7 +144,7 @@ fn plan_is_stored_under_its_own_key() {
     assert!(!storage_key::ALL.contains(&storage_key::PLAN));
     assert_eq!(
         SupportPlan::ALL.map(SupportPlan::raw),
-        ["monthly", "lifetime", "tip"]
+        ["monthly", "yearly", "lifetime", "tip"]
     );
 }
 

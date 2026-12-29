@@ -8,26 +8,62 @@
 # The repositories hold only this version afterwards: `deb/`, `rpm/` and `arch/` are replaced as a whole, then
 # indexes and signatures are rebuilt with the repository key (secret SIGNIERSCHLUESSEL). The run stops if that
 # key is not the one already published as `swiftly.gpg`, so a wrong key can never lock out existing users.
+#
+# It runs by itself when a finished version is released, and by hand for one that is out already. Until 28.12.2026 it could only be
+# started by hand and nobody ever did: the sources stayed on 1.0.9 through 1.1.0 and 1.1.1. A pre-release never gets here, and a
+# release without Linux files (an Android-only one) leaves the sources as they are. They never go back to an older version.
 
 name: Linux-Quellen
 
 on:
+  release:
+    types: [released]
   workflow_dispatch:
     inputs:
       fassung:
-        description: 'Fassung, z. B. 1.1.0 (die Veroeffentlichung v<Fassung> muss die drei Linux-Dateien enthalten)'
+        description: 'Fassung, z. B. 1.1.1 (die Veroeffentlichung v<Fassung> muss die drei Linux-Dateien enthalten)'
         required: true
-        default: '1.1.1'
 
 permissions:
   contents: write
 
+concurrency:
+  group: linux-quellen
+
 jobs:
+  fassung:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    outputs:
+      wert: ${{ steps.f.outputs.wert }}
+    env:
+      GEWUENSCHT: ${{ github.event.inputs.fassung }}
+      MARKE: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fassung bestimmen
+        id: f
+        run: |
+          f="${GEWUENSCHT:-${MARKE#v}}"
+          printf '%s' "$f" | grep -Eq '^[0-9]+(\.[0-9]+){2,3}$' || { echo "::error::Fassung muss x.y.z sein, nicht '$f'"; exit 1; }
+          da=$(gh release view "v$f" -R "$GITHUB_REPOSITORY" --json assets,isPrerelease -q 'if .isPrerelease then "PRERELEASE" else .assets[].name end')
+          [ "$da" != PRERELEASE ] || { echo "::error::v$f ist eine Beta, die Quellen bekommen nur fertige Fassungen"; exit 1; }
+          fehlt=""
+          for d in "swiftly-jellyfin_${f}_amd64.deb" "swiftly-jellyfin-${f}-1.x86_64.rpm" "swiftly-player-${f}-linux-x64.tar.gz" SHA256SUMS; do
+            printf '%s\n' "$da" | grep -qxF -e "$d" || fehlt="$fehlt $d"
+          done
+          if [ -z "$fehlt" ]; then echo "wert=$f" >> "$GITHUB_OUTPUT"
+          elif [ -z "$GEWUENSCHT" ] && ! printf '%s\n' "$da" | grep -qE '\.(deb|rpm)$|linux-x64'; then
+            echo "::notice::v$f hat keine Linux-Dateien, die Quellen bleiben, wie sie sind"
+          else echo "::error::in v$f fehlt:$fehlt"; exit 1; fi
+
   arch:
+    needs: fassung
+    if: ${{ needs.fassung.outputs.wert != '' }}
     runs-on: ubuntu-24.04
     container: archlinux:base-devel
     env:
-      FASSUNG: ${{ github.event.inputs.fassung }}
+      FASSUNG: ${{ needs.fassung.outputs.wert }}
       SCHLUESSEL: ${{ secrets.SIGNIERSCHLUESSEL }}
     steps:
       - name: Werkzeuge
@@ -35,9 +71,8 @@ jobs:
           pacman -Syu --noconfirm --needed git curl gnupg
           useradd -m bauer
 
-      - name: Fassung pruefen
+      - name: Schluessel da
         run: |
-          printf '%s' "$FASSUNG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::Fassung muss x.y.z sein"; exit 1; }
           [ -n "$SCHLUESSEL" ] || { echo "::error::Kein SIGNIERSCHLUESSEL hinterlegt."; exit 1; }
 
       # The package is packed from the release tarball with the layout of the .deb and .rpm.
@@ -47,6 +82,8 @@ jobs:
           cd /work/pb
           base="https://github.com/paulherter/swiftly-player/releases/download/v${FASSUNG}"
           curl -fsSL -o "swiftly-player-${FASSUNG}-linux-x64.tar.gz" "$base/swiftly-player-${FASSUNG}-linux-x64.tar.gz"
+          curl -fsSL -o /work/SHA256SUMS "$base/SHA256SUMS"
+          grep -F "  swiftly-player-${FASSUNG}-linux-x64.tar.gz" /work/SHA256SUMS | sha256sum -c -
           curl -fsSL -o LICENSE "https://raw.githubusercontent.com/paulherter/swiftly-player/v${FASSUNG}/LICENSE"
           curl -fsSL -o THIRD-PARTY-NOTICES.md "https://raw.githubusercontent.com/paulherter/swiftly-player/v${FASSUNG}/THIRD-PARTY-NOTICES.md"
           s1=$(sha256sum "swiftly-player-${FASSUNG}-linux-x64.tar.gz" | cut -d' ' -f1)
@@ -112,9 +149,9 @@ jobs:
 
   quellen:
     runs-on: ubuntu-24.04
-    needs: arch
+    needs: [fassung, arch]
     env:
-      FASSUNG: ${{ github.event.inputs.fassung }}
+      FASSUNG: ${{ needs.fassung.outputs.wert }}
       SCHLUESSEL: ${{ secrets.SIGNIERSCHLUESSEL }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -123,9 +160,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils createrepo-c rpm gnupg
 
-      - name: Fassung pruefen
+      - name: Schluessel da
         run: |
-          printf '%s' "$FASSUNG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::Fassung muss x.y.z sein"; exit 1; }
           [ -n "$SCHLUESSEL" ] || { echo "::error::Kein SIGNIERSCHLUESSEL hinterlegt."; exit 1; }
 
       - uses: actions/checkout@v4
@@ -142,8 +178,13 @@ jobs:
         run: |
           mkdir -p neu
           gh release download "v${FASSUNG}" -R "$GITHUB_REPOSITORY" -D neu \
-            -p "swiftly-jellyfin_${FASSUNG}_amd64.deb" -p "swiftly-jellyfin-${FASSUNG}-1.x86_64.rpm"
+            -p "swiftly-jellyfin_${FASSUNG}_amd64.deb" -p "swiftly-jellyfin-${FASSUNG}-1.x86_64.rpm" -p SHA256SUMS
+          ( cd neu && grep -E '\.(deb|rpm)$' SHA256SUMS | sha256sum -c - )
           ls -la neu
+          drin=$(dpkg-deb -f neu/*.deb Version)
+          [ "$drin" = "$FASSUNG" ] || { echo "::error::Im deb steht $drin, nicht $FASSUNG"; exit 1; }
+          alt=$(sed -n 's/^Version: //p' seite/deb/Packages | sort -V | tail -1)
+          dpkg --compare-versions "$drin" ge "${alt:-0}" || { echo "::error::Die Quellen haben schon $alt, $drin waere ein Rueckschritt"; exit 1; }
 
       - name: Schluessel einlesen und mit dem veroeffentlichten vergleichen
         run: |
@@ -182,3 +223,14 @@ jobs:
           git add -A
           git commit -m "Linux repositories ${FASSUNG}"
           git push origin HEAD:gh-pages
+
+      # What people get, not what was pushed: Pages takes a few minutes.
+      - name: Nachsehen, was die Quelle anbietet
+        run: |
+          seite="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
+          for i in $(seq 30); do
+            da=$(curl -fsSL "$seite/deb/Packages?$i" | sed -n 's/^Version: //p' | sort -V | tail -1) || da=nichts
+            [ "$da" != "$FASSUNG" ] || { echo "$seite bietet $da an"; exit 0; }
+            sleep 30
+          done
+          echo "::error::$seite bietet nach 15 Minuten noch $da an, nicht $FASSUNG"; exit 1

@@ -2,6 +2,7 @@
 //! show the session state, disconnect. The page talks to [`SeerrLink`]; the demo uses [`ScriptedSeerr`], the real app
 //! [`LiveSeerr`] over `swiftly-seerr` (the session is kept per server in `settings.json` under `seerr|<server>` and travels with the settings sync, never the password).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use swiftly_jellyfin::OwnHeader;
 use swiftly_net::ErrorKind;
@@ -31,6 +32,9 @@ impl swiftly_net::HttpTransport for Shared {
 pub struct SeerrConn {
     /// A session is stored.
     pub connected: bool,
+    /// The Swiftly Engine answers itself with the account's own token: no connection a person made, so none to end, only
+    /// "Adresse ändern" for a Seerr of one's own.
+    pub by_engine: bool,
     /// Its address.
     pub address: String,
     /// "Aktiv", "Sitzung abgelaufen" or "Seerr nicht erreichbar" (empty until looked up).
@@ -71,7 +75,7 @@ pub trait SeerrLink {
         password: &str,
         headers: Vec<(String, String)>,
     );
-    /// "Adresse ändern": the core asks for the address again.
+    /// "Adresse ändern": the core asks for the address again. What the Swiftly Engine answers itself goes on meanwhile.
     fn edit_address(&self) {}
     /// Removes the stored session (nothing changes at Seerr itself).
     fn disconnect(&self);
@@ -90,6 +94,11 @@ pub trait SeerrLink {
     }
     /// Keeps the mode (`seerrModus` + the server's suffix, synced with the profile).
     fn set_mode(&self, _mode: SeerrMode) {}
+    /// Whether the settings show anything of requests: not at a Swiftly Engine where they do not work, or that has not answered yet
+    /// ([`Core::requests_in_settings`]).
+    fn offered(&self) -> bool {
+        true
+    }
     /// Automatic mode's one sign-in: the address when the core asked for it, the password when none is stored.
     fn sign_in_auto(&self, _address: &str, _password: &str) {}
 }
@@ -108,6 +117,8 @@ pub struct SeerrStatus {
     pub setup: SeerrSetupInfo,
     /// The active account has a plex.tv token, so "Mit Plex" is offered.
     pub plex: bool,
+    /// The form stands in place of the connection the Swiftly Engine answers itself, until a sign-in there worked.
+    pub changing: bool,
 }
 
 impl SeerrStatus {
@@ -241,6 +252,7 @@ impl SeerrLink for ScriptedSeerr {
             error: conn.error,
             setup: self.form(),
             plex: self.plex,
+            changing: false,
         })
     }
     fn mode(&self) -> SeerrMode {
@@ -287,6 +299,7 @@ impl SeerrLink for ScriptedSeerr {
             *known = Some(at.clone());
             *s = SeerrConn {
                 connected: true,
+                by_engine: false,
                 address: at,
                 session: swiftly_l10n::tr("Aktiv").into(),
                 busy: false,
@@ -318,9 +331,11 @@ pub struct LiveSeerr {
 /// One opening of the core's screen.
 struct Setup {
     vm: Arc<SeerrSetupVm<Shared, NoCookies>>,
-    opened: Arc<std::sync::atomic::AtomicBool>,
+    opened: Arc<AtomicBool>,
     /// The account has a plex.tv token (read once: the page asks every frame).
     plex: bool,
+    /// "Adresse ändern" next to what the Swiftly Engine answers itself. Opening the page again takes it back.
+    changing: Arc<AtomicBool>,
 }
 
 impl LiveSeerr {
@@ -339,6 +354,9 @@ impl LiveSeerr {
 
     /// Shows the stored session as connected and asks Seerr in the background whether it still works.
     fn check(&self, stored: Option<SeerrAccess>) {
+        if LiveSeerr::engine_answers(&self.core, &self.now) {
+            return;
+        }
         let Some(access) = stored else { return };
         REFUSED.store(false, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut s) = self.now.lock() {
@@ -362,6 +380,31 @@ impl LiveSeerr {
         });
     }
 
+    /// At a Swiftly Engine that said whether it has requests, nothing else is asked: off, nothing is connected, and no stored
+    /// session or password is tried or given up; on, the Engine takes the account's own token. `false`: the stored session counts.
+    fn engine_answers(core: &crate::live::Core, out: &Mutex<SeerrConn>) -> bool {
+        let conn = if !core.requests_offered() {
+            SeerrConn::default()
+        } else if let Some(own) = core.seerr_at_engine() {
+            SeerrConn {
+                connected: true,
+                by_engine: true,
+                address: own.address,
+                session: session_word(SeerrSessionState::Valid).into(),
+                ..SeerrConn::default()
+            }
+        } else {
+            return false;
+        };
+        REFUSED.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut s) = out.lock()
+            && !s.busy
+        {
+            *s = conn;
+        }
+        true
+    }
+
     /// The active account and the session to go on with, read now. `None`: another account is active (it has its own
     /// check), or this one is not signed in to Seerr any more, and then nothing is shown as connected.
     fn still(
@@ -382,6 +425,17 @@ impl LiveSeerr {
         Some((account, stored?))
     }
 
+    /// At a Swiftly Engine that offers requests, a Seerr of one's own is asked whether its session is still good, without a page:
+    /// refused, the Engine answers from then on. Asked again until there was an answer.
+    pub(crate) async fn prove(core: &Arc<crate::live::Core>) {
+        core.seerr_start.wait().await;
+        if core.seerr_unproven().is_none() {
+            return;
+        }
+        let owner = core.active_entry().map(|e| e.key);
+        let _ = LiveSeerr::check_once(core, owner.as_deref(), &Mutex::default()).await;
+    }
+
     /// Asks about the stored session once and shows the answer. `false`: another session was stored meanwhile, nothing of
     /// the answer was kept.
     async fn check_once(
@@ -389,6 +443,9 @@ impl LiveSeerr {
         owner: Option<&str>,
         out: &Mutex<SeerrConn>,
     ) -> bool {
+        if LiveSeerr::engine_answers(core, out) {
+            return true;
+        }
         // Not moved at the start (no answer then): tried again here, without a word.
         let moved = match crate::seerr_start::Move::needed(core) {
             Some(job) => job.run().await,
@@ -412,22 +469,40 @@ impl LiveSeerr {
         let account = account.filter(|e| e.kind != swiftly_jellyfin::ServerKind::Plex);
         let config = LiveSeerr::config_of(core);
         // Behind the start's decision: a session whose Seerr is on https is not asked about over http.
-        let end = swiftly_seerr::auto_sign_in(
+        let media_user = account
+            .as_ref()
+            .and_then(|e| core.seerr_media_user(e))
+            .unwrap_or_default();
+        let (end, whose) = swiftly_seerr::auto_sign_in_for(
             &crate::seerr_start::Seated::of(core),
             &NoCookies,
             &access.address,
             account.as_ref().map_or("", |e| e.name.as_str()),
+            &media_user,
             Some(access.clone()),
             || {
                 let e = account.as_ref()?;
-                // Not over http when the media server is on https, unless a person typed the address.
-                swiftly_seerr::may_sign_in_by_itself(
-                    Some(&e.server),
-                    config.as_ref(),
-                    &access.address,
-                )
-                .then(|| core.seerr_password(&e.server, &e.name))
-                .flatten()
+                // A Seerr account of its own: the page asks, instead of another account taking its place.
+                if core.seerr_own_account(e, &access.address) {
+                    return None;
+                }
+                // Not over http when the media server is on https, unless a person typed the address. Next to a Swiftly
+                // Engine only to the Engine or a typed address.
+                let may = if core.lives_at_engine(e) {
+                    swiftly_seerr::may_sign_in_at_engine(
+                        &e.server,
+                        config.as_ref(),
+                        &access.address,
+                    )
+                } else {
+                    swiftly_seerr::may_sign_in_by_itself(
+                        Some(&e.server),
+                        config.as_ref(),
+                        &access.address,
+                    )
+                };
+                may.then(|| core.seerr_password(&e.server, &e.name))
+                    .flatten()
             },
             // The person's own headers for Seerr: without them a gateway in front refuses, and the password would be deleted.
             &access.headers,
@@ -439,6 +514,9 @@ impl LiveSeerr {
             Some((_, now)) if now != access => return false,
             Some(_) => {}
         }
+        if let Some(e) = &account {
+            core.seerr_owner_learn(e, whose);
+        }
         let refused = !matches!(
             &end,
             swiftly_seerr::AutoSignIn::SignedIn(_) | swiftly_seerr::AutoSignIn::Unreachable
@@ -446,21 +524,36 @@ impl LiveSeerr {
         let (word, shown) = match end {
             swiftly_seerr::AutoSignIn::SignedIn(a) => {
                 if a != access {
-                    core.seerr_set(Some(&a));
+                    core.seerr_set_by_app(&a);
                 }
+                core.seerr_engine.heard(&a, true);
                 (swiftly_l10n::tr("Aktiv"), a.address)
             }
             swiftly_seerr::AutoSignIn::Refused => {
                 if let Some(e) = &account {
                     core.seerr_password_forget(&e.server, &e.name);
                 }
-                (session_word(SeerrSessionState::Invalid), access.address)
+                (
+                    session_word(SeerrSessionState::Invalid),
+                    access.address.clone(),
+                )
             }
-            swiftly_seerr::AutoSignIn::Unreachable => {
-                (session_word(SeerrSessionState::Unreachable), access.address)
-            }
-            _ => (session_word(SeerrSessionState::Invalid), access.address),
+            swiftly_seerr::AutoSignIn::Unreachable => (
+                session_word(SeerrSessionState::Unreachable),
+                access.address.clone(),
+            ),
+            _ => (
+                session_word(SeerrSessionState::Invalid),
+                access.address.clone(),
+            ),
         };
+        if refused {
+            core.seerr_engine.heard(&access, false);
+            // Next to a Swiftly Engine that has requests, that one answers now; the stored connection stays.
+            if LiveSeerr::engine_answers(core, out) {
+                return true;
+            }
+        }
         REFUSED.store(refused, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut s) = out.lock() {
             s.session = word.into();
@@ -489,8 +582,13 @@ impl LiveSeerr {
 
     /// Takes over what the core's screen ended with: a found or typed address for the server, a dropped one, the session.
     /// A session on http the opened page moved or gave up goes as at the start: the settings sync is not told, and the
-    /// screens built with it do not go on over http.
-    fn keep(core: &crate::live::Core, vm: &SeerrSetupVm<Shared, NoCookies>, key: &str) {
+    /// screens built with it do not go on over http. `by_hand`: a person signed in, the page did not just open.
+    fn keep(
+        core: &crate::live::Core,
+        vm: &SeerrSetupVm<Shared, NoCookies>,
+        key: &str,
+        by_hand: bool,
+    ) {
         use swiftly_settings::{KeyValueStore, Value};
         let info = vm.info();
         if let Some(json) = info.server_config {
@@ -499,7 +597,8 @@ impl LiveSeerr {
         if info.forget_server_config {
             crate::store::logged(key, core.settings.remove(key));
         }
-        if info.forget_session {
+        // Opened with the Engine's own session: a refusal there says nothing about the stored one.
+        if info.forget_session && core.seerr_at_engine().is_none() {
             core.seerr_drop();
         }
         if let Some((old, end)) = vm.left() {
@@ -507,11 +606,14 @@ impl LiveSeerr {
         }
         if let Some(access) = vm.connection()
             && core.seerr_stored().as_ref() != Some(&access)
+            && !core.seerr_is_engines(&access)
         {
             if info.moved {
                 core.seerr_moved(&access);
-            } else {
+            } else if by_hand {
                 core.seerr_set(Some(&access));
+            } else {
+                core.seerr_set_by_app(&access);
             }
         }
     }
@@ -535,6 +637,7 @@ impl LiveSeerr {
         if let Ok(mut s) = now.lock() {
             *s = SeerrConn {
                 connected: true,
+                by_engine: core.seerr_is_engines(&access),
                 address: access.address,
                 session: fresh_session_word(&core.settings).into(),
                 busy: false,
@@ -550,10 +653,25 @@ impl SeerrLink for LiveSeerr {
         let setup = g.as_ref()?;
         let conn = self.state();
         let form = setup.vm.info();
+        let opened = setup.opened.load(Ordering::SeqCst);
+        let mut info = setup.vm.link_info();
+        // Nobody types a password for an address the page does not show: it stands in the line above the field.
+        if info.asks_password
+            && let Some(address) = &info.address
+        {
+            info.detail = Some(match info.detail.take() {
+                Some(why) => format!("{why} {address}"),
+                None => address.clone(),
+            });
+        }
         Some(SeerrStatus {
-            info: setup.vm.link_info(),
-            opened: setup.opened.load(std::sync::atomic::Ordering::Relaxed),
+            info,
+            opened,
             error: form.error.clone().or(conn.error),
+            // Over as soon as a Seerr of one's own took over. Asked for while the page was still looking, it waits for that.
+            changing: conn.by_engine
+                && (!opened || form.phase != SetupPhase::Connected)
+                && setup.changing.load(Ordering::SeqCst),
             setup: form,
             plex: setup.plex,
         })
@@ -582,12 +700,14 @@ impl SeerrLink for LiveSeerr {
         );
         let vm = vm.with_sessions(self.core.seerr_start.sessions());
         let vm = Arc::new(vm.with_strict(self.core.strict_net().map(Shared)));
-        let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let opened = Arc::new(AtomicBool::new(false));
+        let changing = Arc::new(AtomicBool::new(false));
         if let Ok(mut g) = self.setup.lock() {
             *g = Some(Setup {
                 vm: Arc::clone(&vm),
                 opened: Arc::clone(&opened),
                 plex: self.core.plex_account_token().is_some(),
+                changing: Arc::clone(&changing),
             });
         }
         let owner = self.core.active_entry();
@@ -599,17 +719,24 @@ impl SeerrLink for LiveSeerr {
         self.core.spawn(async move {
             // Once more when the stored session changed while Seerr was answering (the silent move, another device).
             for _ in 0..2 {
-                let (account, stored) = core.seerr_now();
-                if account.as_ref().map(|e| &e.key) != owner.as_ref() {
+                let (account, _) = core.seerr_now();
+                if account.as_ref().map(|e| &e.key) != owner.as_ref() || !core.requests_offered() {
                     break;
                 }
+                let stored = core.seerr_access();
                 let config = LiveSeerr::config_of(&core);
                 let media = account.as_ref().map(|e| e.server.clone());
+                let engine = account.as_ref().is_some_and(|e| core.lives_at_engine(e));
+                // The core itself knows which requests a Swiftly Engine answers.
+                let own = account
+                    .as_ref()
+                    .is_some_and(|e| core.seerr_own_account(e, ""));
                 let auto_account = account.filter(|e| e.kind != swiftly_jellyfin::ServerKind::Plex);
+                let disconnected = core.seerr_disconnected();
                 let auto = {
                     let core = Arc::clone(&core);
                     move || {
-                        let e = auto_account?;
+                        let e = auto_account.filter(|_| !disconnected)?;
                         let password = core.seerr_password(&e.server, &e.name)?;
                         Some(SignInKind::Jellyfin {
                             user: e.name,
@@ -618,19 +745,30 @@ impl SeerrLink for LiveSeerr {
                     }
                 };
                 let read = stored.clone();
+                vm.set_engine(engine);
+                vm.set_own_account(own);
                 vm.start_linked(mode, media.as_deref(), true, config, stored, auto)
                     .await;
                 // What the page ended with counts only for the account and the session it was opened with.
-                let (account, stored) = core.seerr_now();
-                if account.map(|e| e.key) == owner && stored == read {
+                let account = core.seerr_now().0;
+                let still =
+                    core.seerr_access() == read && core.seerr_disconnected() == disconnected;
+                if account.map(|e| e.key) == owner && still {
                     let key = format!("seerrServer{}", core.seerr_suffix());
-                    LiveSeerr::keep(&core, &vm, &key);
+                    LiveSeerr::keep(&core, &vm, &key, false);
                     LiveSeerr::signed_in(&core, &vm, &now);
                     break;
                 }
             }
-            opened.store(true, std::sync::atomic::Ordering::Relaxed);
+            // Asked for while the page was still looking.
+            if changing.load(Ordering::SeqCst) {
+                vm.edit_address();
+            }
+            opened.store(true, Ordering::SeqCst);
         });
+    }
+    fn offered(&self) -> bool {
+        self.core.requests_in_settings()
     }
     fn sign_in_auto(&self, address: &str, password: &str) {
         let Some(vm) = self.screen() else {
@@ -664,7 +802,8 @@ impl SeerrLink for LiveSeerr {
             }
             if vm.connection().is_some() {
                 core.seerr_password_remember(&e.server, &e.name, &word);
-                LiveSeerr::keep(&core, &vm, &key);
+                core.seerr_own_account_set(&e, false);
+                LiveSeerr::keep(&core, &vm, &key, true);
                 LiveSeerr::signed_in(&core, &vm, &now);
             }
         });
@@ -718,7 +857,13 @@ impl SeerrLink for LiveSeerr {
                 {
                     core.seerr_password_remember(&e.server, &e.name, &password);
                 }
-                LiveSeerr::keep(&core, &vm, &key);
+                if let Some(e) = &account {
+                    // Another name's Jellyfin account is not this one's either.
+                    let others = way == SignInMethod::Jellyfin
+                        && !swiftly_seerr::is_account_name(&e.name, &name);
+                    core.seerr_own_account_set(e, way == SignInMethod::Local || others);
+                }
+                LiveSeerr::keep(&core, &vm, &key, true);
                 LiveSeerr::signed_in(&core, &vm, &now);
             }
             if let Ok(mut s) = now.lock() {
@@ -727,9 +872,12 @@ impl SeerrLink for LiveSeerr {
         });
     }
     fn edit_address(&self) {
-        if let Some(vm) = self.screen() {
-            vm.edit_address();
+        let Ok(g) = self.setup.lock() else { return };
+        let Some(setup) = g.as_ref() else { return };
+        if self.state().by_engine {
+            setup.changing.store(true, Ordering::SeqCst);
         }
+        setup.vm.edit_address();
     }
     fn look_up(&self) {
         let stored = self.core.seerr_stored();
@@ -745,10 +893,15 @@ impl SeerrLink for LiveSeerr {
         }
         if let Some(e) = self.core.active_entry() {
             self.core.seerr_password_forget(&e.server, &e.name);
+            self.core.seerr_own_account_forget(&e);
         }
         self.core.seerr_set(None);
         if let Ok(mut s) = self.now.lock() {
             *s = SeerrConn::default();
+        }
+        // A Swiftly Engine answers again from now on.
+        if LiveSeerr::engine_answers(&self.core, &self.now) {
+            self.open(self.mode());
         }
     }
 }

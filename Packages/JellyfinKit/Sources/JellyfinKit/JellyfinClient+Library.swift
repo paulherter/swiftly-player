@@ -51,6 +51,19 @@ extension JellyfinClient {
         }?["Id"] as? String
     }
 
+    /// The public TMDB address of a title's poster, `nil` when the server knows none: the first one in the server's list
+    /// of pictures (it puts the user's language first). An episode asks with the id of its series.
+    public func publicCover(of itemID: String) async throws -> String? {
+        _ = try requireSessionForReporting()
+        let data = try await answer(for: try rawRequest("Items/\(itemID)/RemoteImages", method: "GET", query: [
+            .init(name: "type", value: "Primary"),
+            .init(name: "providerName", value: "TheMovieDb"),
+        ]))
+        let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return (root?["Images"] as? [[String: Any]])?.lazy
+            .compactMap { $0["Url"] as? String }.compactMap(DiscordDisplay.publicCover).first
+    }
+
     /// Asks the server to scan its libraries again (`POST /Library/Refresh`, needs an administrator).
     public func scanLibraries() async throws {
         _ = try requireSessionForReporting()
@@ -62,7 +75,9 @@ extension JellyfinClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await rawSession.data(for: req)
+            (data, response) = try await rawSession.signedData(for: req)
+        } catch let error as JellyfinError {
+            throw error
         } catch {
             throw JellyfinError(petition: error)
         }

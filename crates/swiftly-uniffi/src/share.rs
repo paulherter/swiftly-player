@@ -10,7 +10,7 @@ use swiftly_licence::copy::{self, Sentence};
 use swiftly_licence::device::DeviceClass;
 use swiftly_licence::give::{Devices, GiveState, Giver};
 use swiftly_licence::target;
-use swiftly_licence::wire::{Again, Problem, Proof};
+use swiftly_licence::wire::{Again, Connected, Problem, Proof};
 
 use crate::accounts::SecretsAdapter;
 use crate::core::Core;
@@ -28,6 +28,8 @@ pub enum ShareDevice {
     AndroidTv,
     Linux,
     Windows,
+    /// A Swiftly Engine.
+    Engine,
 }
 
 impl From<DeviceClass> for ShareDevice {
@@ -41,6 +43,7 @@ impl From<DeviceClass> for ShareDevice {
             DeviceClass::AndroidTv => Self::AndroidTv,
             DeviceClass::Linux => Self::Linux,
             DeviceClass::Windows => Self::Windows,
+            DeviceClass::Engine => Self::Engine,
         }
     }
 }
@@ -56,6 +59,7 @@ impl From<ShareDevice> for DeviceClass {
             ShareDevice::AndroidTv => Self::AndroidTv,
             ShareDevice::Linux => Self::Linux,
             ShareDevice::Windows => Self::Windows,
+            ShareDevice::Engine => Self::Engine,
         }
     }
 }
@@ -119,11 +123,12 @@ pub enum ShareStep {
     Idle,
     /// The code is being looked up.
     Looking,
-    /// "Dieses Gerät verbinden?" `replaces`: since when (Unix seconds) another device of this kind has the place.
+    /// "Dieses Gerät verbinden?" `replaces`: both places of its kind are taken, and one of these devices leaves
+    /// for it. The owner chooses which and hands its `id` to `confirm`; nobody is chosen beforehand. Empty = none has to.
     Confirm {
         device: ShareDevice,
         name: String,
-        replaces: Option<f64>,
+        replaces: Vec<SharedDevice>,
     },
     Connecting {
         device: ShareDevice,
@@ -145,7 +150,7 @@ pub struct SharedDevice {
     /// To hand back to `remove`.
     pub id: String,
     pub device: ShareDevice,
-    /// What it calls itself, or a word for its kind.
+    /// What it calls itself, or a word for its kind; behind it the app ("PC · Swiftly Music").
     pub name: String,
     /// Since when, Unix seconds.
     pub since: f64,
@@ -223,7 +228,7 @@ impl Words<'_> {
             } => ShareStep::Confirm {
                 device: class.into(),
                 name: self.asked(class, name),
-                replaces: replaces.map(|t| t as f64),
+                replaces: self.shared(replaces),
             },
             GiveState::Connecting { class, name } => ShareStep::Connecting {
                 device: class.into(),
@@ -248,21 +253,25 @@ impl Words<'_> {
         match devices {
             Devices::Loading => SharedDevices::Loading,
             Devices::Shown { devices, leaving } => SharedDevices::List {
-                devices: devices
-                    .into_iter()
-                    .map(|d| SharedDevice {
-                        id: d.device_id,
-                        device: d.platform.into(),
-                        name: self.called(d.platform, d.name),
-                        since: d.added as f64,
-                    })
-                    .collect(),
+                devices: self.shared(devices),
                 leaving,
             },
             Devices::Failed(problem) => SharedDevices::Failed {
                 why: self.why(problem),
             },
         }
+    }
+
+    fn shared(&self, devices: Vec<Connected>) -> Vec<SharedDevice> {
+        devices
+            .into_iter()
+            .map(|d| SharedDevice {
+                name: copy::listed(&d, |key| self.0.t(key)),
+                id: d.device_id,
+                device: d.platform.into(),
+                since: d.added as f64,
+            })
+            .collect()
     }
 
     fn called(&self, class: DeviceClass, name: Option<String>) -> String {
@@ -309,11 +318,19 @@ impl ShareModel {
         Ok(self.step(self.giver.look(&code, proofs(purchases)).await))
     }
 
-    /// The owner tapped "Verbinden". Only does something while `Confirm` is on screen. Answers with what came of it,
+    /// Someone without a purchase scanned a code: it waits half an hour while they buy; then `look` with the same code,
+    /// nothing is scanned again. Answers with what went wrong, or nothing.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn hold(&self, code: String) -> Result<Option<ShareText>, CoreError> {
+        Ok(self.giver.hold(&code).await.err().map(|p| self.why(p)))
+    }
+
+    /// The owner tapped "Verbinden". `replace`: the `id` of the device they chose, when `Confirm` names some; without it
+    /// nothing happens then. Only does something while `Confirm` is on screen. Answers with what came of it,
     /// also when the sheet was closed meanwhile; then read the list again.
     #[uniffi::method(async_runtime = "tokio")]
-    pub async fn confirm(&self) -> Result<ShareStep, CoreError> {
-        Ok(self.step(self.giver.confirm().await))
+    pub async fn confirm(&self, replace: Option<String>) -> Result<ShareStep, CoreError> {
+        Ok(self.step(self.giver.confirm(replace.as_deref()).await))
     }
 
     /// The sheet was closed or the code is typed anew.
@@ -377,7 +394,7 @@ mod tests {
         let confirm = GiveState::Confirm {
             class,
             name: name.clone(),
-            replaces: None,
+            replaces: Vec::new(),
         };
         assert!(
             matches!(Words(&tr).step(confirm), ShareStep::Confirm { name, .. } if name == asked)
@@ -392,7 +409,7 @@ mod tests {
         let nameless = GiveState::Confirm {
             class,
             name: None,
-            replaces: None,
+            replaces: Vec::new(),
         };
         assert!(
             matches!(Words(&tr).step(nameless), ShareStep::Confirm { name, .. } if name == "Fernseher")

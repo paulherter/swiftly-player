@@ -5331,6 +5331,29 @@
         }
       }
     },
+    "Abos verlängern sich, bis du im Apple Account kündigst" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abos verlängern sich, bis du im Apple Account kündigst"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subscriptions renew until you cancel in your Apple Account"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подписки продлеваются, пока вы не отмените их в Apple Account"
+          }
+        }
+      }
+    },
     "Abspann" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10633,6 +10656,29 @@
         }
       }
     },
+    "Bewerten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bewerten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rate"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оценить"
+          }
+        }
+      }
+    },
     "Bewertung %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11914,6 +11960,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Спасибо 🫶"
+          }
+        }
+      }
+    },
+    "Danke, %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Danke, %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thank you, %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Спасибо, %@"
           }
         }
       }
@@ -14447,6 +14516,29 @@
         }
       }
     },
+    "Der Server startet gerade" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server startet gerade"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server is starting"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сервер запускается"
+          }
+        }
+      }
+    },
     "Der Server startet neu." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16763,6 +16855,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Вы"
+          }
+        }
+      }
+    },
+    "Du bist Unterstützer" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist Unterstützer"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You’re a supporter"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы поддерживаете Swiftly"
           }
         }
       }
@@ -20184,6 +20299,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Растянуть"
+          }
+        }
+      }
+    },
+    "Für %@ im Jahr unterstützen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für %@ im Jahr unterstützen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Support for %@ a year"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поддерживать за %@ в год"
           }
         }
       }
@@ -24045,6 +24183,29 @@
         }
       }
     },
+    "Jährlich" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jährlich"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yearly"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ежегодно"
+          }
+        }
+      }
+    },
     "Kacheln" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24431,6 +24592,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Сервер не найден"
+          }
+        }
+      }
+    },
+    "Kein Ton" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kein Ton"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No audio"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет звука"
           }
         }
       }
@@ -26686,6 +26870,29 @@
         }
       }
     },
+    "Looks und Icons gehören jetzt dir." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Looks und Icons gehören jetzt dir."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Looks and icons are yours now."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Темы и значки теперь ваши."
+          }
+        }
+      }
+    },
     "Lädt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28612,6 +28819,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Проверить обновления"
+          }
+        }
+      }
+    },
+    "Nach einem Update dauert das etwas länger. Sobald er da ist, gehts hier von selbst weiter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nach einem Update dauert das etwas länger. Sobald er da ist, gehts hier von selbst weiter."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After an update this takes a bit longer. Once it’s up, this page carries on by itself."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "После обновления это занимает чуть больше времени. Как только он заработает, всё продолжится само."
           }
         }
       }
@@ -31006,6 +31236,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Управлять сервером могут только администраторы."
+          }
+        }
+      }
+    },
+    "Nur Danke sagen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur Danke sagen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Just say thanks"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Просто сказать спасибо"
           }
         }
       }
@@ -38044,6 +38297,29 @@
         }
       }
     },
+    "Swiftly Connect" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swiftly Connect"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swiftly Connect"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swiftly Connect"
+          }
+        }
+      }
+    },
     "Swiftly Music" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38270,6 +38546,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Swiftly в прошлый раз аварийно завершилась"
+          }
+        }
+      }
+    },
+    "Swiftly ist kostenlos" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swiftly ist kostenlos"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swiftly is free"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swiftly бесплатен"
           }
         }
       }
@@ -42935,6 +43234,29 @@
         }
       }
     },
+    "Wenn es dir gefällt, kannst du es freiwillig unterstützen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn es dir gefällt, kannst du es freiwillig unterstützen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you like it, you can choose to support it."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Если он вам нравится, вы можете поддержать его по желанию."
+          }
+        }
+      }
+    },
     "Wer gerade schaut, wird für eine Minute unterbrochen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46724,6 +47046,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iCloud выключен. Включите его в настройках системы."
+          }
+        }
+      }
+    },
+    "im Jahr" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "im Jahr"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "per year"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "в год"
           }
         }
       }

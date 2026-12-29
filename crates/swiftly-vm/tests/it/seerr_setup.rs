@@ -6,9 +6,10 @@ use futures_executor::block_on;
 use swiftly_l10n::{Locale, Translator};
 use swiftly_net::{HttpResponse, MockTransport};
 use swiftly_seerr::{
-    NoCookies, SeerrAccess, SeerrServerConfig, SignInCause as C, SignInKind, SignInMethod as M,
+    NoCookies, SeerrAccess, SeerrMode, SeerrServerConfig, SignInCause as C, SignInKind,
+    SignInMethod as M,
 };
-use swiftly_vm::{SeerrSetupVm, SetupEntry, SetupPhase, cause_text};
+use swiftly_vm::{LinkState, SeerrSetupVm, SetupEntry, SetupPhase, cause_text};
 
 const ADDRESS: &str = "https://seerr.example.de";
 
@@ -554,6 +555,59 @@ mod linked {
         assert!(!s.info().forget_server_config && !s.info().forget_session);
     }
 
+    /// Seerr knows neither the session nor asks for anything but a sign-in; the sign-in with the account would work.
+    fn ended() -> MockTransport {
+        MockTransport::new()
+            .route_response(
+                "auth/jellyfin",
+                HttpResponse::new(200, "{}")
+                    .with_header("Set-Cookie", "connect.sid=s%3Aneu; Path=/"),
+            )
+            .route("auth/me", 401, "{}")
+    }
+
+    #[test]
+    fn an_ended_session_of_a_seerr_account_waits_for_a_sign_in_by_hand() {
+        for mode in [SeerrMode::Auto, SeerrMode::Manual] {
+            let s = vm(ended());
+            s.set_own_account(true);
+            let stored = SeerrAccess::new(ADDRESS, "connect.sid=alt", &[]);
+            block_on(s.start_linked(
+                mode,
+                Some(MEDIA),
+                false,
+                Some(config()),
+                Some(stored),
+                || panic!("the password is not even read"),
+            ));
+            let (link, info) = (s.link_info(), s.info());
+            assert_eq!(link.state, LinkState::Manual);
+            assert_eq!(link.status, "Nicht angemeldet");
+            assert_eq!(link.detail, None);
+            assert_eq!(info.phase, SetupPhase::NotConnected);
+            assert_eq!(info.address.as_deref(), Some(ADDRESS));
+            assert!(info.methods.iter().any(|m| m.method == M::Local));
+            assert!(!info.forget_server_config);
+            assert!(s.connection().is_none());
+        }
+    }
+
+    /// The media server account came by itself before, or the way is not known: it still does.
+    #[test]
+    fn an_ended_session_of_the_account_is_renewed_as_ever() {
+        let s = vm(ended());
+        let stored = SeerrAccess::new(ADDRESS, "connect.sid=alt", &[]);
+        block_on(s.start_linked(
+            SeerrMode::Auto,
+            Some(MEDIA),
+            false,
+            Some(config()),
+            Some(stored),
+            account,
+        ));
+        assert_eq!(s.connection().unwrap().cookie, "connect.sid=s%3Aneu");
+    }
+
     #[test]
     fn a_stored_session_is_checked_and_named() {
         let s = vm(seerr_there());
@@ -597,4 +651,74 @@ mod linked {
         assert_eq!(link.state, LinkState::Failed);
         assert!(link.detail.unwrap().contains("getrennt"));
     }
+}
+
+/// The page of an account on a Swiftly Engine, in the manual mode: the Engine answers the requests with the account's own access.
+fn at_engine(sign_in: u16) -> SeerrSetupVm<MockTransport, NoCookies> {
+    let answer = HttpResponse::new(sign_in, r#"{"message":"Access denied."}"#)
+        .with_header("Set-Cookie", "connect.sid=s%3Aneu; Path=/");
+    let s = vm(MockTransport::new()
+        .route_response("auth/local", answer)
+        .route("auth/me", 200, r#"{"id":1,"displayName":"Lena"}"#));
+    s.set_engine(true);
+    let own = SeerrAccess::new("https://media.example.de", "connect.sid=token", &[]);
+    block_on(s.start_linked(
+        SeerrMode::Manual,
+        Some("https://media.example.de"),
+        false,
+        None,
+        Some(own),
+        || None,
+    ));
+    assert_eq!(s.info().phase, SetupPhase::Connected);
+    assert_eq!(s.link_info().state, LinkState::SignedIn);
+    s
+}
+
+/// "Adresse ändern" next to a session that works asks for an address, whoever the person is, and ends nothing.
+#[test]
+fn the_form_next_to_a_session_that_works_disconnects_nothing() {
+    let s = at_engine(200);
+    assert!(s.edit_address());
+    let info = s.info();
+    assert_eq!(
+        (info.phase, info.entry),
+        (SetupPhase::NotConnected, SetupEntry::AskAddress)
+    );
+    assert_eq!(info.methods.len(), 3);
+    assert!(!info.forget_session && !info.forget_server_config);
+    assert_eq!(info.server_config, None);
+    assert_eq!(s.link_info().state, LinkState::SignedIn);
+}
+
+/// Red: `perl -pi -e 's/if failed && self\.lock\(\)\.standing/if false/' crates/swiftly-vm/src/seerr_setup.rs`
+#[test]
+fn a_failed_sign_in_next_to_it_leaves_the_status_alone() {
+    let s = at_engine(403);
+    assert!(s.edit_address());
+    for typed in ["seerr.example.de", "http://"] {
+        block_on(s.sign_in(typed, &[], local()));
+        let info = s.info();
+        assert_eq!(info.phase, SetupPhase::Failed, "{typed}");
+        assert!(info.error.is_some(), "{typed}");
+        assert_eq!(info.entry, SetupEntry::AskAddress, "{typed}");
+        assert_eq!(info.server_config, None, "{typed}");
+        assert_eq!(s.link_info().state, LinkState::SignedIn, "{typed}");
+    }
+}
+
+#[test]
+fn a_sign_in_next_to_it_takes_over_until_it_is_disconnected() {
+    let s = at_engine(200);
+    assert!(s.edit_address());
+    block_on(s.sign_in("seerr.example.de", &[], local()));
+    assert_eq!(s.connection().unwrap().address, ADDRESS);
+    let stored = s.info().server_config.unwrap();
+    let stored = SeerrServerConfig::from_json(stored.as_bytes()).unwrap();
+    assert!(stored.is_typed() && stored.address == ADDRESS);
+    assert_eq!(s.link_info().state, LinkState::SignedIn);
+    assert!(s.disconnect());
+    assert_eq!(s.link_info().state, LinkState::Manual);
+    // From here on it is the usual form again: a failure shows in the status.
+    assert_eq!(s.info().entry, SetupEntry::KnownAddress);
 }

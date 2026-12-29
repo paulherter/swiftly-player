@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Swiftly</string>
+	<string>Swiftly Player</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -48,6 +48,8 @@
 	<true/>
 	<key>SwiftlyCommit</key>
 	<string>$(SWIFTLY_COMMIT)</string>
+	<key>SwiftlyDirectBuild</key>
+	<string>$(SWIFTLY_DIRECT_FLAG)</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>InterVariable.ttf</string>

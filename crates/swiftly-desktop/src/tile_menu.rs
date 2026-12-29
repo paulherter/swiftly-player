@@ -12,6 +12,8 @@ use swiftly_vm::{Badge, MenuContext, Tile};
 pub enum Entry {
     /// "Abspielen" / "Fortsetzen".
     Play,
+    /// "Von vorn" (a begun film or episode, desktop).
+    FromStart,
     /// "Zur Übersicht" (Continue Watching only).
     Overview,
     /// "Merken" / "Gemerkt".
@@ -28,6 +30,20 @@ pub enum Entry {
     Together,
     /// "Aus Weiterschauen entfernen".
     Remove,
+    /// "Download entfernen" (an episode of the series page that lies on this device).
+    Unload,
+}
+
+/// What of an episode lies on this device. Only the series page says so; everywhere else it is [`Stored::No`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stored {
+    /// Nothing, or the page cannot remove it.
+    #[default]
+    No,
+    /// The finished file, beside the server's own row.
+    Here,
+    /// The finished file, and the server gives no row: everything but playing and removing would ask it.
+    Alone,
 }
 
 /// What the menu needs besides the tile.
@@ -37,6 +53,8 @@ pub struct Cx {
     pub host: MenuContext,
     /// The title is on the watchlist.
     pub favourite: bool,
+    /// The copy on this device that "Download entfernen" would delete.
+    pub stored: Stored,
 }
 
 fn kind(tile: Option<&Tile>) -> Option<&str> {
@@ -67,12 +85,23 @@ pub fn entries(form: Form, cx: &Cx, tile: Option<&Tile>) -> Vec<Entry> {
         return Vec::new();
     }
     let (series, begun) = (is_series(tile), begun(tile));
+    let anew = form == Form::Desktop && !series && begun;
+    if cx.stored == Stored::Alone {
+        let mut v = vec![Entry::Play, Entry::Unload];
+        if anew {
+            v.insert(1, Entry::FromStart);
+        }
+        return v;
+    }
     let episode = kind(tile).is_some_and(|k| k.eq_ignore_ascii_case("episode"));
     let watched = tile.is_some_and(|t| t.badges.contains(&Badge::Watched));
     let player = cx.host.in_player;
     let mut v = Vec::new();
     if !player {
         v.push(Entry::Play);
+        if anew {
+            v.push(Entry::FromStart);
+        }
     }
     if cx.host.continue_watching {
         v.push(Entry::Overview);
@@ -92,6 +121,7 @@ pub fn entries(form: Form, cx: &Cx, tile: Option<&Tile>) -> Vec<Entry> {
         && !player
         && cx.host.download_button
         && !cx.host.on_device
+        && cx.stored == Stored::No
         && !tile.is_some_and(|t| crate::live::current().is_some_and(|w| w.on_device(&t.id)))
     {
         v.push(Entry::Load);
@@ -105,6 +135,9 @@ pub fn entries(form: Form, cx: &Cx, tile: Option<&Tile>) -> Vec<Entry> {
     if cx.host.continue_watching {
         v.push(Entry::Remove);
     }
+    if cx.stored == Stored::Here && !player {
+        v.push(Entry::Unload);
+    }
     v
 }
 
@@ -113,6 +146,7 @@ pub fn entries(form: Form, cx: &Cx, tile: Option<&Tile>) -> Vec<Entry> {
 pub fn icon(e: &Entry, cx: &Cx) -> &'static str {
     match e {
         Entry::Play => "play.fill",
+        Entry::FromStart => "arrow-counter-clockwise",
         Entry::Overview => "info",
         Entry::Remember if cx.favourite => "bookmark-simple.fill",
         Entry::Remember => "bookmark-simple",
@@ -122,6 +156,7 @@ pub fn icon(e: &Entry, cx: &Cx) -> &'static str {
         Entry::PlayOn => "television",
         Entry::Together => "users",
         Entry::Remove => "minus-circle",
+        Entry::Unload => "trash",
     }
 }
 
@@ -184,6 +219,7 @@ pub fn label(e: &Entry, cx: &Cx, tile: Option<&Tile>) -> &'static str {
     match e {
         Entry::Play if !is_series(tile) && begun(tile) => swiftly_l10n::tr("Fortsetzen"),
         Entry::Play => swiftly_l10n::tr("Abspielen"),
+        Entry::FromStart => swiftly_l10n::tr("Von vorn"),
         Entry::Overview => swiftly_l10n::tr("Zur Übersicht"),
         Entry::Remember if cx.favourite => swiftly_l10n::tr("Gemerkt"),
         Entry::Remember => swiftly_l10n::tr("Merken"),
@@ -193,6 +229,7 @@ pub fn label(e: &Entry, cx: &Cx, tile: Option<&Tile>) -> &'static str {
         Entry::PlayOn => swiftly_l10n::tr("Abspielen auf \u{2026}"),
         Entry::Together => swiftly_l10n::tr("Gemeinsam schauen"),
         Entry::Remove => swiftly_l10n::tr("Aus Weiterschauen entfernen"),
+        Entry::Unload => swiftly_l10n::tr("Download entfernen"),
     }
 }
 
@@ -248,6 +285,7 @@ pub fn demo_cx(continue_watching: bool) -> Cx {
             in_player: false,
         },
         favourite: false,
+        stored: Stored::No,
     }
 }
 
@@ -260,6 +298,7 @@ pub fn context_for(tile: Option<&Tile>) -> Cx {
     Cx {
         host: live_host(&w, false),
         favourite: tile.is_some_and(|t| t.badges.contains(&Badge::Favorite)),
+        stored: Stored::No,
     }
 }
 
@@ -291,6 +330,7 @@ pub fn rail_cx(continue_watching: bool, favourite: bool) -> Cx {
     Cx {
         host: live_host(&w, continue_watching),
         favourite,
+        stored: Stored::No,
     }
 }
 
@@ -360,18 +400,24 @@ pub fn run(e: &Entry, tile: &Tile, cx: &Cx) -> Outcome {
             Outcome::Nothing
         }
     };
+    let play = |since: f64| {
+        Outcome::Play(crate::live_play::PlayRequest {
+            item_id: tile.id.clone(),
+            since,
+            source_id: None,
+        })
+    };
     match e {
         // A series starts at its next episode (`live_play::episode_of_series`).
-        Entry::Play => Outcome::Play(crate::live_play::PlayRequest {
-            item_id: tile.id.clone(),
-            since: -1.0,
-            source_id: None,
-        }),
+        Entry::Play => play(-1.0),
+        Entry::FromStart => play(0.0),
         Entry::Overview => Outcome::Open,
         Entry::Watched => write(swiftly_vm::DetailIntent::SetWatched { on: true }),
         Entry::Unwatched => write(swiftly_vm::DetailIntent::SetWatched { on: false }),
         Entry::Remember => write(swiftly_vm::DetailIntent::SetWatchlist { on: !cx.favourite }),
-        Entry::Load | Entry::PlayOn | Entry::Together | Entry::Remove => Outcome::Nothing,
+        Entry::Load | Entry::PlayOn | Entry::Together | Entry::Remove | Entry::Unload => {
+            Outcome::Nothing
+        }
     }
 }
 
@@ -464,6 +510,7 @@ mod round2_tests {
             cx.favourite = favourite;
             for e in [
                 Entry::Play,
+                Entry::FromStart,
                 Entry::Overview,
                 Entry::Remember,
                 Entry::Watched,
@@ -472,6 +519,7 @@ mod round2_tests {
                 Entry::PlayOn,
                 Entry::Together,
                 Entry::Remove,
+                Entry::Unload,
             ] {
                 assert!(
                     swiftly_ui::icons::path_data(icon(&e, &cx)).is_some(),
@@ -562,6 +610,30 @@ mod download_entry_tests {
         let mut player = demo_cx(false);
         player.host.in_player = true;
         assert!(!has_load(Form::Desktop, &player, "Movie"));
+    }
+
+    /// F-591: a loaded episode offers to remove its file, last and in red, and no second "Laden". Without the server's row
+    /// only what needs no server is left.
+    #[test]
+    fn a_loaded_episode_offers_to_remove_its_download() {
+        let t = tile("Episode");
+        let mut cx = demo_cx(false);
+        assert!(!entries(Form::Desktop, &cx, Some(&t)).contains(&Entry::Unload));
+        cx.stored = Stored::Here;
+        let list = entries(Form::Desktop, &cx, Some(&t));
+        assert_eq!(list.last(), Some(&Entry::Unload), "{list:?}");
+        assert!(!list.contains(&Entry::Load), "{list:?}");
+        let rows = pop_items(Form::Desktop, &cx, Some(&t));
+        let Some(popover::MenuEntry::Item(row)) = rows.last() else {
+            panic!("no row");
+        };
+        assert_eq!(row.label, "Download entfernen");
+        assert!(row.destructive);
+        cx.stored = Stored::Alone;
+        assert_eq!(
+            entries(Form::Desktop, &cx, Some(&t)),
+            [Entry::Play, Entry::Unload]
+        );
     }
 
     #[test]
@@ -798,6 +870,7 @@ mod mac_rule_tests {
             list(&cx(true), &t),
             vec![
                 Entry::Play,
+                Entry::FromStart,
                 Entry::Overview,
                 Entry::Watched,
                 Entry::Unwatched,
@@ -808,6 +881,33 @@ mod mac_rule_tests {
             ]
         );
         assert_eq!(label(&Entry::Play, &cx(true), Some(&t)), "Fortsetzen");
+    }
+
+    /// F-596: a begun film or episode can start again, by right click; nothing else offers it.
+    #[test]
+    fn a_begun_title_can_start_again() {
+        let begun = tile("Episode", Some(0.4), false, Some("s"));
+        let c = cx(false);
+        assert_eq!(list(&c, &begun)[..2], [Entry::Play, Entry::FromStart]);
+        assert_eq!(label(&Entry::FromStart, &c, Some(&begun)), "Von vorn");
+        assert!(matches!(
+            run(&Entry::FromStart, &begun, &c),
+            Outcome::Play(r) if r.item_id == "t1" && r.since == 0.0
+        ));
+        let none = |c: &Cx, t: &Tile| !list(c, t).contains(&Entry::FromStart);
+        assert!(none(&c, &tile("Movie", None, false, None)));
+        assert!(none(&c, &tile("Series", Some(0.2), false, None)));
+        let mut player = cx(false);
+        player.host.in_player = true;
+        assert!(none(&player, &begun));
+        assert!(!entries(Form::Touch, &c, Some(&begun)).contains(&Entry::FromStart));
+        // Without the server the file on this device starts again too.
+        let mut alone = cx(false);
+        alone.stored = Stored::Alone;
+        assert_eq!(
+            list(&alone, &begun),
+            [Entry::Play, Entry::FromStart, Entry::Unload]
+        );
     }
 
     #[test]

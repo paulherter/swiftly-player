@@ -101,7 +101,12 @@ const APP_TEXT: &[(&str, &str)] = &[
     ),
     (
         "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
-        "static let fadeIn = SwiftlyMotion.easeOut(seconds).delay(out)",
+        "static var fadeIn: Animation { SwiftlyMotion.easeOut(seconds).delay(rest) }",
+    ),
+    // Only pages over one standing ground (Music) begin earlier; the Player waits for the whole way out.
+    (
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
+        "static var rest: Double { SwiftlyMacPush.groundStands ? out - lap : out }",
     ),
     (
         "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",

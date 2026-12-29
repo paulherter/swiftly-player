@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use swiftly_jellyfin::ServerKind;
 use swiftly_l10n::catalog::Resolution;
 use swiftly_l10n::{Locale, Translator};
-use swiftly_settings::{MemoryStore, Settings};
+use swiftly_settings::{MemoryStore, Settings, keys};
 use swiftly_vm::settings_tree::*;
 use swiftly_vm::{Capabilities, Platform, SettingsContext};
 
@@ -169,6 +169,33 @@ fn goldens_match_for_every_platform_kind_and_live_tv() {
         wrong.is_empty(),
         "snapshots differ or are missing: {wrong:?}"
     );
+}
+
+/// No TV shows a collection in landscape, so the row is not there; the stored value stays for the account's other devices.
+#[test]
+fn collections_in_landscape_is_offered_everywhere_but_on_a_tv() {
+    for (platform, offered) in [
+        (Platform::Phone, true),
+        (Platform::Tablet, true),
+        (Platform::Desktop, true),
+        (Platform::Tv, false),
+    ] {
+        for kind in [ServerKind::Jellyfin, ServerKind::Emby, ServerKind::Plex] {
+            let s = Settings::new(MemoryStore::new());
+            s.set(&keys::SAMMLUNGEN_QUER, true).unwrap();
+            let pages = build_tree(
+                &s,
+                &Translator::new(Locale::parse("de")),
+                &input(platform, kind, false),
+            );
+            let row = pages
+                .iter()
+                .flat_map(|p| p.sections.iter().flat_map(|s| s.rows.iter()))
+                .find(|r| r.key == "sammlungenQuer");
+            assert_eq!(row.is_some(), offered, "{platform:?} {kind:?}");
+            assert!(s.get(&keys::SAMMLUNGEN_QUER), "{platform:?} {kind:?}");
+        }
+    }
 }
 
 /// A settings row has no second line, except the rows below. Small explanatory lines are too much, the way Apple

@@ -240,6 +240,12 @@ public actor DiscordBridge {
         #endif
         let fd = socket(AF_UNIX, art, 0)
         guard fd >= 0 else { return -1 }
+        #if canImport(Darwin)
+        // Discord may quit while a film runs. Without this the next frame written to the dead
+        // socket raises SIGPIPE, and that ends the whole app instead of failing the write.
+        var one: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        #endif
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         withUnsafeMutableBytes(of: &address.sun_path) { target in
@@ -368,12 +374,52 @@ public struct DiscordDisplay: Sendable {
     /// keeps running while the picture is still is worse than none.
     public let from: Date?
     public let until: Date?
+    /// The cover, only as a ``publicCover(_:)``; anything else is shown as the app's icon.
+    public let cover: String?
 
-    public init(title: String, subline: String? = nil, from: Date? = nil, until: Date? = nil) {
+    public init(title: String, subline: String? = nil, from: Date? = nil, until: Date? = nil, cover: String? = nil) {
         self.title = title
         self.subline = subline
         self.from = from
         self.until = until
+        self.cover = cover
+    }
+
+    /// Where a click on the title, the picture or the button leads (`WEBSITE_URL` in the core).
+    static let website = "https://swiftlyplayer.com"
+
+    /// The one gate for a cover: the address of a picture TMDB shows to everybody, in a size for the profile, or `nil`.
+    /// Everyone who sees the profile can read the address, so one of the user's own server (with its key) never gets
+    /// through, and the address is put together anew from the picture's name instead of being passed on.
+    /// The same rule as `public_cover` in `crates/swiftly-support/src/discord.rs`.
+    public static func publicCover(_ address: String) -> String? {
+        let parts = address.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 7, parts[0] == "https:", parts[1].isEmpty, parts[2] == "image.tmdb.org",
+              parts[3] == "t", parts[4] == "p", isName(parts[5]) else { return nil }
+        let file = parts[6].split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard file.count == 2, isName(file[0]), ["jpg", "png"].contains(file[1]) else { return nil }
+        return "https://image.tmdb.org/t/p/w500/\(file[0]).\(file[1])"
+    }
+
+    private static func isName(_ text: String) -> Bool {
+        !text.isEmpty && text.utf8.count <= 80 && text.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
+    /// A line as Discord takes it, 2 to 128 UTF-16 units, or it refuses the whole display: too long ends in "…", a single
+    /// character ("M", "9") gets an invisible second one.
+    static func line(_ text: String) -> String {
+        if text.utf16.count < 2 { return text + "\u{200B}" }
+        if text.utf16.count <= 128 { return text }
+        var out = "", used = 0
+        for c in text {
+            used += c.utf16.count
+            if used >= 128 { break }
+            out.append(c)
+        }
+        while out.last?.isWhitespace == true { out.removeLast() }
+        return out + "…"
     }
 
     /// **The icon as an address, not as a stored name.**
@@ -389,9 +435,10 @@ public struct DiscordDisplay: Sendable {
     /// same one the Linux version uses as its application icon: one file, not two
     /// that can drift apart.
     ///
-    /// It points into the public repository. If that is renamed, the image stays
-    /// empty; the rest of the display still works.
-    static let symbolText = "https://raw.githubusercontent.com/paulherter/swiftly-player/main/Linux/Ressourcen/icons/hicolor/512x512/apps/de.paulherter.swiftly.png"
+    /// It points into the public repository. If the file moves there, the image stays
+    /// empty; the rest of the display still works. The same address stands in
+    /// `crates/swiftly-support/src/discord.rs`.
+    static let symbolText = "https://raw.githubusercontent.com/paulherter/swiftly-player/main/Distribution/desktop/icons/swiftly-player-256.png"
 
     /// For the log: what goes out, in one line.
     var shortVersion: String {
@@ -406,10 +453,13 @@ public struct DiscordDisplay: Sendable {
             // 3 means "watching". Discord knows playing, streaming, listening, watching
             // and competing; for a video player it is this one.
             "type": 3,
-            "details": title,
-            "assets": ["large_image": Self.symbolText, "large_text": "Swiftly Player"],
+            "details": Self.line(title),
+            "details_url": Self.website,
+            "assets": ["large_image": cover.flatMap(Self.publicCover) ?? Self.symbolText,
+                       "large_text": "Swiftly Player", "large_url": Self.website],
+            "buttons": [["label": "Swiftly Player", "url": Self.website]],
         ]
-        if let subline, !subline.isEmpty { d["state"] = subline }
+        if let subline, !subline.isEmpty { d["state"] = Self.line(subline) }
         if let from, let until {
             d["timestamps"] = ["start": Int(from.timeIntervalSince1970 * 1000),
                                "end": Int(until.timeIntervalSince1970 * 1000)]
@@ -428,7 +478,7 @@ extension DiscordDisplay: Equatable {
     /// out to Discord.
     public static func == (a: Self, b: Self) -> Bool {
         func secondUnit(_ d: Date?) -> Int? { d.map { Int($0.timeIntervalSince1970) } }
-        return a.title == b.title && a.subline == b.subline
+        return a.title == b.title && a.subline == b.subline && a.cover == b.cover
             && secondUnit(a.from) == secondUnit(b.from) && secondUnit(a.until) == secondUnit(b.until)
     }
 }

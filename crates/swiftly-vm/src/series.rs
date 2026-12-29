@@ -13,7 +13,7 @@
 // l10n:key-fns key with title text_plural
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use futures_util::FutureExt;
 use futures_util::future::join3;
@@ -40,10 +40,12 @@ use crate::host::Host;
 use crate::load_state::{Load, LoadFailure, server_silent};
 use crate::parts::{ImageKind, ImageRef, Tile};
 use crate::plex::Plex;
+use crate::pressed_marks::PressedMarks;
+use crate::reload_pause::{Answered, ReloadPause};
 use crate::tile::{Words, keyed_tiles};
 use crate::title_text::{
-    TitleText, header_blur_hash, header_image_waiting, logo_image, person_image, progress,
-    resume_from, similar_cleaned, still_blur_hash, without_double,
+    TitleText, header_blur_hash_with_fallback, header_image_waiting, logo_image, person_image,
+    progress, resume_from, similar_cleaned, still_blur_hash, without_double,
 };
 
 /// The TMDB id of an item (`ProviderIds.Tmdb`).
@@ -419,6 +421,15 @@ struct PlanFlight {
 
 struct Live<T: HttpTransport + 'static> {
     switch: u64,
+    /// The load (`PlanFlight::token`) each part of the page is from.
+    state_from: Answered,
+    item_from: Answered,
+    seasons_from: Answered,
+    plan_from: Answered,
+    lists_from: Answered,
+    /// The number of the last question for episodes, and the one the shown list answers.
+    asked: u64,
+    episodes_from: Answered,
     client: Option<Arc<Client<T>>>,
     /// A Plex account: the page asks Plex for seasons, episodes and lists.
     plex: Option<Arc<Plex<T>>>,
@@ -476,6 +487,8 @@ struct Live<T: HttpTransport + 'static> {
     effect_seq: u64,
     watched: bool,
     watchlist: WatchlistState,
+    /// The presses on these two, against loads that began before them.
+    marks: PressedMarks,
     toggle_error: Option<String>,
     message: Option<String>,
     similar: Vec<Item>,
@@ -548,6 +561,13 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
         let data = series.user_data.clone();
         let mut live = Live {
             switch: 1,
+            state_from: Answered::default(),
+            item_from: Answered::default(),
+            seasons_from: Answered::default(),
+            plan_from: Answered::default(),
+            lists_from: Answered::default(),
+            episodes_from: Answered::default(),
+            asked: 0,
             client,
             plex,
             state: None,
@@ -585,6 +605,7 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
             effect_seq: 0,
             watched: data.as_ref().and_then(|d| d.played).unwrap_or(false),
             watchlist: WatchlistState::Loading,
+            marks: PressedMarks::default(),
             toggle_error: None,
             message: None,
             similar: Vec::new(),
@@ -718,32 +739,33 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
         });
     }
 
-    /// An event naming this title (or the polling fallback) fetches it again; a burst reloads once.
+    /// An event of the account (or the polling fallback) fetches the title again (`reload_pause`).
     fn watch_cache(&self) {
         let Some(cache) = self.inner.host.cache.clone() else {
             return;
         };
         let weak = Arc::downgrade(&self.inner);
-        let last = Mutex::new(f64::NEG_INFINITY);
+        let page = Weak::clone(&weak);
+        let pause = ReloadPause::new(&self.inner.host, move |scope| {
+            let Some(inner) = page.upgrade() else {
+                return true;
+            };
+            let own = inner.live().scope.clone();
+            if own.as_ref() == Some(scope) {
+                Inner::start_load(&inner, true);
+            }
+            true
+        });
         cache.watch(move |change| {
             let Some(inner) = weak.upgrade() else {
                 return false;
             };
-            let (scope, named) = match change {
-                swiftly_cache::CacheChange::ListsStale(s) => (s, true),
-                swiftly_cache::CacheChange::ItemsChanged(s, ids) => {
-                    (s, ids.contains(&inner.series.id))
+            // The titles an event names come right after this (`ItemsChanged`): one message, one load.
+            if let swiftly_cache::CacheChange::ListsStale(scope) = change {
+                let own = inner.live().scope.clone();
+                if own.as_ref() == Some(scope) {
+                    pause.heard(scope);
                 }
-                swiftly_cache::CacheChange::ScopeDropped(_)
-                | swiftly_cache::CacheChange::WatchlistChanged(_) => return true,
-            };
-            let own = inner.live().scope.clone();
-            let now = inner.host.clock.now();
-            let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
-            if named && own.as_ref() == Some(scope) && now - *last >= 3.0 {
-                *last = now;
-                drop(last);
-                Inner::start_load(&inner, true);
             }
             true
         });
@@ -1087,7 +1109,9 @@ impl<T: HttpTransport + 'static> Inner<T> {
         episode: &str,
         bitrate: i64,
         planned: Option<Arc<PlaybackPlan>>,
+        load: u64,
     ) {
+        live.plan_from.by(load);
         live.plan = planned;
         live.plan_present = true;
         if let (Some((cache, scope)), Some(plan)) = (
@@ -1114,7 +1138,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             return false;
         };
         let bitrate = live.flight.bitrate;
-        self.set_plan(live, &episode, bitrate, planned);
+        self.set_plan(live, &episode, bitrate, planned, live.flight.token);
         true
     }
 
@@ -1394,7 +1418,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
             logo: addr
                 .as_ref()
                 .and_then(|a| logo_image(live.fresh.as_ref().unwrap_or(&self.series), a)),
-            image_blur_hash: header_blur_hash(live.fresh.as_ref().unwrap_or(&self.series)),
+            image_blur_hash: header_blur_hash_with_fallback(
+                live.fresh.as_ref().unwrap_or(&self.series),
+                live.state.as_ref(),
+                addr.as_ref(),
+            ),
             tile_images: crate::seed::head_stand_ins(&self.series.id),
             state_failed: live.state_failed,
             overview: self
@@ -1604,23 +1632,20 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 c.item(&id),
             )
             .await;
-            let (seasons_now, seasons_failed, seasons_silent, state_now, state_error, kept, picks) = {
-                let live = inner.live();
+            let (seasons_now, state_now, state_error, kept, picks, seen, asked) = {
+                let mut live = inner.live();
                 if live.switch != switch || live.rule != rule {
                     return;
                 }
-                let (seasons_now, seasons_failed, seasons_silent) = match seasons {
-                    Some(Ok(list)) => (list, false, false),
-                    Some(Err(e)) => (live.seasons.clone(), true, server_silent(&e)),
-                    None => (
-                        live.seasons.clone(),
-                        live.seasons_disturbed,
-                        live.seasons_silent,
-                    ),
+                let seasons_now = match &seasons {
+                    Some(Ok(list)) if !live.seasons_from.after(token) => list.clone(),
+                    _ => live.seasons.clone(),
                 };
-                // A failed answer is no answer: the seed's state stays (it would read as "no episodes" otherwise).
+                // A failed answer is no answer: the seed's state stays (it would read as "no episodes" otherwise). Nor is
+                // one that a later load has overtaken.
                 let (state_now, state_error) = match state {
-                    Ok(state) => (state, None),
+                    Ok(state) if !live.state_from.after(token) => (state, None),
+                    Ok(_) => (live.state.clone(), None),
                     Err(e) => (live.state.clone(), Some(e)),
                 };
                 // The season the viewer picked in this visit, or the one a refresh after playback shows, stays while
@@ -1630,14 +1655,17 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     .then(|| live.selected.clone())
                     .flatten()
                     .filter(|s| seasons_now.iter().any(|n| n.id == s.id));
+                live.asked += 1;
+                let seen = live.selected.as_ref().map(|s| s.id.clone());
+                let (picks, asked) = (live.picks, live.asked);
                 (
                     seasons_now,
-                    seasons_failed,
-                    seasons_silent,
                     state_now,
                     state_error,
                     kept,
-                    live.picks,
+                    picks,
+                    seen,
+                    asked,
                 )
             };
             let choice = kept.or_else(|| {
@@ -1652,35 +1680,69 @@ impl<T: HttpTransport + 'static> Inner<T> {
             let fetched = c
                 .episodes(&id, choice.as_ref().map(|s| s.id.as_str()))
                 .await;
-            let wanted = {
+            let (again, wanted) = {
                 let mut live = inner.live();
                 if live.switch != switch || live.rule != rule {
                     return;
                 }
-                live.state = state_now;
-                live.state_failed = state_error.is_some();
-                live.state_silent = state_error.as_ref().is_some_and(server_silent);
-                live.away = live.state_failed && fresh.is_err();
-                live.seasons_disturbed = seasons_failed;
-                live.seasons_silent = seasons_silent;
-                live.seasons = seasons_now;
+                // Another load may have answered since; each part of the page keeps the latest answer.
+                let overtaken = live.state_from.after(token);
+                if !overtaken {
+                    if state_error.is_none() {
+                        live.state_from.by(token);
+                        live.state = state_now;
+                    }
+                    live.state_failed = state_error.is_some();
+                    live.state_silent = state_error.as_ref().is_some_and(server_silent);
+                    live.away = live.state_failed && fresh.is_err();
+                }
+                // A refresh after playback asks for no seasons, so an older full load still brings them.
+                match seasons {
+                    Some(Ok(list)) if !live.seasons_from.after(token) => {
+                        live.seasons_from.by(token);
+                        live.seasons = list;
+                        live.seasons_disturbed = false;
+                        live.seasons_silent = false;
+                    }
+                    Some(Err(e)) if !live.seasons_from.after(token) => {
+                        live.seasons_disturbed = true;
+                        live.seasons_silent = server_silent(&e);
+                    }
+                    _ => {}
+                }
                 live.state_resolved = true;
                 // Someone who picked a season meanwhile keeps that list.
+                // What stands there is older than something a load has heard of: the episodes are asked for once more.
+                let mut again = false;
                 if live.picks == picks {
-                    let moved =
-                        live.selected.as_ref().map(|s| &s.id) != choice.as_ref().map(|s| &s.id);
-                    if moved {
-                        // The seed's season was not the one to show: its rows go, the new season's remembered rows
-                        // (or nothing until they arrive) take their place.
-                        live.episodes = choice
-                            .as_ref()
-                            .and_then(|s| live.cache.get(&s.id))
-                            .cloned()
-                            .unwrap_or_default();
-                        live.shown = EPISODES_STEP;
+                    let shown = live.selected.as_ref().map(|s| s.id.clone());
+                    let stands = shown
+                        .as_ref()
+                        .is_some_and(|id| live.seasons.iter().any(|s| s.id == *id));
+                    let wanted = choice.as_ref().map(|s| s.id.clone());
+                    // The season another load chose since stays, too.
+                    let takes = shown == seen && !(overtaken && stands);
+                    let moved = takes && shown != wanted;
+                    if takes {
+                        if moved {
+                            // The seed's season was not the one to show: its rows go, the new season's remembered rows
+                            // (or nothing until they arrive) take their place.
+                            live.episodes = choice
+                                .as_ref()
+                                .and_then(|s| live.cache.get(&s.id))
+                                .cloned()
+                                .unwrap_or_default();
+                            live.shown = EPISODES_STEP;
+                        }
+                        live.selected = choice;
                     }
-                    live.selected = choice;
-                    Self::accept(&mut live, fetched);
+                    let late = live.episodes_from.after(asked);
+                    let same = live.selected.as_ref().map(|s| &s.id) == wanted.as_ref();
+                    // A season that comes up now has no list yet: an old one is better than none until the next answer.
+                    if same && (moved || !late) {
+                        Self::accept(&mut live, fetched, asked);
+                    }
+                    again = if same { moved && late } else { !late };
                 }
                 live.loads = false;
                 live.item_answered = true;
@@ -1693,7 +1755,13 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     live.plan = None;
                     live.plan_present = true;
                 }
-                if let Ok(item) = fresh {
+                if let Ok(mut item) = fresh
+                    && !live.item_from.after(token)
+                {
+                    live.item_from.by(token);
+                    let (watched, on_list) = live.marks.over(&mut item, token);
+                    live.watched = watched;
+                    live.watchlist = WatchlistState::from_flag(on_list);
                     if let Some((cache, _, ticket)) = &remembered {
                         cache.write_title(ticket, &item);
                     }
@@ -1709,9 +1777,6 @@ impl<T: HttpTransport + 'static> Inner<T> {
                             .or(kept.1),
                         item.overview.clone().filter(|o| !o.is_empty()).or(kept.2),
                     ));
-                    let data = item.user_data;
-                    live.watchlist = WatchlistState::from_data(data.as_ref());
-                    live.watched = data.as_ref().and_then(|d| d.played).unwrap_or(false);
                 }
                 inner.take_flight(&mut live);
                 inner.publish(&mut live, false);
@@ -1724,20 +1789,28 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 // The plan of the state episode runs after the page is shown (`fetchPlan`); the row
                 // fades in once it answered, with or without a result.
                 // The plan request of the state answer is under way (or done): nothing to start here.
-                live.state
+                let plan_of = live
+                    .state
                     .as_ref()
-                    .filter(|s| live.flight.episode.as_deref() != Some(s.id.as_str()))
-                    .map(|s| (s.id.clone(), live.options.max_bitrate))
+                    .filter(|s| !overtaken && live.flight.episode.as_deref() != Some(s.id.as_str()))
+                    .map(|s| (s.id.clone(), live.options.max_bitrate));
+                (again, plan_of)
             };
+            if again {
+                inner.start_episodes();
+            }
             let Some((episode, bitrate)) = wanted else {
                 return;
             };
             let planned = c.plan(&episode, bitrate, None).await.ok().flatten();
             let mut live = inner.live();
-            if live.switch != switch || live.state.as_ref().map(|s| &s.id) != Some(&episode) {
+            if live.switch != switch
+                || live.plan_from.after(token)
+                || live.state.as_ref().map(|s| &s.id) != Some(&episode)
+            {
                 return;
             }
-            inner.set_plan(&mut live, &episode, bitrate, planned.map(Arc::new));
+            inner.set_plan(&mut live, &episode, bitrate, planned.map(Arc::new), token);
             inner.publish(&mut live, false);
         }));
         if !post {
@@ -1758,8 +1831,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 )
                 .await;
                 let mut live = inner.live();
-                if live.switch != switch {
+                if live.switch != switch || live.lists_from.after(token) {
                     return;
+                }
+                if similar.is_ok() {
+                    live.lists_from.by(token);
                 }
                 if let Ok(list) = extras {
                     live.extras = without_double(&list);
@@ -1790,7 +1866,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
     }
 
     /// `episodesAccept`: a failure keeps the list; only an empty page shows it.
-    fn accept(live: &mut Live<T>, fetched: Result<Vec<Item>, ErrorKind>) {
+    fn accept(live: &mut Live<T>, fetched: Result<Vec<Item>, ErrorKind>, asked: u64) {
         live.episodes_loads = false;
         live.episodes_error = None;
         let fetched = match fetched {
@@ -1800,6 +1876,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 return;
             }
         };
+        live.episodes_from.by(asked);
         if let Some(id) = live.selected.as_ref().map(|s| s.id.clone()) {
             live.cache.insert(id, fetched.clone());
         }
@@ -1827,11 +1904,13 @@ impl<T: HttpTransport + 'static> Inner<T> {
     /// `episodesLoad`: the episodes of the shown season; an answer for a season that is no
     /// longer shown is dropped.
     fn start_episodes(self: &Arc<Self>) {
-        let live = self.live();
+        let mut live = self.live();
         let Some(client) = live.server() else {
             return;
         };
         let (switch, rule) = (live.switch, live.rule);
+        live.asked += 1;
+        let asked = live.asked;
         let of = live.selected.as_ref().map(|s| s.id.clone());
         let remembered = self
             .host
@@ -1849,11 +1928,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
             let mut live = inner.live();
             if live.switch != switch
                 || live.rule != rule
+                || live.episodes_from.after(asked)
                 || live.selected.as_ref().map(|s| &s.id) != of.as_ref()
             {
                 return;
             }
-            Self::accept(&mut live, fetched);
+            Self::accept(&mut live, fetched, asked);
             inner.publish(&mut live, false);
             if let Some((cache, ticket)) = &remembered {
                 cache.write_json(ticket, SHAPE, &inner.series.id, &Self::shape_of(&live));
@@ -1935,6 +2015,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
             return;
         };
         live.toggle_error = None;
+        let shown = match (watchlist, live.watchlist) {
+            (false, _) => live.watched,
+            (true, WatchlistState::Loading) => !on,
+            (true, state) => state == WatchlistState::On,
+        };
+        let press = live.marks.of(watchlist).pressed(on, shown);
         if watchlist {
             live.watchlist = WatchlistState::from_flag(on);
         } else {
@@ -1955,12 +2041,22 @@ impl<T: HttpTransport + 'static> Inner<T> {
             if live.switch != switch {
                 return;
             }
+            let load = live.flight.token;
+            let mark = live.marks.of(watchlist);
+            let shows = match &done {
+                Ok(()) => mark.taken(press, on, load),
+                Err(_) => mark.refused(press),
+            };
+            let server = mark.server();
+            if watchlist && let Some(fresh) = live.fresh.as_mut() {
+                fresh.user_data.get_or_insert_default().is_favorite = Some(server);
+            }
+            match shows {
+                Some(on) if watchlist => live.watchlist = WatchlistState::from_flag(on),
+                Some(on) => live.watched = on,
+                None => {}
+            }
             if let Err(e) = done {
-                if watchlist {
-                    live.watchlist = WatchlistState::from_flag(!on);
-                } else {
-                    live.watched = !on;
-                }
                 live.toggle_error = Some(inner.words.error(&e));
                 live.message = live.toggle_error.clone();
                 inner.publish(&mut live, false);
@@ -2179,6 +2275,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             let data = self.series.user_data.clone();
             live.watched = data.as_ref().and_then(|d| d.played).unwrap_or(false);
             live.watchlist = WatchlistState::Loading;
+            live.marks = PressedMarks::default();
             self.publish(&mut live, false);
         }
         self.start_load(false);

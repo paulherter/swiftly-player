@@ -320,7 +320,7 @@ internal fun playerMenus(app: SwiftlyApplication, mediaWork: PlayItem, session: 
             group = group?.let { g -> de.paulherter.swiftly.rustcore.PlayerMenuGroup(g.name, g.participant.map {
                 de.paulherter.swiftly.rustcore.PlayerMenuGroupMember(it, false, de.paulherter.swiftly.rustcore.PlayerMenuMemberStatus.WATCHING) }) },
             look = lookInfo(app),
-            seasons = seasons.map { de.paulherter.swiftly.rustcore.SeasonRow(it.id, it.name, it.number?.toLong()) },
+            seasons = seasons.map { de.paulherter.swiftly.rustcore.SeasonRow(it.id, it.serverName, it.number?.toLong()) },
             shownSeason = shownSeason,
             handoff = de.paulherter.swiftly.rustcore.PlayerMenuHandoffInput.Devices(targets.map {
                 de.paulherter.swiftly.rustcore.PlayerMenuHandoffDevice(it.deviceID, it.name, de.paulherter.swiftly.rustcore.TakeoverDevice.TV, null) }),

@@ -229,9 +229,10 @@ final class DownloadManager {
 
     // MARK: Kicking off
 
-    /// What a download would cost, for the sheet before starting.
+    /// What a download would cost, for the sheet before starting. **Asked while the sheet draws, so it writes
+    /// nothing a page watches**: storing `free` here ended the app in the middle of an update.
     func inquiry(for bytes: Int64) -> DownloadRules.SpaceInfo {
-        spaceMeasure()
+        let free = DownloadFiles.freeSpace()
         guard model != nil || started else { return DownloadRules.slot(for: bytes, free: free, available: entries) }
         let core = core()
         try? core.send(.spaceChanged(bytes: free))
@@ -447,6 +448,31 @@ final class DownloadManager {
     }
 
     // MARK: The title has disappeared from the server
+
+    /// Asks the server about the downloaded titles, a hundred at a time, the same measure the library pages page by (the core's
+    /// `follow_fetch`). Every title comes back under the id it was asked with: a Swiftly Engine that took the place of a Jellyfin
+    /// knows the old ids but answers with its own, and every download read "no longer on the server". `nil`: no answer.
+    static func serverAnswer(ids: [String], ask: @MainActor ([String]) async -> [Item]?) async -> (available: Set<String>, watchState: [String: UserItemData])? {
+        var available: Set<String> = []
+        var watchState: [String: UserItemData] = [:]
+        for since in stride(from: 0, to: ids.count, by: 100) {
+            let piece = Array(ids[since ..< min(since + 100, ids.count)])
+            guard let answer = await ask(piece) else { return nil }
+            for title in answer where piece.contains(title.id) {
+                available.insert(title.id)
+                watchState[title.id] = title.userData
+            }
+            // An id nobody asked for is one of the missing titles. Which one, only a question for that title alone tells.
+            guard answer.contains(where: { !piece.contains($0.id) }) else { continue }
+            for id in piece where !available.contains(id) {
+                guard let one = await ask([id]) else { return nil }
+                guard let title = one.first else { continue }
+                available.insert(id)
+                watchState[id] = title.userData
+            }
+        }
+        return (available, watchState)
+    }
 
     /// **Pull in what the server says in one go** (watched state, "no longer on the server"). What comes
     /// in is explicitly answered, not queried: someone offline gets no answer, and then "no longer on the

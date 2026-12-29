@@ -45,8 +45,8 @@ fn env(f: &Form) -> Env {
 
 // The goldens are written on Linux (CI runs Linux and macOS); the vector rasteriser rounds a few edge pixels differently
 // per OS (icon edges only). Same rule as `forms_golden.rs`: on macOS a difference above 2 levels may touch at most
-// 0.05 % of the pixels and none may exceed 16 levels; other systems keep the 12 level tolerance.
-const TOLERANCE: u8 = if cfg!(target_os = "macos") { 16 } else { 12 };
+// 0.05 % of the pixels and none may exceed 16 levels; other systems allow 2 levels.
+const TOLERANCE: u8 = if cfg!(target_os = "macos") { 16 } else { 2 };
 const MAC_PIXEL_SHARE: f64 = 0.0005;
 
 fn check(name: &str, img: &RgbaImage) {

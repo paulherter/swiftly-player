@@ -1,5 +1,6 @@
 //! What the old Linux and Windows app (Swift with GTK, up to 1.0.9) kept besides its sign-ins ([`crate::legacy_import`]):
-//! the look, the settings and the finished downloads. Taken over once.
+//! the look, the settings, the finished downloads, the tracks picked per series ([`crate::old_app_tracks`]) and the stops its
+//! server was not told of ([`crate::old_app_stops`]). Taken over once.
 //!
 //! The old app wrote `support.json` (a table of names to Base64 data) and `wahlen.json` to `~/.config/swiftly`, and
 //! `downloads.json` with the folder `Downloads` to the folder the new app uses as well. The old files are only read. A value
@@ -21,6 +22,9 @@ use swiftly_support::support::storage_key as support_key;
 /// Which parts were taken over (a list of [`Part::name`]).
 pub const TAKEN: &str = "oldAppTaken";
 
+/// The entry of [`TAKEN`] that says the subtitles went through [`subtitle_default`].
+const SUBTITLE_DEFAULT: &str = "subtitleDefault";
+
 /// One thing that is taken over on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -30,6 +34,10 @@ pub enum Part {
     Choices,
     /// The finished downloads (`downloads.json`).
     Downloads,
+    /// The sound and the subtitles picked per series (`de.paulherter.swiftly.plist`).
+    Tracks,
+    /// Where somebody stopped without network (`nachmeldungen.json`).
+    Stops,
 }
 
 impl Part {
@@ -38,6 +46,8 @@ impl Part {
             Self::Look => "look",
             Self::Choices => "choices",
             Self::Downloads => "downloads",
+            Self::Tracks => "tracks",
+            Self::Stops => "stops",
         }
     }
 }
@@ -48,6 +58,8 @@ pub struct Places<'a, S: KeyValueStore + ?Sized> {
     pub old_home: &'a Path,
     /// The folder of the settings, with `downloads.json` and `Downloads`.
     pub config: &'a Path,
+    /// The file with the tracks picked per series.
+    pub tracks: &'a Path,
     /// The new settings.
     pub settings: &'a S,
     /// The new list memory (`library.json`).
@@ -63,14 +75,38 @@ fn json(file: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice(text).ok()
 }
 
+/// The bytes of a small file, without a byte order mark. `None`: not there, not readable, or far larger than the old app
+/// ever made one.
+pub(crate) fn read_small(file: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(file).ok()?;
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    if bytes.starts_with(b"\xEF\xBB\xBF") {
+        bytes.drain(..3);
+    }
+    Some(bytes)
+}
+
 /// Takes over every part that was not taken yet. Returns the ones taken now.
 pub fn run<S: KeyValueStore + ?Sized>(p: &Places<'_, S>) -> Vec<Part> {
     let mut done = match p.settings.get(TAKEN) {
         Some(Value::StrList(list)) => list,
         _ => Vec::new(),
     };
+    let before = done.len();
     let mut now = Vec::new();
-    for part in [Part::Look, Part::Choices, Part::Downloads] {
+    for part in [
+        Part::Look,
+        Part::Choices,
+        Part::Downloads,
+        Part::Tracks,
+        Part::Stops,
+    ] {
         if done.iter().any(|d| d == part.name()) {
             continue;
         }
@@ -78,6 +114,8 @@ pub fn run<S: KeyValueStore + ?Sized>(p: &Places<'_, S>) -> Vec<Part> {
             Part::Look => json(&p.old_home.join("support.json")).map(|t| look(p.settings, &t)),
             Part::Choices => old_choices(p).map(|t| choices(p, &t)),
             Part::Downloads => downloads(p.config, p.accounts),
+            Part::Tracks => crate::old_app_tracks::take(p),
+            Part::Stops => crate::old_app_stops::take(p, &mut done, seconds_now()),
         };
         match taken {
             None => {}
@@ -91,7 +129,24 @@ pub fn run<S: KeyValueStore + ?Sized>(p: &Places<'_, S>) -> Vec<Part> {
             ),
         }
     }
-    if !now.is_empty() {
+    let mut noted = done.len() > before;
+    // Not a part of its own: it only puts right what an earlier version took over.
+    if done.iter().any(|d| d == Part::Choices.name())
+        && !done.iter().any(|d| d == SUBTITLE_DEFAULT)
+        && let Some(old) = old_choices(p)
+    {
+        match subtitle_default(p, &old) {
+            Ok(()) => {
+                done.push(SUBTITLE_DEFAULT.to_owned());
+                noted = true;
+            }
+            Err(e) => crate::crash::note_error(
+                "old app not taken over",
+                &format!("{SUBTITLE_DEFAULT}: {e}; tried again with the next start"),
+            ),
+        }
+    }
+    if noted {
         crate::store::set_logged(p.settings, TAKEN, Value::StrList(done));
     }
     if let Err(e) = name_accounts(&p.config.join("downloads"), p.accounts) {
@@ -101,6 +156,13 @@ pub fn run<S: KeyValueStore + ?Sized>(p: &Places<'_, S>) -> Vec<Part> {
         );
     }
     now
+}
+
+/// Seconds since 1970.
+fn seconds_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// The old settings. The old app wrote them with the first change: signed in there and no such file, everything was as it came.
@@ -204,6 +266,70 @@ const LISTS: [(&str, &str); 4] = [
     ("startGenres", keys::START_GENRES.name),
 ];
 
+/// The old app's switch for automatic subtitles.
+const OLD_AUTOMATIC: &str = "untertitelAutomatisch";
+
+/// The keys the settings know the accounts of the old app under (`Account::account_key`). Its files say who was signed in;
+/// without them it is who is signed in now.
+fn came_along<S: KeyValueStore + ?Sized>(p: &Places<'_, S>) -> Vec<String> {
+    use swiftly_accounts::{Account, AccountBundle, identity_of_address};
+    let all = crate::legacy_import::old_bundles(&|name: &str| read_small(&p.config.join(name)));
+    let old: Vec<String> = all
+        .kinds()
+        .into_iter()
+        .filter_map(|kind| all.bundle(kind))
+        .flat_map(AccountBundle::accounts)
+        .map(Account::account_key)
+        .collect();
+    if old.is_empty() {
+        let key =
+            |(address, user): &(String, String)| format!("{}|{user}", identity_of_address(address));
+        return p.accounts.iter().map(key).collect();
+    }
+    old
+}
+
+/// An earlier version of this app kept the old app's default "off" as if a person had chosen it, for every profile. It
+/// becomes the default of those accounts on this device: nothing changes here, and the next change of another setting does not
+/// carry it to the account. Whoever switched them off here loses nothing either: they stay off here, and the account knows it
+/// already.
+fn subtitle_default<S: KeyValueStore + ?Sized>(
+    p: &Places<'_, S>,
+    old: &serde_json::Value,
+) -> Result<(), StoreError> {
+    let store = p.settings;
+    let key = keys::UT_AUTO.name;
+    if old.get(OLD_AUTOMATIC).and_then(serde_json::Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    let front = store
+        .get_string(keys::PROFILE_IN_FRONT)
+        .filter(|who| !who.is_empty());
+    let (mut off, mut slots) = (Vec::new(), Vec::new());
+    for who in came_along(p) {
+        let parked = format!("{key}Parked|{who}");
+        // Before a profile is noted, the value is the one of everybody who has none put aside.
+        let here = match &front {
+            Some(front) => *front == who,
+            None => store.get(&parked).is_none(),
+        };
+        let slot = if here { key.to_owned() } else { parked };
+        if store.get(&slot) == Some(Value::Bool(false)) {
+            off.push(who);
+            slots.push(slot);
+        }
+    }
+    if off.is_empty() {
+        return Ok(());
+    }
+    // First what applies then: a start that ends in between leaves them off.
+    store.set(keys::UT_AUTO_AUS_FUER.name, Value::StrList(off))?;
+    for slot in slots {
+        store.remove(&slot)?;
+    }
+    Ok(())
+}
+
 fn choices<S: KeyValueStore + ?Sized>(
     p: &Places<'_, S>,
     old: &serde_json::Value,
@@ -220,13 +346,21 @@ fn choices<S: KeyValueStore + ?Sized>(
             .flatten()
     };
 
-    // Off in the old app until switched on, on in this one: what applied there goes on. Only right from the old app: every
-    // start of this one, since its first version, notes that the switch is settled, and from then on what applies here
-    // counts. The note comes last, so that a start that could not write it is made up for.
+    // Off in the old app until switched on, on in this one: what applied there goes on. Off was how it came there and
+    // nobody's choice, so it becomes the default of these accounts here, which the settings sync never sends. Only right from the old
+    // app: every start of this one, since its first version, notes that the switch is settled, and from then on what applies
+    // here counts. The note comes last, so that a start that could not write it is made up for.
     let note = keys::UT_AUTO_NACHGEZOGEN.name;
     if store.get(note).is_none() && store.get(keys::UT_SPRACHE.name).is_none() {
-        let on = flag("untertitelAutomatisch").unwrap_or(false);
-        put(store, keys::UT_AUTO.name, Value::Bool(on))?;
+        if flag(OLD_AUTOMATIC).unwrap_or(false) {
+            put(store, keys::UT_AUTO.name, Value::Bool(true))?;
+        } else {
+            put(
+                store,
+                keys::UT_AUTO_AUS_FUER.name,
+                Value::StrList(came_along(p)),
+            )?;
+        }
         store.set(note, Value::Bool(true))?;
     }
     for (name, key, default) in SWITCHES {
@@ -498,7 +632,7 @@ fn name_accounts(folder: &Path, accounts: &[(String, String)]) -> std::io::Resul
 
 /// The key this app files downloads under (`AccountRef::key`) for a user id of the old app. Only if exactly one signed-in
 /// account has that id: which server a title is from is not guessed.
-fn key_for(user: &str, accounts: &[(String, String)]) -> Option<String> {
+pub(crate) fn key_for(user: &str, accounts: &[(String, String)]) -> Option<String> {
     let mut keys: Vec<String> = accounts
         .iter()
         .filter(|(_, id)| id == user)
@@ -573,6 +707,7 @@ mod tests {
         run(&Places {
             old_home: dir,
             config: dir,
+            tracks: &dir.join("none.plist"),
             settings,
             lists,
             accounts: &[("https://Jf.example/".into(), "u1".into())],
@@ -610,7 +745,7 @@ mod tests {
                 "pufferstufe",
                 "startBibliotheken|https://a.example",
                 "titelAlsLogo",
-                "utAuto",
+                "utAutoAusFuer",
                 "utAutoNachgezogen",
                 "zurueckSek",
             ]
@@ -659,6 +794,129 @@ mod tests {
             assert_eq!(go(&dir, settings.store(), &lists), [Part::Choices]);
             assert!(!settings.migrate_subtitle_auto().unwrap(), "{noted}");
             assert_eq!(settings.get(&keys::UT_SPRACHE), "ger");
+        }
+    }
+
+    /// What the settings sync would send, and whether subtitles come by themselves.
+    fn sent_and_shown(store: MemoryStore) -> (Option<String>, bool) {
+        let sent = swiftly_vm::synced_values(&store, "")
+            .into_iter()
+            .find_map(|(name, text)| (name == "utAuto").then_some(text));
+        (sent, Settings::new(store).get(&keys::UT_AUTO))
+    }
+
+    #[test]
+    fn the_default_of_the_old_app_is_not_sent_to_the_account_and_a_choice_is() {
+        let lists = MemoryKeyValue::default();
+        for (old, sent, on) in [
+            ("{}", None, false),
+            (r#"{"untertitelAutomatisch":false}"#, None, false),
+            (r#"{"untertitelAutomatisch":true}"#, Some("true"), true),
+        ] {
+            let dir = TestDir::new("swiftly-old-subtitle-default");
+            std::fs::write(dir.join("wahlen.json"), old).unwrap();
+            let store = MemoryStore::new();
+            go(&dir, &store, &lists);
+            assert_eq!(
+                sent_and_shown(store),
+                (sent.map(str::to_owned), on),
+                "{old}"
+            );
+        }
+        // Switched off here afterwards, that is a choice.
+        let dir = TestDir::new("swiftly-old-subtitle-choice");
+        std::fs::write(dir.join("wahlen.json"), "{}").unwrap();
+        let store = MemoryStore::new();
+        go(&dir, &store, &lists);
+        for on in [true, false] {
+            store.set("utAuto", Value::Bool(on)).unwrap();
+            go(&dir, &store, &lists);
+        }
+        assert_eq!(sent_and_shown(store), (Some("false".into()), false));
+    }
+
+    #[test]
+    fn a_default_an_earlier_version_kept_as_a_choice_is_put_right_once() {
+        let dir = TestDir::new("swiftly-old-subtitle-repair");
+        std::fs::write(dir.join("wahlen.json"), "{}").unwrap();
+        let lists = MemoryKeyValue::default();
+        let two = [("a".to_owned(), "u1".to_owned()), ("a".into(), "u2".into())];
+        let start = |store: &MemoryStore| {
+            run(&Places {
+                old_home: &dir,
+                config: &dir,
+                tracks: &dir.join("none.plist"),
+                settings: store,
+                lists: &lists,
+                accounts: &two,
+            })
+        };
+        let in_front =
+            |store: &MemoryStore, who: &str| swiftly_vm::scope_profile_slots(store, "", who);
+        let earlier = || {
+            let store = MemoryStore::new();
+            let taken = Value::StrList(vec!["choices".into()]);
+            store.set(TAKEN, taken).unwrap();
+            store.set("utAutoNachgezogen", Value::Bool(true)).unwrap();
+            store.set("utAuto", Value::Bool(false)).unwrap();
+            in_front(&store, "a|u1");
+            store
+        };
+        let store = earlier();
+        store.set("utAutoParked|a|u2", Value::Bool(false)).unwrap();
+        assert!(start(&store).is_empty());
+        for who in ["a|u2", "a|u1"] {
+            in_front(&store, who);
+            assert_eq!(store.get("utAuto"), None, "{who}");
+            assert!(!swiftly_settings::automatic_subtitles(&store), "{who}");
+        }
+        // Somebody who signs in later has them on.
+        in_front(&store, "a|u3");
+        assert!(swiftly_settings::automatic_subtitles(&store));
+        in_front(&store, "a|u1");
+        // What is chosen from then on stays.
+        store.set("utAuto", Value::Bool(false)).unwrap();
+        start(&store);
+        assert_eq!(sent_and_shown(store), (Some("false".into()), false));
+
+        // The other profile has no value: they are on there and stay on.
+        let store = earlier();
+        start(&store);
+        assert_eq!(store.get("utAuto"), None);
+        assert!(!swiftly_settings::automatic_subtitles(&store));
+        in_front(&store, "a|u2");
+        assert_eq!(sent_and_shown(store), (None, true));
+    }
+
+    /// The old files say who came along: a person who signed in here since does not get what applied in the old app.
+    #[test]
+    fn the_subtitle_default_is_for_the_accounts_of_the_old_app_alone() {
+        let dir = TestDir::new("swiftly-old-subtitle-accounts");
+        std::fs::write(dir.join("wahlen.json"), "{}").unwrap();
+        std::fs::write(
+            dir.join("konten.json"),
+            r#"{"konten":[{"accessToken":"made-up","userID":"u1","userName":"anna","serverURL":"https://A.example/"}],"aktiveKennung":"u1"}"#,
+        )
+        .unwrap();
+        let store = MemoryStore::new();
+        run(&Places {
+            old_home: &dir,
+            config: &dir,
+            tracks: &dir.join("none.plist"),
+            settings: &store,
+            lists: &MemoryKeyValue::default(),
+            accounts: &[
+                ("https://A.example/".into(), "u1".into()),
+                ("https://a.example".into(), "u2".into()),
+            ],
+        });
+        for (who, on) in [
+            ("https://a.example|u1", false),
+            ("https://a.example|u2", true),
+        ] {
+            swiftly_vm::scope_profile_slots(&store, "", who);
+            assert_eq!(swiftly_settings::automatic_subtitles(&store), on, "{who}");
+            assert_eq!(store.get("utAuto"), None, "no choice of anybody's");
         }
     }
 
@@ -881,6 +1139,7 @@ mod tests {
                 run(&Places {
                     old_home: &dir,
                     config: &dir,
+                    tracks: &dir.join("none.plist"),
                     settings: &store,
                     lists: &lists,
                     accounts,

@@ -267,7 +267,7 @@ private struct SeerrHomeReload: ViewModifier {
         content
             .onChange(of: arrivalHint) { _, _ in Task { await flow.load(model) } }
             .onChange(of: requestsRail) { _, _ in Task { await flow.load(model) } }
-            .onChange(of: model.seerr.connected) { _, _ in Task { await flow.load(model) } }
+            .onChange(of: model.seerr.access) { _, _ in Task { await flow.load(model) } }
     }
 }
 

@@ -44,7 +44,7 @@ public struct SwiftlyLibraryRow<Poster: View>: View {
             .padding(.horizontal, SwiftlyTokens.Spacing.sm)
             .frame(height: Self.rowHeight)
             .background(marked ? look.sidebarSelected : Color.clear,
-                        in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: SwiftlyCorner.sideRow, style: .continuous))
             .contentShape(Rectangle())
         }
         .accessibilityAddTraits(marked ? .isSelected : [])

@@ -932,7 +932,7 @@ fn view(p: &Parts, env: &Env, cx: &Cx, ctx: &Ctx) -> Node {
 
 /// Waits for the grid to come back on its own. The Mac shows "Erneut versuchen" and reloads when the window comes
 /// back to the front; the desktop has no such moment when the server returns while the window stays in front, so an
-/// empty "server unreachable" page asks again on the schedule of every device (`swiftly_rules::server_back`). It also stops waiting
+/// empty "server unreachable" page asks again on the schedule of every device (`swiftly_vm::server_retry_after`). It also stops waiting
 /// for the libraries of the account after 8 s (the grid then reads the bare section instead of staying on skeletons).
 /// The schedule runs on the frame time alone: a retry that is still on its way (`Answer::Pending`) neither restarts it nor
 /// holds it back, so it does not depend on how fast the load thread answers.
@@ -979,7 +979,7 @@ impl Recovery {
 
     /// The pause (ms) after `tries` tries that found no server.
     fn pause(tries: u32) -> f64 {
-        swiftly_rules::server_back::retry_after(tries) * 1000.0
+        swiftly_vm::server_retry_after(tries, crate::desk::card().server_address()) * 1000.0
     }
 
     /// Whether to ask again now.
@@ -1866,6 +1866,7 @@ impl LibraryScreen {
                 self.open = Open::None;
                 match e {
                     Entry::Play => crate::desk::request_play(&id),
+                    Entry::FromStart => crate::desk::request_play_from_start(&id),
                     Entry::Overview => self.opened.push(id.clone()),
                     Entry::Watched => {
                         self.vm.send(LibraryIntent::SetWatched {
@@ -1907,7 +1908,7 @@ impl LibraryScreen {
                         }
                     }
                     Entry::Together => self.vm.request(TileRequest::Together { id: id.clone() }),
-                    Entry::Remove => {}
+                    Entry::Remove | Entry::Unload => {}
                 }
             }
         }
@@ -2567,8 +2568,8 @@ pub(crate) mod tests {
         panic!("no first page");
     }
 
-    /// The server counts the hidden empty series too, so there are always fewer tiles than its count. Grey tiles stand
-    /// only while a page is still to come, also after the switch was turned (the list is read again in place).
+    /// The server counts the hidden empty series too; a list that is read to its end counts what it shows (F-598). Grey tiles
+    /// stand only while a page is still to come, also after the switch was turned (the list is read again in place).
     #[test]
     fn grey_tiles_stand_only_while_a_page_is_still_to_come() {
         let (mut s, _) = page_over(&HOLLOW, Size::new(1280.0, 800.0));
@@ -2580,7 +2581,8 @@ pub(crate) mod tests {
             }
             drawn(&mut drawing(&mut s));
             let (grid, status) = (s.vm.grid(), s.vm.status());
-            assert!((grid.tiles.len() as i64) < grid.total && !status.more_available);
+            assert!(!status.more_available);
+            assert_eq!(grid.tiles.len() as i64, grid.total, "what is there");
             assert_eq!(grey_tiles(&mut s, 5_000.0), 0, "round {round}");
         }
     }

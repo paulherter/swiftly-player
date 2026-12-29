@@ -61,6 +61,10 @@ private struct MenuHighlight: ViewModifier {
 }
 
 extension View {
+    /// A glyph in the accent; otherwise it keeps the ink it stands in.
+    fileprivate func menuLit(_ on: Bool, _ look: SwiftlyMenuLook) -> some View {
+        foregroundStyle(on ? AnyShapeStyle(look.accent) : AnyShapeStyle(.foreground))
+    }
     fileprivate func menuHighlight(_ id: String) -> some View { modifier(MenuHighlight(id: id)) }
 }
 
@@ -89,6 +93,7 @@ private struct MenuDisabled: ViewModifier {
 }
 
 private struct MenuValueRow: View {
+    var symbol: String?
     @Environment(\.swiftlyMenuRowHeight) private var row
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let label: String
@@ -100,6 +105,7 @@ private struct MenuValueRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: SwiftlyTokens.Spacing.sm) {
+                if let symbol { MenuGlyph(name: symbol, size: 15).frame(width: SwiftlyPartsTheme.menuCheckSlot) }
                 // The label keeps its width; a long value gives way first.
                 MenuText(text: label).layoutPriority(1)
                 Spacer(minLength: SwiftlyTokens.Spacing.sm)
@@ -125,26 +131,29 @@ private struct MenuValueRow: View {
 
 private struct MenuCheckRow: View {
     @Environment(\.swiftlyMenuRowHeight) private var row
+    @Environment(\.swiftlyMenuLook) private var look
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let label: String
     let detail: String?
     let selected: Bool
     let loading: Bool
     let enabled: Bool
+    var lit = false
     let action: () -> Void
 
     var body: some View {
+        let ink = lit ? look.accent : SwiftlyTokens.Colors.textOnGlass.color
         Button(action: action) {
             HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 // The slot keeps its width, so the label never moves; a ring replaces the check while it switches.
                 ZStack {
                     if loading { MenuSpin(diameter: SwiftlyPartsTheme.spinnerSmall) }
-                    else { MenuGlyph(name: "checkmark", size: 14, token: SwiftlyTokens.TypeScale.labelActionSmall).opacity(selected ? 1 : 0) }
+                    else { MenuGlyph(name: "checkmark", size: 14, token: SwiftlyTokens.TypeScale.labelActionSmall).menuLit(lit, look).opacity(selected ? 1 : 0) }
                 }
                 .frame(width: SwiftlyPartsTheme.menuCheckSlot)
                 .accessibilityHidden(true)
                 // A long name from the file takes a second line before it is cut.
-                MenuText(text: label, lines: 2)
+                MenuText(text: label, color: ink, lines: 2)
                 Spacer(minLength: SwiftlyTokens.Spacing.sm)
                 if let detail { MenuText(text: detail, token: SwiftlyTokens.TypeScale.captionDefault, color: SwiftlyTokens.Colors.textTertiary.color).layoutPriority(1) }
             }
@@ -223,7 +232,7 @@ private struct MenuCapsuleFace: View {
 
     private var colours: (ink: Color, fill: Color) {
         #if os(tvOS)
-        if focused { return (SwiftlyTokens.Colors.onLight.color, SwiftlyTokens.Colors.stateFocusFill.color) }
+        if focused { return (SwiftlyTokens.Colors.onLight.color, SwiftlyPartsTheme.tvFocusWhite) }
         if on { return (SwiftlyTokens.Colors.textPrimary.color, SwiftlyTokens.Colors.glassPlayerOpen.color) }
         #else
         if on { return (SwiftlyTokens.Colors.onLight.color, SwiftlyTokens.Colors.textPrimary.color) }
@@ -362,7 +371,7 @@ private struct MenuStepRow: View {
     }
 
     private func stepButton(_ label: String, symbol: String, ms: Int, enabled: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: SwiftlyMenuMetric.rowRadius + 2, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: SwiftlyMenuMetric.stepRadius, style: .continuous)
         return Button { act(.step(ms: ms)) } label: {
             HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 MenuGlyph(name: symbol, size: 15)
@@ -376,7 +385,7 @@ private struct MenuStepRow: View {
         }
         #if os(tvOS)
         // The quiet surface lies behind the button, so the white of the focus covers it.
-        .buttonStyle(SheetRowTVStyle(radius: SwiftlyMenuMetric.rowRadius + 2))
+        .buttonStyle(SheetRowTVStyle(radius: SwiftlyMenuMetric.stepRadius))
         .background(SwiftlyTokens.Colors.surfaceControl.color, in: shape)
         #else
         .buttonStyle(.swiftlyPress(.wide))
@@ -425,17 +434,19 @@ private struct MenuDeviceRow: View {
     let symbol: String
     let loading: Bool
     let enabled: Bool
+    var lit = false
     let action: () -> Void
 
     var body: some View {
+        let ink = lit ? look.accent : SwiftlyTokens.Colors.textOnGlass.color
         Button(action: action) {
             HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 ZStack {
                     if loading { MenuSpin(diameter: SwiftlyPartsTheme.spinner - 2) }
-                    else { MenuGlyph(name: symbol, size: 17, token: SwiftlyTokens.TypeScale.labelField) }
+                    else { MenuGlyph(name: symbol, size: 17, token: SwiftlyTokens.TypeScale.labelField).menuLit(lit, look) }
                 }
                 .frame(width: SwiftlyPartsTheme.menuDeviceSlot)
-                MenuText(text: name)
+                MenuText(text: name, color: ink)
                 Spacer(minLength: SwiftlyTokens.Spacing.sm)
                 MenuText(text: loading ? look.connecting : kind, token: SwiftlyTokens.TypeScale.captionDefault,
                          color: SwiftlyTokens.Colors.textTertiary.color)
@@ -525,17 +536,29 @@ private struct MenuSegments: View {
 private struct MenuRowsView: View {
     @Environment(\.swiftlyMenuRowHeight) private var unit
     @Environment(\.swiftlyMenuLook) private var look
+    @Environment(\.swiftlyMenuLit) private var lit
+    @Environment(\.swiftlyMenuSymbols) private var symbols
     let rows: [SwiftlyMenuRowSpec]
     let act: (SwiftlyMenuAction) -> Void
 
+    /// A second divider (or the same caption again) gets an id of its own; the first keeps its plain one.
+    private var keyed: [(id: String, row: SwiftlyMenuRowSpec)] {
+        var seen: [String: Int] = [:]
+        return rows.map { row in
+            let again = seen[row.id, default: 0]
+            seen[row.id] = again + 1
+            return (again == 0 ? row.id : row.id + "#\(again)", row)
+        }
+    }
+
     var body: some View {
-        ForEach(rows) { row in
-            switch row {
+        ForEach(keyed, id: \.id) { entry in
+            switch entry.row {
             case let .value(id, label, value, enabled, loading):
-                MenuValueRow(label: label, value: value, enabled: enabled, loading: loading) { act(.select(id)) }
+                MenuValueRow(symbol: symbols[id], label: label, value: value, enabled: enabled, loading: loading) { act(.select(id)) }
                     .menuHighlight(id)
             case let .check(id, label, detail, selected, loading, enabled):
-                MenuCheckRow(label: label, detail: detail, selected: selected, loading: loading, enabled: enabled) { act(.select(id)) }
+                MenuCheckRow(label: label, detail: detail, selected: selected, loading: loading, enabled: enabled, lit: lit.contains(id)) { act(.select(id)) }
                     .menuHighlight(id)
             case let .toggle(id, label, isOn):
                 MenuSwitchRow(label: label, isOn: isOn) { act(.toggle(id, $0)) }
@@ -543,7 +566,7 @@ private struct MenuRowsView: View {
             case let .capsules(id, caption, items, selected, compact):
                 MenuCapsuleRow(caption: caption, items: items, selected: selected, compact: compact) { act(.capsule(id, $0)) }
             case let .device(id, name, kind, loading, enabled, symbol):
-                MenuDeviceRow(name: name, kind: kind, symbol: symbol, loading: loading, enabled: enabled) { act(.select(id)) }
+                MenuDeviceRow(name: name, kind: kind, symbol: symbol, loading: loading, enabled: enabled, lit: lit.contains(id)) { act(.select(id)) }
                     .menuHighlight(id)
             case let .person(name, status):
                 HStack(spacing: SwiftlyTokens.Spacing.sm) {
@@ -554,10 +577,11 @@ private struct MenuRowsView: View {
                 .padding(.horizontal, SwiftlyMenuMetric.pad).frame(height: unit)
                 .accessibilityElement(children: .combine)
             case let .action(id, label, symbol, destructive):
+                let ink = lit.contains(id) ? look.accent : SwiftlyTokens.Colors.textOnGlass.color
                 Button { act(.select(id)) } label: {
                     HStack(spacing: SwiftlyTokens.Spacing.sm) {
-                        if let symbol { MenuGlyph(name: symbol, size: 15).frame(width: SwiftlyPartsTheme.menuCheckSlot) }
-                        MenuText(text: label, color: destructive ? SwiftlyTokens.Colors.stateWarning.color : SwiftlyTokens.Colors.textOnGlass.color)
+                        if let symbol { MenuGlyph(name: symbol, size: 15).menuLit(lit.contains(id), look).frame(width: SwiftlyPartsTheme.menuCheckSlot) }
+                        MenuText(text: label, color: destructive ? SwiftlyTokens.Colors.stateWarning.color : ink)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, SwiftlyMenuMetric.pad).frame(height: unit).contentShape(Rectangle())
@@ -678,7 +702,7 @@ private struct TVFlat: ButtonStyle {
 }
 
 private extension View {
-    /// **The one shadow of tvOS**, only while focused, and barely there: focus is the white surface and the growth.
+    /// **The one shadow of tvOS**, only while focused, and barely there: focus is the white surface.
     func tvLift(_ on: Bool) -> some View {
         shadow(color: SwiftlyTokens.Shadows.small.color.color.opacity(on ? 0.5 : 0), radius: SwiftlyMenuMetric.TV.liftBlur, y: 2)
     }
@@ -707,7 +731,7 @@ public struct SwiftlyMenuTVButton<Content: View>: View {
         let content: (Bool) -> Content
 
         var body: some View {
-            // **Only the white surface moves**, the text switches at once: the whole row (text included) grew and
+            // **Only the white surface fades**, the text switches at once: the whole row (text included) grew and
             // recoloured over `quick`, with a shadow per row, so a fast run through the list left several rows half-lit
             // and the label seemed to thicken slowly.
             content(focused)
@@ -715,7 +739,7 @@ public struct SwiftlyMenuTVButton<Content: View>: View {
                 .frame(maxWidth: .infinity, minHeight: SwiftlyMenuMetric.TV.row, alignment: .leading)
                 .background {
                     RoundedRectangle(cornerRadius: SwiftlyMenuMetric.TV.rowRadius, style: .continuous)
-                        .fill(SwiftlyTokens.Colors.stateFocusFill.color)
+                        .fill(SwiftlyPartsTheme.tvFocusWhite)
                         .scaleEffect(focused ? SwiftlyMenuMetric.TV.focusRow : 1)
                         .opacity(focused ? 1 : 0)
                         .animation(SwiftlyMotion.resolve(SwiftlyMotion.instant, reduceMotion: reduceMotion), value: focused)
@@ -756,8 +780,8 @@ private struct TVChoice: View {
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
                 .frame(height: pill ? SwiftlyMenuMetric.TV.pill : SwiftlyMenuMetric.TV.pill - SwiftlyTokens.Spacing.sm)
-                .background(shape.fill(focused ? SwiftlyTokens.Colors.stateFocusFill.color : (rest?.color ?? .clear)).tvLift(focused))
-                // Surface and type switch at once (a fade went through grey); only the pill's size moves.
+                .background(shape.fill(focused ? SwiftlyPartsTheme.tvFocusWhite : (rest?.color ?? .clear)).tvLift(focused))
+                // Surface and type switch at once (a fade went through grey).
                 .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: reduceMotion)) {
                     $0.scaleEffect(focused && pill ? SwiftlyMenuMetric.TV.focusPill : 1)
                 }
@@ -1048,7 +1072,7 @@ public struct SwiftlyMenuPanel: View {
         swiftlyMenuTVText(label, lit ? SwiftlyTokens.Colors.onLight.color : SwiftlyTokens.Colors.textPrimary.color)
             .frame(maxWidth: .infinity).frame(height: TV.pill)
             .background(RoundedRectangle(cornerRadius: TV.pill / 2, style: .continuous)
-                .fill(lit ? SwiftlyTokens.Colors.stateFocusFill.color : SwiftlyTokens.Colors.borderHairline.color))
+                .fill(lit ? SwiftlyPartsTheme.tvFocusWhite : SwiftlyTokens.Colors.borderHairline.color))
             .scaleEffect(lit ? TV.focusPill : 1)
             .animation(SwiftlyMenuMotion.select, value: lit)
     }

@@ -94,6 +94,8 @@ struct PlayerScreen: View {
     /// Start position of an episode from the episode list, until the loop has picked up the switch.
     @State private var startPostSwitch: Double?
     @State private var hint: String?
+    /// "Schaust du noch?" stands with the controls until it is answered (`PlaybackTick.asksToGoOn`).
+    @State private var question: String?
 
     /// Position and duration live in the clock, not in `@State`: the screen's body never reads them (see ``PlaybackClock``).
     @State private var clock: PlaybackClock
@@ -133,6 +135,10 @@ struct PlayerScreen: View {
     /// the fade is done, see `controlsGripBarCatchUp`.
     @State private var controlsGripBar = true
     @State private var lastTap: Date?
+    /// Finger or pointer: what the last press on the picture was (`PlayerPress`).
+    @State private var pressSource = PlayerPressSource()
+    /// The clicks on the picture; only the Mac counts them (`PlayerClicks`).
+    @State private var clicks = PlayerClicks()
     /// Is a seek chain running (double tap and every further quick tap on the same side)?
     @State private var inSeekChain = false
     @State private var lastPage = 0
@@ -210,6 +216,12 @@ struct PlayerScreen: View {
     /// The button at the bottom right, but not while the card is there.
     private var buttonPresent: Bool {
         offeringPresent && countdownShare == nil && cardsSwitch == nil
+    }
+
+    /// The pill that only comes with the controls waits like them for the second click (`PlayerClicks`); one that stood there
+    /// by itself is hit at once.
+    private var buttonHittable: Bool {
+        buttonPresent && (layer.display.visible || !clicks.holdsButtons)
     }
 
     /// Springs of the draft, critically damped (``EpisodeCard``).
@@ -316,6 +328,10 @@ struct PlayerScreen: View {
     @State private var openLayer: PlayerLayer?
     /// The boxes behind "Ton & Untertitel" and "Optionen" (the other layers stay as they are).
     @State private var menu = PlayerMenuSession()
+    #if targetEnvironment(macCatalyst)
+    /// The app's own volume behind the speaker button (F-576).
+    @State private var macVolume = PlayerMacVolume()
+    #endif
     @State private var menuAnchors = PlayerMenuAnchors()
     /// The season list that hangs from the season button of the open Folgen box: a second box over the first (the Folgen box
     /// itself is a kind of `menu`, so one menu turns into it like into any other).
@@ -816,6 +832,8 @@ struct PlayerScreen: View {
                 // the notch sits there.
                 .ignoresSafeArea(edges: mass.topSkip)
             }
+            // Mac: what a click just brought up is not hit by the second click of the same double click.
+            .allowsHitTesting(!clicks.holdsButtons)
             // Fade in, do not insert and remove.
             //
             // The controls used to sit in an `if`, so they were rebuilt and torn down on every
@@ -859,7 +877,8 @@ struct PlayerScreen: View {
                         OfferingPill(offering: shownOffering,
                                       fillContent: layer.skipShare != nil ? fillClock : nil, // no fill without automatic skipping (core rule)
                                       rest: layer.skipShare.map { Int(((1 - $0) * OfferingLayer.buttonDuration).rounded(.up)) },
-                                      action: offeringRun)
+                                      action: offeringRun,
+                                      dismiss: offeringDismiss)
                             // VoiceOver: a two-finger scrub (Z) dismisses.
                             .accessibilityAction(.escape) { if layer.close() { surface?.coreDismissOffer() } }
                     }
@@ -874,7 +893,7 @@ struct PlayerScreen: View {
                 // With a menu open the button steps back to 0.3 with the bar (design: "Intro überspringen / Nächste Folge, Menü offen").
                 .swiftlyFade(buttonPresent)
                 .modifier(PlayerMenuStepBack(menu: menu))
-                .allowsHitTesting(buttonPresent)
+                .allowsHitTesting(buttonHittable)
                 .accessibilityHidden(!buttonPresent)
                 // v2: the slot's parts rise 8 pt in 0.25 s and leave in 0.18 s.
                 .animation(Theme.motionReduced ? Theme.fadeReduced
@@ -923,7 +942,7 @@ struct PlayerScreen: View {
                 .zIndex(6)
             // **The system's route list opens at this view.** It stood in the middle of the stack, so on the Mac the list came
             // up in the middle of the screen. It
-            // stands under the hand-over button now: left of the X (and of the Mac's full-screen button), the header's grid.
+            // stands under the hand-over button now: left of the X (and of the Mac's speaker and full-screen buttons), the header's grid.
             AirPlayPickerTrigger(show: airPlayShow).frame(width: 1, height: 1)
                 #if DEBUG
                 // Proof: `SWIFTLY_PROOF_AIRPLAY_SPOT` marks the spot, so a window picture shows where the list will hang.
@@ -931,7 +950,7 @@ struct PlayerScreen: View {
                 #endif
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 .padding(.trailing, mass.headTrailing + SwiftlyTokens.Size.playerGlass / 2
-                         + CGFloat(ProcessInfo.processInfo.isMacCatalystApp ? 2 : 1) * (SwiftlyTokens.Size.playerGlass + SwiftlyPending.playerControlGap))
+                         + CGFloat(ProcessInfo.processInfo.isMacCatalystApp ? 3 : 1) * (SwiftlyTokens.Size.playerGlass + SwiftlyPending.playerControlGap))
                 .padding(.top, mass.headTop + SwiftlyTokens.Size.playerGlass)
                 .ignoresSafeArea(edges: mass.topSkip)
                 .allowsHitTesting(false)
@@ -1106,6 +1125,7 @@ struct PlayerScreen: View {
         .onChange(of: live?.phase) { _, phase in
             if case .playing = phase {} else { liveFrameSeen = false }
         }
+        .background { if let live { LiveSessionEnd(live: live) { close() } } }
         #if DEBUG
         .task {
             // Proof hook: `-SwiftlyLiveMenu episodes|settings` (live mode) opens that box of the player menu once the channel is tuned.
@@ -1150,6 +1170,14 @@ struct PlayerScreen: View {
         .background { PlayerHideTimer(clock: hideClock, imageFree: imageFree) { await hideWhenIdle() } }
         #if targetEnvironment(macCatalyst)
         .background { PlayerPointerRest(hidden: !controlsVisible && running && !layerOpen && !playerSheetOpen, menu: menu) }
+        .background {
+            PlayerMacWheel(allowed: { volumeReach.given }) { points in
+                volumeKey(points / PlayerMacVolume.scrollPerStep * PlayerMacVolume.step)
+            }
+        }
+        .background { PlayerMacKeys(take: macKey) }
+        #else
+        .background { PlayerPressWatch(source: pressSource) }
         #endif
         .onChange(of: running) { _, now in sheetProbe("running", now) }
         // Before: easeInOut 0.15, which sits between two steps. The badge shows only 700 ms, hence the shorter toggle 0.10.
@@ -1559,6 +1587,8 @@ struct PlayerScreen: View {
         // with nothing open the player. One layer decides, so a single Esc never closes both (Pruefer Mac, Esc).
         .swiftlyEscapeLayer {
             if layerOpen || menu.isOpen || seasonMenu.isOpen { menu.close(); seasonMenu.close(); openLayer = nil; return }
+            // An automatic skip that counts down is called off first, like Back on the Apple TV.
+            if buttonPresent, layer.skipShare != nil { offeringDismiss(); return }
             // Mac, full screen: the first Esc leaves full screen, the next one closes the player.
             #if targetEnvironment(macCatalyst)
             if MacFullScreen.isOn { MacFullScreen.leave(); return }
@@ -1566,6 +1596,53 @@ struct PlayerScreen: View {
             close()
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    private func volumeKey(_ delta: Double) {
+        macVolume.change(by: delta, on: surface)
+        volumeShown()
+    }
+
+    /// The controls come with a change by key or wheel, so the slider is seen moving.
+    private func volumeShown() {
+        controlsVisible = true
+        hideMove()
+    }
+
+    /// The keys of the desktop player (`PlayerKey`). With a menu, a sheet or the lock over the picture they are not the
+    /// player's; only T closes the menu it opened.
+    private func macKey(_ key: PlayerKey) -> Bool {
+        if key == .tracks, !prewarm, !playerSheetOpen, menu.isOpen, menu.kind == .tracks, !seasonMenu.isOpen {
+            openMenu(.tracks)
+            return true
+        }
+        guard volumeReach.given else { return false }
+        switch key {
+        case .playPause: togglePlaying()
+        case .back: scrub(Int32(-model.backSeconds))
+        case .forward: scrub(Int32(model.forwardSeconds))
+        case .louder: volumeKey(PlayerMacVolume.step)
+        case .quieter: volumeKey(-PlayerMacVolume.step)
+        case .mute:
+            macVolume.toggleMute(on: surface)
+            volumeShown()
+        case .fullScreen: MacFullScreen.playerToggle()
+        case .tracks: openMenu(.tracks)
+        case .offering:
+            // Return presses what stands there to be pressed: the pill, or the card of the next episode.
+            if buttonPresent { offeringRun(); return true }
+            guard !inGroup, cardPresent, cardsSwitch == nil, let episode = cardsEpisode ?? nextEpisode else { return false }
+            cardRun(episode)
+        }
+        return true
+    }
+
+    private var volumeReach: PlayerMacVolumeReach {
+        PlayerMacVolumeReach(
+            free: !prewarm && !layerOpen && !playerSheetOpen && !screenLocked && !smallWindow && airplayPlan == nil,
+            menus: [menu, seasonMenu])
+    }
+    #endif
 
     // MARK: - Veil
 
@@ -1581,18 +1658,14 @@ struct PlayerScreen: View {
             }
 
             // Where the pause button sits, tapping should also pause when it is faded out.
-            // Whoever taps the middle means the button, not "show me the controls".
+            // Whoever taps the middle means the button, not "show me the controls". A click means the picture (`PlayerPress`).
             //
             // Deliberately below the controls: when they are visible, the real button catches
             // the tap. Narrow enough that the two seek buttons beside it stay free.
             Color.clear
                 .frame(width: SwiftlyPending.playerSeekDisc, height: SwiftlyPending.playerCenterTapHeight)
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    guard !justHeld else { return }
-                    if isLive { controlsToggle(); return }
-                    togglePlaying()
-                }
+                .onTapGesture { onTap(bearing: nil) }
                 .holdFast($holding)
         }
         .ignoresSafeArea()
@@ -1600,7 +1673,7 @@ struct PlayerScreen: View {
         .modifier(PlayerEdgeSwipeUnlessMenu(menu: menu, enabled: !isLive && !layerOpen && !smallWindow))
     }
 
-    /// One tap toggles the controls, two seek.
+    /// One tap toggles the controls, two seek. (A finger's; a mouse or trackpad: `PlayerPress`.)
     ///
     /// Not via `onTapGesture(count: 2)` plus `onTapGesture`: the single tap would have
     /// to wait until the double has failed (`require(toFail:)`), and that scant third
@@ -1681,28 +1754,57 @@ struct PlayerScreen: View {
         .accessibilityHidden(true)
     }
 
-    private func onTap(bearing: Int) {
-        sheetProbe("area-tap", true)
+    /// A press on the bare picture: the left or right half, or the middle (`nil`). What it does is `PlayerPress`'s to say.
+    private func onTap(bearing: Int?) {
+        if bearing != nil { sheetProbe("area-tap", true) }
         guard !justHeld else { return }
-        if isLive { controlsToggle(); return }
+        #if targetEnvironment(macCatalyst)
+        let ownsWindow = true
+        #else
+        let ownsWindow = false
+        #endif
         let now = Date()
-        let window = inSeekChain ? Self.chainTap : Self.doubleTap
-        if let before = lastTap, lastPage == bearing,
-           now.timeIntervalSince(before) < window {
+        let second: Bool
+        if ownsWindow {
+            // A double click may land anywhere; a double tap and its chain stay on one half.
+            second = clicks.click(at: ProcessInfo.processInfo.systemUptime, controlsShown: controlsVisible)
+            if clicks.holdsButtons {
+                Task { @MainActor in
+                    while clicks.holdsButtons {
+                        try? await Task.sleep(for: .seconds(PlayerPress.doubleClick))
+                        clicks.pass(at: ProcessInfo.processInfo.systemUptime)
+                    }
+                }
+            }
+        } else {
+            let window = inSeekChain ? Self.chainTap : Self.doubleTap
+            second = bearing != nil && lastPage == bearing && lastTap.map { now.timeIntervalSince($0) < window } ?? false
+        }
+        let action = PlayerPress.action(pointer: pressSource.pointer, ownsWindow: ownsWindow,
+                                        zone: bearing == nil ? .centre : .side, live: isLive, second: second)
+        if !ownsWindow, let bearing, !isLive {
             // **A chain, not a pair.** Before, `lastTap = nil` was set here, and every
             // third quick tap toggled the controls instead of continuing to seek. Now every
             // tap extends the chain.
             lastTap = now
-            inSeekChain = true
+            lastPage = bearing
+            inSeekChain = second
+        }
+        switch action {
+        case .toggleControls: controlsToggle()
+        case .showControls:
+            controlsVisible = true
+            hideMove()
+        case .playPause: togglePlaying()
+        case .seek:
             // The first tap has already toggled. That stays; what is shown once is not taken back.
             if controlsVisible { hideMove() }
-            scrub(Int32(bearing < 0 ? -model.backSeconds : model.forwardSeconds))
-            return
+            scrub(Int32((bearing ?? 1) < 0 ? -model.backSeconds : model.forwardSeconds))
+        case .fullScreen:
+            #if targetEnvironment(macCatalyst)
+            MacFullScreen.playerToggle()
+            #endif
         }
-        lastTap = now
-        lastPage = bearing
-        inSeekChain = false
-        controlsToggle()
     }
 
     /// How long a tap waits for its second.
@@ -1765,6 +1867,10 @@ struct PlayerScreen: View {
         // With a menu open only the X stays (it closes the menu, `SwiftlyPlayerFullMenu`); hand over steps back with the bar.
         BarTop(close: { close() }) {
             handOverMenu.modifier(PlayerMenuStepBack(menu: menu, deaf: true))
+            #if targetEnvironment(macCatalyst)
+            PlayerMacVolumeEntry(volume: macVolume, surface: surface, reachable: topBarPresent && !atPush) { hideMove() }
+                .modifier(PlayerMenuStepBack(menu: menu, deaf: true))
+            #endif
         }
     }
 
@@ -1985,8 +2091,10 @@ struct PlayerScreen: View {
                     .padding(.horizontal, mass.page)
                     .offset(y: 22)
                     .swiftlyFollowsFade()
-                    .task {
+                    .task(id: question) {
+                        guard question == nil else { return }
                         try? await Task.sleep(for: .seconds(5))
+                        guard !Task.isCancelled else { return }
                         self.hint = nil
                     }
             }
@@ -2058,7 +2166,7 @@ struct PlayerScreen: View {
             devices = zip(LiveRun.demoDeviceIDs, ["Wohnzimmer", "Schlafzimmer"]).map { PlayerMenuHandoffDevice(id: $0, name: $1, kind: .tv, detail: "Apple TV") }
         }
         #endif
-        let seasons = seasonPicker.seasons.map { SeasonRow(id: $0.id, name: $0.name, number: $0.indexNumber.map(Int64.init)) }
+        let seasons = seasonPicker.seasons.map { SeasonRow(id: $0.id, name: $0.shownSeasonName, number: $0.indexNumber.map(Int64.init)) }
         return PlayerMenusInputs(language: AppCore.language,
                                  techBadge: UserDefaults.standard.bool(forKey: "technikschild"), group: group,
                                  look: model.subtitleLook.info, seasons: seasons, shownSeason: seasonPicker.selected?.id,
@@ -2092,10 +2200,10 @@ struct PlayerScreen: View {
         }
     }
 
-    /// The core's season button of the episodes panel (the open season); `nil` for a film or without the core.
+    /// The core's season button of the episodes panel (the open season); `nil` for a film or without the core. Read while
+    /// the panel draws, so the menus' model is not made here: `episodesPanel` does that when the player changes.
     private var seasonButton: PlayerMenuValueRow? {
-        guard !isLive, let core = surface?.playerModel else { return nil }
-        menu.prepare(player: core)
+        guard !isLive, surface?.playerModel != nil else { return nil }
         menu.host = menuHost
         return menu.model?.menus.episodes.seasonButton
     }
@@ -2155,6 +2263,10 @@ struct PlayerScreen: View {
         #endif
         try? await Task.sleep(for: .seconds(hideAfter))
         guard !Task.isCancelled, !atPush, !layerOpen, !pictureCovered else { return }
+        #if targetEnvironment(macCatalyst)
+        // Not while the volume slider is out: its closing starts the clock over.
+        guard !macVolume.open else { return }
+        #endif
         controlsVisible = false
     }
 
@@ -2273,6 +2385,7 @@ struct PlayerScreen: View {
                 if inGroup { gemeinsam.bitTitle(episode.id); return }
                 toNextEpisode(episode, since: episode.resumeFrom ?? 0)
             }
+            .preparesMenus(menu, for: isLive ? nil : surface?.playerModel)
     }
 
     /// Centered in the picture, not at the bottom edge, so the thumb is near in both orientations and the symbols do not sit in the subtitles.
@@ -2540,6 +2653,8 @@ struct PlayerScreen: View {
         case .pause:
             surface?.pause()
             withAnimation(Theme.toggle) { running = false }
+        case .proceed where surface?.coreGoOn() == true, .toggle where !running && surface?.coreGoOn() == true:
+            pollCoreSwitch()
         case .proceed:
             resume()
             withAnimation(Theme.toggle) { running = true }
@@ -2602,6 +2717,7 @@ struct PlayerScreen: View {
         }
         // The button flips with the finger; the engine's report (`runsReported`) confirms or rolls it back. Same token as
         // the external commands in `ausfuehren`: toggle 0.10.
+        if !running, surface?.coreGoOn() == true { return pollCoreSwitch() }
         let wanted = !running
         PlayTapProbe.mark("tap", running: wanted)
         if running { surface?.pause() } else { resume() }
@@ -2926,6 +3042,14 @@ struct PlayerScreen: View {
         }
     }
 
+    /// The press on the card.
+    private func cardRun(_ episode: Item) {
+        Theme.jerk(.lightweight)
+        layer.pressed()
+        if surface?.coreDecides == true { cardTapped = true; surface?.corePressOffer(); pollCoreSwitch() }
+        else { toNextEpisode(episode, fromCard: true) }
+    }
+
     /// The card at the bottom right: in the tree as long as a next episode exists, so entering and leaving are springs from the current state.
     @ViewBuilder
     private var cardsLayer: some View {
@@ -2940,12 +3064,7 @@ struct PlayerScreen: View {
                 image: cardImage,
                 fillContent: cardsClock ?? fillClock,
                 rest: layer.countdownRest,
-                onTap: {
-                    Theme.jerk(.lightweight)
-                    layer.pressed()
-                    if surface?.coreDecides == true { cardTapped = true; surface?.corePressOffer(); pollCoreSwitch() }
-                    else { toNextEpisode(episode, fromCard: true) }
-                },
+                onTap: { cardRun(episode) },
                 cancel: {
                     // Watch the outro: countdown gone, no more advancing at the end of the file (`OfferingLayer.nextCancelled`).
                     Theme.jerk(.lightweight)
@@ -3148,6 +3267,8 @@ struct PlayerScreen: View {
 
 
     private func controlsToggle() {
+        // "Schaust du noch?" stands with the controls: a tap into the picture hides neither, or a bare still picture is left.
+        guard question == nil || !controlsVisible else { return }
         controlsVisible.toggle()
         if controlsVisible { hideMove() } else { hideClock.mark += 1 }
     }
@@ -3178,8 +3299,6 @@ struct PlayerScreen: View {
         var lastSwitch = titleSwitch
         var beats = 0
         var onlyTime = false
-        // The model of the title that was playing before a switch: stale until the new backend replaces it.
-        var staleCore: ObjectIdentifier?
         // The core's own hint ("plays in the original quality" after a quality choice), shown once.
         var coreHint: String?
 
@@ -3195,10 +3314,8 @@ struct PlayerScreen: View {
             onlyTime.toggle()
             // **The core runs the tick rules** (restoring, since-start, finger on the slider, jump target) for
             // a title it plays; the old computation below stays for a group, Plex and `-alterWiedergabeweg`.
-            let core: PlayerTransport? = {
-                guard !inGroup, let read = surface.coreTransport, read.id != staleCore else { return nil }
-                return read.value
-            }()
+            // `episodeApply` starts the new title's core in the same step it moves `titleSwitch`, so what is read here is never the old title's.
+            let core = inGroup ? nil : surface.coreTransport?.value
             if onlyTime {
                 guard !switches else { continue }
                 // At the end the core's close is taken at once, not on the next full tick.
@@ -3247,7 +3364,6 @@ struct PlayerScreen: View {
             // seconds.
             if titleSwitch != lastSwitch {
                 lastSwitch = titleSwitch
-                staleCore = surface.coreTransport?.id
                 // `true` because the switch reported the start itself.
                 PlaybackTick.newTitle(&state, startReported: true)
                 // From the episode list into the middle of an episode: see `episodeApply`.
@@ -3265,8 +3381,20 @@ struct PlayerScreen: View {
             var job = PlaybackTick.WorkItem()
             if let core, core.hint != coreHint {
                 coreHint = core.hint
-                if let h = core.hint { hint = h }
+                if let h = core.hint {
+                    hint = h
+                    if PlaybackTick.asksToGoOn(running: core.running, position: core.position, duration: core.duration) {
+                        question = h
+                        controlsVisible = true
+                    }
+                }
             }
+            if let asked = question,
+               core.map({ !PlaybackTick.asksToGoOn(running: $0.running, position: $0.position, duration: $0.duration) }) ?? true {
+                question = nil
+                if hint == asked { hint = nil }
+            }
+            surface.coreAsks(question != nil)
             if let core {
                 if phase != core.phase { phaseAdopt(core) }
                 // Read, do not compute: the core adopted the time, decided the jump and the report spacing.
@@ -3422,7 +3550,7 @@ struct PlayerScreen: View {
             // screen, Control Center and the headphone button, and nobody had tried those
             // after pausing.
             play:   inGroup ? { gemeinsam.bitToggle(runningCurrently: false) }
-                                  : { resume(); runState(true) },
+                                  : { if surface?.coreGoOn() == true { pollCoreSwitch() } else { resume(); runState(true) } },
             halt:    inGroup ? { gemeinsam.bitToggle(runningCurrently: true) }
                                   : { surface?.pause();  runState(false) },
             toggle:  { togglePlaying() },
@@ -3771,15 +3899,19 @@ private struct OfferingPill: View {
     /// Seconds until the automatic skip, for VoiceOver; `nil` while the pill only waits for a tap.
     var rest: Int? = nil
     let action: () -> Void
+    /// The X: closes the offer, skips nothing. Only the skip offers have it (the next-episode button is the card's fallback
+    /// and has its own way out).
+    let dismiss: () -> Void
 
     var body: some View {
         if offering.visible {
             SwiftlyPlayerSkipPill(label: offering.label,
                                   fill: fillContent.map { clock in { clock.share(now: $0) } },
                                   startsIn: rest.map { Text("Startet in \($0) Sekunden") },
-                                  icon: playerIcon, action: action)
+                                  dismissLabel: Text("Nicht überspringen"),
+                                  icon: playerIcon, action: action,
+                                  dismiss: offering == .nextEpisode ? nil : dismiss)
                 .appParts()
-                .accessibilityIdentifier("player.skipPill")
         }
     }
 }
@@ -3903,7 +4035,9 @@ enum FirstOpenPrewarm {
         try? await Task.sleep(for: .milliseconds(500))
         await withCheckedContinuation { c in RunLoop.main.perform(inModes: [.default]) { c.resume() } }
         guard !Task.isCancelled, !model.playerOpen else { return }
+        #if !targetEnvironment(macCatalyst)   // the Mac opens its settings page instead (`MacSettingsView`)
         render("Profil", ProfileView(model: model, prewarm: true))
+        #endif
         try? await Task.sleep(for: .milliseconds(500))
         await withCheckedContinuation { c in RunLoop.main.perform(inModes: [.default]) { c.resume() } }
         guard !Task.isCancelled, !model.playerOpen else { return }
@@ -3917,6 +4051,14 @@ enum FirstOpenPrewarm {
             .preferredColorScheme(.dark))
         _ = renderer.uiImage
         AppLog.writeOut("[\(name)] vorgewaermt in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+    }
+}
+
+private extension View {
+    /// Makes the menus' model for this player once, and again when the player changes. **Never while drawing**: open menus
+    /// watch the model, and SwiftUI ends the app when a watched value changes in the middle of an update.
+    func preparesMenus(_ menu: PlayerMenuSession, for core: PlayerModel?) -> some View {
+        onChange(of: core.map(ObjectIdentifier.init), initial: true) { menu.prepare(player: core) }
     }
 }
 
@@ -3936,7 +4078,7 @@ enum FirstOpenPrewarm {
     /// close, so no rounded square, and nothing of the glass is visible. Proof and the other variants: zoomprobe Knopf
     /// tab, variant 2b.
     @MainActor var disc: some View {
-        SwiftlyPlayerMenuDisc(reduceMotion: Theme.motionReduced, prepare: { [menu, core] in menu.prepare(player: core) }) {
+        SwiftlyPlayerMenuDisc(reduceMotion: Theme.motionReduced) {
             Image(icon: "airplayvideo", size: CGFloat(SwiftlyDesignTokens.Touch.textGlyphControlSize))
                 .font(.app(size: CGFloat(SwiftlyDesignTokens.Touch.textGlyphControlSize), weight: Theme.overlayWeight))
                 .foregroundStyle(Theme.font)
@@ -3946,6 +4088,7 @@ enum FirstOpenPrewarm {
                 .accessibilityLabel(Text("Übergeben an …"))
                 .accessibilityIdentifier("player.routeMenu")
         }
+        .preparesMenus(menu, for: core)
     }
 
     /// Read when the menu opens, so the rows are those of that moment.
@@ -4088,4 +4231,17 @@ private struct PlayerEdgeSwipeUnlessMenu: ViewModifier {
 private extension View {
     /// Ends one part of the player's view type here (`PlayerTypeDepthTests`).
     func playerTypeBoundary() -> AnyView { AnyView(self) }
+}
+
+/// **The live session ended without the player's own X** (handed over to another device: the core ends it). The player closes with
+/// it. Watched here, in the player: the page under it is out of the window and hears of it too late.
+private struct LiveSessionEnd: View {
+    let live: LiveStore
+    let ended: () -> Void
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: live.isOpen) { _, open in if !open { ended() } }
+    }
 }

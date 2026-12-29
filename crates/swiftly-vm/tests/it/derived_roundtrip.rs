@@ -62,6 +62,8 @@ fn a_server_that_cannot_convert_shows_original_only() {
         vec![
             Quality::Original,
             Quality::Automatic,
+            Quality::Mbit(80),
+            Quality::Mbit(40),
             Quality::Mbit(20),
             Quality::Mbit(8),
             Quality::Mbit(4)
@@ -71,11 +73,26 @@ fn a_server_that_cannot_convert_shows_original_only() {
 
 #[test]
 fn a_stored_value_outside_the_presets_stays_selectable() {
-    assert!(Quality::options_with(true, Quality::Mbit(40)).contains(&Quality::Mbit(40)));
+    assert!(Quality::options_with(true, Quality::Mbit(12)).contains(&Quality::Mbit(12)));
     assert!(
         SkipPair::options_with(SkipPair::from_keys(20, 45)).contains(&SkipPair::from_keys(20, 45))
     );
     assert_eq!(SkipPair::PRESETS[0], SkipPair::from_keys(10, 10));
+}
+
+/// F-593: what 1.1.1 offered and people had chosen (10/30 was its default) can be picked again, once each.
+#[test]
+fn the_choices_of_1_1_1_are_offered() {
+    for (back, forward) in [(10, 30), (30, 30), (60, 60)] {
+        let p = SkipPair::from_keys(back, forward);
+        assert!(SkipPair::PRESETS.contains(&p));
+        assert_eq!(SkipPair::options_with(p), SkipPair::PRESETS.to_vec());
+    }
+    for limit in [40_i64, 80] {
+        let q = Quality::Mbit(limit);
+        assert_eq!(Quality::parse(&q.value()), Some(q));
+        assert_eq!(Quality::options_with(true, q), Quality::options(true));
+    }
 }
 
 #[test]

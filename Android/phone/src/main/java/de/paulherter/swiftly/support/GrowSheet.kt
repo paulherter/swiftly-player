@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +84,7 @@ fun GrowSheetBody(app: SwiftlyApplication, close: () -> Unit) {
     val support = app.support
     val activity = LocalContext.current.findActivity()
     val uri = LocalUriHandler.current
+    DisposableEffect(support) { support.channel.areaShown(true); onDispose { support.channel.areaShown(false) } }
     val plans = support.channel.plans.value
     val offers = support.channel.offers.value
     var chosen by remember { mutableStateOf<String?>(null) }
@@ -113,7 +115,7 @@ fun GrowSheetBody(app: SwiftlyApplication, close: () -> Unit) {
                 }
 
                 if (support.channel.pricesUnavailable.value) {
-                    PricesUnavailableCard(onRetry = { support.channel.connect(); support.channel.refresh() })
+                    PricesUnavailableCard(onRetry = { support.channel.askAgain() })
                 }
                 if (monthly != null || lifetime != null || !pricesShown) {
                     Row(Modifier.padding(horizontal = SwiftlyTokens.Spacing.lg.dp).padding(top = SwiftlyPlanMetric.offerPlansTop.dp).height(IntrinsicSize.Max),

@@ -1,6 +1,13 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
+// The Top Shelf draws with CoreGraphics and ImageIO, which only Apple systems have: its tests run there.
+#if os(Linux)
+let appleOnlyTests = ["ShelfPreview.swift", "ShelfTests.swift"]
+#else
+let appleOnlyTests: [String] = []
+#endif
+
 let package = Package(
     name: "JellyfinKit",
     // The texts in the code are German and double as lookup keys; English comes
@@ -22,7 +29,7 @@ let package = Package(
         .target(name: "JellyfinKit",
                 resources: [.process("Resources")]),
         .target(name: "SupportKeyKit", dependencies: ["JellyfinKit"]),
-        .testTarget(name: "JellyfinKitTests", dependencies: ["JellyfinKit"]),
+        .testTarget(name: "JellyfinKitTests", dependencies: ["JellyfinKit"], exclude: appleOnlyTests),
         .testTarget(name: "SupportKeyKitTests", dependencies: ["SupportKeyKit"])
     ]
 )

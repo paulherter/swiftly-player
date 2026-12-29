@@ -5,7 +5,7 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-28 00:31 UTC
+Last reviewed: 2026-12-29 15:28 UTC
 
 ## In progress: 1.2.0 on every device
 
@@ -61,9 +61,11 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 | SP-240 | 1 | Mac | Settings on the Mac open as a window over the app instead of a page of their own. Windows and Linux follow. (requested by the team) | in progress |
 | SP-241 | 1 | Settings | The support page gets a new design, and new app icons go with the looks. (requested by the team) | in progress |
 | SP-242 | 1 | Settings | Swiftly Connect is the name for seeing what plays on your other devices and going on with it here. A switch in the settings turns it off for a device. (requested by the team) | in progress |
-| SP-243 | 1 | Playback | On the iPhone, pausing in the Picture in Picture window stays paused. The cause is known, the fix is being built. (requested by the team) | in progress |
+| SP-243 | 1 | Playback | On the iPhone, pausing in the Picture in Picture window stays paused. The fix comes with the next beta. (requested by the team) | in progress |
 | SP-244 | 1 | Desktop | Discord can show what you are watching, with picture, title and place, on Windows, Linux and the Mac app from the download. It is off until you turn it on and never shows the address of your server. (requested by the team) | in progress |
 | SP-245 | 1 | Distribution | The Mac app is also offered as a download outside the App Store, and every beta on GitHub carries the files for Mac, Windows, Linux and Android. (requested by the team) | in progress |
+| SP-246 | 1 | Playback | AVI files with H.264 should play smoothly on iPhone, iPad, Mac and Apple TV. The change comes with the next beta and waits for a check by the person who reported it. (reported on Discord) | in progress |
+| SP-247 | 1 | Library | On an upright iPad, episodes stand one below the other, with the whole title and the description. It comes with the next beta. (requested by the team) | in progress |
 | SP-086 | 1 | Apple | The iPad app has the new design, laid out for the larger screen: sidebar, pages beside the sidebar, Profile as a sheet with the list on the left and settings in the same split. (1.2.0 Beta, on TestFlight) (requested by the team) | done |
 | SP-077 | 1 | Settings | The settings are simpler and easier to scan, Home customization included; on the iPad they use a list and a page side by side. (1.2.0 Beta, on TestFlight) (requested by the team, `rocoooking`) | done |
 | SP-024 | 1 | Settings | The Home settings are cleaner and easier to find. (1.2.0 Beta, on TestFlight) (requested by the team) | done |

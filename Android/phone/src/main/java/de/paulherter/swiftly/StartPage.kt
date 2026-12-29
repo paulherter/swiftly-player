@@ -125,13 +125,13 @@ internal object StartPreview {
 
     fun write(app: SwiftlyApplication, json: String) {
         val f = file(app) ?: return
-        runCatching { val t = java.io.File(f.path + ".tmp"); t.writeText(json); t.renameTo(f) }
+        runCatching { val t = java.io.File(f.path + ".tmp"); t.writeText(PreviewToken.out(json, token(app))); t.renameTo(f) }
     }
 
     /** The stored rows, or `null` (nothing stored, unreadable, or without a tile); preloads their pictures. */
     fun read(app: SwiftlyApplication): List<Rail>? {
         val f = file(app) ?: return null
-        val rails = runCatching { if (f.isFile) railsRead(f.readText()) else null }.getOrNull() ?: return null
+        val rails = runCatching { if (f.isFile) railsRead(PreviewToken.back(f.readText(), token(app))) else null }.getOrNull() ?: return null
         if (rails.none { it.tiles.isNotEmpty() }) return null
         preload(app, rails)
         return rails
@@ -147,6 +147,28 @@ internal object StartPreview {
     }
 
     fun delete(app: SwiftlyApplication) { file(app)?.delete() }
+
+    /** Rows kept by an earlier version still hold the token of their account, also of one that is not in front. */
+    fun clean(app: SwiftlyApplication) {
+        val tokens = listedAccounts(app.store.accounts).map { it.token }.filter { it.isNotEmpty() }
+        app.noBackupFilesDir.listFiles { f -> f.name.startsWith("startseite-vorschau-") && f.name.endsWith(".json") }.orEmpty().forEach { f ->
+            runCatching {
+                val kept = f.readText()
+                val clean = tokens.fold(kept) { text, token -> PreviewToken.out(text, token) }
+                if (clean != kept) { val t = java.io.File(f.path + ".neu"); t.writeText(clean); t.renameTo(f) }
+            }
+        }
+    }
+
+    private fun token(app: SwiftlyApplication): String = app.store.accounts?.let { KernRules.bundleActive(it) }
+        ?.let { runCatching { JSONObject(it).optString("accessToken") }.getOrNull() }.orEmpty()
+}
+
+/** The stored Home rows name their pictures by address; the account's token in it stays in the vault and comes back when they are read. */
+internal object PreviewToken {
+    private const val MARK = "~swiftly-token~"
+    fun out(json: String, token: String): String = if (token.isEmpty()) json else json.replace("=$token", "=$MARK")
+    fun back(json: String, token: String): String = json.replace("=$MARK", "=$token")
 }
 
 /**
@@ -258,15 +280,18 @@ internal fun startFresh(app: SwiftlyApplication, key: String): Boolean =
 /**
  * **From Continue Watching straight into playback** (`starte` in `HomeView`): fetch the position
  * fresh, the one from the list is often stale; a title with several versions starts the default one (long press on Play picks).
- * Without a plan the tap goes to the detail page. True = handled.
+ * Without a plan the tap goes to the detail page. True = handled. [fromStart]: "Von vorn" of the tile menu.
  */
-internal suspend fun continueWatchingAsking(app: SwiftlyApplication, id: String): Boolean {
+internal suspend fun continueWatchingAsking(app: SwiftlyApplication, id: String, fromStart: Boolean = false): Boolean {
     val loaded = runCatching { titleRead(withContext(Dispatchers.IO) { app.rk.title(id).await() }) }.getOrNull()
     if (loaded == null) { app.message.value = translated("Die Fassungen konnten nicht geladen werden. Probier es gleich nochmal."); return true }
     if (!loaded.planPresent) return false
-    playDefault(app, id, loaded.resumeFrom, loaded.head)
+    playDefault(app, id, tileStart(fromStart, loaded.resumeFrom), loaded.head)
     return true
 }
+
+/** Where a tile's playback begins: "Von vorn" at 0 whatever the server remembers, everything else at the remembered place. */
+internal fun tileStart(fromStart: Boolean, remembered: Double?): Double? = if (fromStart) 0.0 else remembered
 
 /** What a tap in the "Geladen" row plays: the file on the device at its remembered position; null when it is not (whole) there. */
 internal fun downloadedPlay(entries: List<DownloadItem>, id: String): PlayRequest? =
@@ -345,7 +370,7 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
     // The two Seerr switches (settings) and the order change the block: the core reads it again with the new values.
     // `coreSwitchesTaken`: also after a sync, which can bring cards closed on another device.
     val seerrSwitches = Triple(seerrArrivalOn(app), seerrRequestsOn(app), app.settings.coreSwitchesTaken())
-    LaunchedEffect(app.seerrConnected.value, seerrSwitches) { seerr.load() }
+    LaunchedEffect(app.seerrConnected.value, app.seerrAddress(), seerrSwitches) { seerr.load() }
     // Reload as soon as order, hidden rows or genres change; on entering the page only when it is due.
     LaunchedEffect(startKey(e)) { if (!startFresh(app, startKey(e))) load() }
     // **Refetch after watching, with no grace period**: Continue Watching is certainly stale then.
@@ -511,7 +536,7 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
         // Nothing to list: the server does not answer, or it has nothing yet (iOS `HomeView.notPresent`).
         val barRoom = Modifier.fillMaxSize().padding(bottom = if (LocalWide.current) 0.dp else Theme.stripHeight)
         if (disrupted) Box(Modifier.launchRow(0).then(barRoom)) {
-            val (heading, sentence) = homeTrouble(app.serverAddress(), failure)
+            val (heading, sentence) = homeTrouble(app.serverAddress(), failure, app.activeServer())
             // The server refused the token: one check, then the same revoked sign-off as at the start (u7-5 round 2).
             val why = PageFailure.of(failure)
             if (why == PageFailure.Refused) LaunchedEffect(failure, running > 0) { app.revokedFromPage() }

@@ -48,16 +48,11 @@ struct ProfileView: View {
 
     var body: some View {
         // iPad (element-18): two columns, the list (340) and the chosen page beside it, "Konto" first.
-        // The first-visit pop-up hangs on the whole page, so on the iPad it is centred over the window and not
-        // stuck inside the list column.
         Group {
             if wide { PadProfile(model: model, prewarm: prewarm, server: $serverTarget) { page } } else { page }
         }
         .environment(\.seasonSnowAllowed, false)
-        .supportProfileIntro(asks: !prewarm)
     }
-
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var page: some View {
         ZStack {
@@ -171,107 +166,14 @@ struct ProfileView: View {
     @ViewBuilder private var newOrder: some View {
         UnreadableAccountsSection { serverTarget = UnreadableAccounts.route(for: $0) }
         AccountPane(model: model, compact: true, insert: {}, picking: $accountPick)
-        downloadsRow
-        newLook
+        ProfileDownloadsEntry(model: model)
+        ProfileLookEntry()
         #if SWIFTLY_SHARE
-        connectedDevicesRow
+        ProfileDevicesEntry()
         #endif
         // Funktionen, Einstellungen, Verwaltung, Hilfe: the one list the iPad and the Mac share (`ProfileGroups`).
         ProfileGroups(model: model) { managementBlock }
-        versionFooter
-    }
-
-    /// **Downloads, one row of its own under the account card** (the „1“ on the profile picture led nowhere, the page
-    /// was only reachable with Live TV off). The value is what the badge counts while something loads, else what is stored. It opens
-    /// the same page as the tab (`DownloadsView`), pushed like every settings page.
-    @ViewBuilder private var downloadsRow: some View {
-        // On the phone only with Live TV: then the narrow bar has no Downloads tab (`Region.visibleOnes`); without it the tab is
-        // there. The iPad's and the Mac's sidebar never has one, so there this row is the only way to the list.
-        if model.downloadsAn, model.liveTvOn || wide {
-            let entries = model.downloads.entries
-            let running = entries.filter { $0.state == .loads || $0.state == .waits }.count
-            SettingGroup {
-                ProfileLink(value: DownloadsListRoute()) {
-                    SwiftlyRow(.navigation, symbol: "arrow.down.circle", title: Text("Downloads"),
-                               value: running > 0 ? String(localized: "\(running) laden gerade")
-                                   : entries.isEmpty ? nil : DownloadRules.size(DownloadRules.allocation(entries).bytes))
-                }
-                .buttonStyle(Theme.PressRow())
-            }
-        }
-    }
-
-    #if SWIFTLY_SHARE
-    /// The devices that have the support from here. Only for someone who bought a plan: tips connect nothing, family sharing
-    /// neither.
-    @ViewBuilder private var connectedDevicesRow: some View {
-        if SupportModel.shared.connectsDevices {
-            SettingGroup {
-                ProfileLink(value: ConnectedDevicesRoute()) {
-                    SwiftlyRow(.navigation, symbol: "laptopcomputer", title: Text(verbatim: ShareWords.devices))
-                }
-                .buttonStyle(Theme.PressRow())
-            }
-        }
-    }
-    #endif
-
-    @ViewBuilder private func lookMark(_ supporter: Bool, _ card: AnyView) -> some View {
-        if supporter {
-            card
-        } else {
-            SwiftlyLookStack.support
-        }
-    }
-
-    private func lookWords(_ supporter: Bool, _ name: String, lines: Int) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Grows with the system text size like the rows below; one line at the default size, as in the design.
-            Text(supporter ? "Dein Look" : "Swiftly unterstützen")
-                .growing(supporter ? 12 : 17, supporter ? .regular : .semibold)
-                .foregroundStyle(supporter ? Theme.fontQuiet : Theme.font)
-                .lineLimit(lines).minimumScaleFactor(0.85)
-            Text(verbatim: supporter ? name : String(localized: "Looks als Dankeschön"))
-                .growing(supporter ? 17 : 12, supporter ? .semibold : .regular)
-                .foregroundStyle(supporter ? Theme.font : Theme.fontQuiet)
-                .lineLimit(lines).minimumScaleFactor(0.85)
-        }
-    }
-
-    /// The compact look card: "Dein Look" with the look's name, or "Swiftly unterstützen" without support.
-    // On the iPad the list is a phone-wide column (`PadProfile`, 340): the card keeps the phone's inner margin there
-    // (`Theme.margin(wide: false)`), so "unterstützen" is not broken inside the word.
-    private var newLook: some View {
-        let supporter = SupportModel.shared.isSupporter
-        let look = LookStore.shared.palette.look
-        return CardView {
-            PlaceButton { if supporter { openLooks() } else { SupportFlow.shared.openLooks() } } label: {
-                HStack(spacing: SwiftlyTokens.Spacing.md) {
-                    // At accessibility text sizes the look stands above the words, so they get the card's full width
-                    // instead of breaking inside a word.
-                    let layout = typeSize.isAccessibilitySize
-                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm))
-                        : AnyLayout(HStackLayout(spacing: SwiftlyTokens.Spacing.md))
-                    // One line per word when it fits with the looks beside it; in a narrow column (iPad mini) the looks give way.
-                    ViewThatFits(in: .horizontal) {
-                        layout { lookMark(supporter, AnyView(SwiftlyLookCard(look: look, size: 44))); lookWords(supporter, look.name, lines: 1) }
-                        layout { lookWords(supporter, look.name, lines: 1) }
-                        layout { lookWords(supporter, look.name, lines: 3) }
-                    }
-                    Spacer(minLength: 0)
-                    Image(icon: "chevron.right", size: Theme.chevronSize)
-                        .font(.app(size: Theme.chevronSize, weight: .semibold))
-                        .foregroundStyle(Theme.font)
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, Theme.margin(wide: false))
-                .padding(.vertical, Theme.rowPadV)
-                .frame(minHeight: Theme.rowHeight)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(Theme.PressRow())
-        }
-        .padding(.top, Theme.cardGap)
+        ProfileVersionLine()
     }
 
     #endif
@@ -290,39 +192,6 @@ struct ProfileView: View {
     .animation(Theme.reveal, value: management.shown(model.session))
     }
 
-    @ViewBuilder private var versionFooter: some View {
-    // Same component as in settings and under the row list. **These stay fixed on
-    // this page:** the account-strip tiles, the profile symbol and the Quick Connect
-    // code, which sit in a grid of point measures that larger type would break.
-    // Supporters see a heart and "Supporter" next to the version.
-    HStack(spacing: SwiftlyTokens.Spacing.sm) {
-        Footer(Text(verbatim: Version.row))
-        SupporterMark()
-    }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Theme.margin(wide: wide))
-        .padding(.top, SwiftlyTokens.Spacing.pageWide)
-    }
-
-    // MARK: Looks
-
-    /// What the top of the page shows about looks.
-    private var lookEntry: LookProfileEntry {
-        LookProfileEntry.at(supporterFeatures: true,
-                                   isSupporter: SupportModel.shared.isSupporter,
-                                   ownsLook: LookStore.shared.ownsLook)
-    }
-
-    private var supporterStatusShown: Bool {
-        SupportModel.shared.isSupporter
-    }
-
-    /// The looks panel: the profile slides away, the home page shows, and the one panel
-    /// comes up over it ("Change" here, "Try a look", Settings).
-    private func openLooks() {
-        GiftFlow.shared.openLooksOnHome()
-    }
-
     private var disableTitle: String {
         let b = DownloadRules.allocation(model.downloads.entries)
         return String(localized: "\(b.count) Titel bleiben auf dem Gerät")
@@ -338,6 +207,146 @@ struct ProfileView: View {
         CardView(content: content)
     }
 }
+
+#if os(iOS)
+// MARK: - Parts the profile's list and the Mac's settings share
+
+/// **Downloads, one row of its own under the account card** (the „1“ on the profile picture led nowhere, the page
+/// was only reachable with Live TV off). The value is what the badge counts while something loads, else what is stored. It opens
+/// the same page as the tab (`DownloadsView`), pushed like every settings page.
+struct ProfileDownloadsEntry: View {
+    let model: AppModel
+    @Environment(\.wide) private var wide
+
+    var body: some View {
+        // On the phone only with Live TV: then the narrow bar has no Downloads tab (`Region.visibleOnes`); without it the tab is
+        // there. On the iPad and the Mac always: the sidebar's row is gone for an account that may not load, what it has loaded is not.
+        if model.downloadsAn, model.liveTvOn || wide {
+            let entries = model.downloads.entries
+            let running = entries.filter { $0.state == .loads || $0.state == .waits }.count
+            SettingGroup {
+                ProfileLink(value: DownloadsListRoute()) {
+                    SwiftlyRow(.navigation, symbol: "arrow.down.circle", title: Text("Downloads"),
+                               value: running > 0 ? String(localized: "\(running) laden gerade")
+                                   : entries.isEmpty ? nil : DownloadRules.size(DownloadRules.allocation(entries).bytes))
+                }
+                .buttonStyle(Theme.PressRow())
+            }
+        }
+    }
+}
+
+#if SWIFTLY_SHARE
+/// The devices that have the support from here. Only for someone who bought a plan: tips connect nothing, family sharing
+/// neither.
+struct ProfileDevicesEntry: View {
+    var body: some View {
+        if SupportModel.shared.connectsDevices {
+            SettingGroup {
+                ProfileLink(value: ConnectedDevicesRoute()) {
+                    SwiftlyRow(.navigation, symbol: "laptopcomputer", title: Text(verbatim: ShareWords.devices))
+                }
+                .buttonStyle(Theme.PressRow())
+            }
+        }
+    }
+}
+#endif
+
+/// The compact look card: "Dein Look" with the look's name, or "Swiftly unterstützen" without support.
+// On the iPad the list is a phone-wide column (`PadProfile`, 340): the card keeps the phone's inner margin there
+// (`Theme.margin(wide: false)`), so "unterstützen" is not broken inside the word.
+struct ProfileLookEntry: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.settingsWindow) private var settingsWindow
+
+    private func open(_ supporter: Bool) { if supporter { GiftFlow.shared.openLooksOnHome() } else { SupportModel.shared.open() } }
+
+    var body: some View {
+        if !SupportModel.sells, !SupportModel.pairs, !SupportModel.shared.isSupporter {
+            EmptyView()
+        } else if settingsWindow, SupportModel.shared.isSupporter {
+            SettingGroup {
+                SwiftlyRow(.action, title: Text("Dein Look"), value: LookStore.shared.palette.look.name, action: { open(true) })
+                    .inWindow(.button(Text("Ändern")))
+            }
+        } else {
+            card
+        }
+    }
+
+    private var card: some View {
+        let supporter = SupportModel.shared.isSupporter
+        let look = LookStore.shared.palette.look
+        return CardView {
+            PlaceButton { open(supporter) } label: {
+                if supporter {
+                    HStack(spacing: SwiftlyTokens.Spacing.md) {
+                        // At accessibility text sizes the look stands above the words, so they get the card's full width
+                        // instead of breaking inside a word.
+                        let layout = typeSize.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm))
+                            : AnyLayout(HStackLayout(spacing: SwiftlyTokens.Spacing.md))
+                        // One line per word when it fits with the looks beside it; in a narrow column (iPad mini) the looks give way.
+                        ViewThatFits(in: .horizontal) {
+                            layout { SwiftlyLookCard(look: look, size: 44); lookWords(look.name, lines: 1) }
+                            layout { lookWords(look.name, lines: 1) }
+                            layout { lookWords(look.name, lines: 3) }
+                        }
+                        Spacer(minLength: 0)
+                        Image(icon: "chevron.right", size: Theme.chevronSize)
+                            .font(.app(size: Theme.chevronSize, weight: .semibold))
+                            .foregroundStyle(Theme.font)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, Theme.margin(wide: false))
+                    .padding(.vertical, Theme.rowPadV)
+                    .frame(minHeight: Theme.rowHeight)
+                    .contentShape(Rectangle())
+                } else {
+                    // The same row in every app: the centred fan, two lines, the way on.
+                    SwiftlySupportRow(title: Text("Swiftly unterstützen"), text: Text("Looks als Dankeschön"), icons: SupportLooks.fan,
+                                      chevron: Image(icon: "chevron.right", size: Theme.chevronSize))
+                        .appParts()
+                }
+            }
+            .buttonStyle(Theme.PressRow())
+        }
+        .padding(.top, Theme.cardGap)
+    }
+
+    private func lookWords(_ name: String, lines: Int) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Grows with the system text size like the rows below; one line at the default size, as in the design.
+            Text("Dein Look")
+                .growing(12)
+                .foregroundStyle(Theme.fontQuiet)
+                .lineLimit(lines).minimumScaleFactor(0.85)
+            Text(verbatim: name)
+                .growing(17, .semibold)
+                .foregroundStyle(Theme.font)
+                .lineLimit(lines).minimumScaleFactor(0.85)
+        }
+    }
+}
+
+/// The app's version at the end of the profile's list.
+struct ProfileVersionLine: View {
+    var body: some View {
+    // Same component as in settings and under the row list. **These stay fixed on
+    // this page:** the account-strip tiles, the profile symbol and the Quick Connect
+    // code, which sit in a grid of point measures that larger type would break.
+    // Supporters see a heart and "Supporter" next to the version.
+    HStack(spacing: SwiftlyTokens.Spacing.sm) {
+        Footer(Text(verbatim: Version.row))
+        SupporterMark()
+    }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .footerSides()
+        .padding(.top, SwiftlyTokens.Spacing.pageWide)
+    }
+}
+#endif
 
 /// Quick Connect: authorize a code shown on another device.
 ///
@@ -439,7 +448,12 @@ struct QuickConnectView: View {
                 // `JellyfinError.errorDescription` itself goes through `readableError`, both
                 // show the same, but `lesbar` also covers errors that do not come from the
                 // package.
-                message = model.readable(error)
+                // No password was typed here: a 401 is a sign-in that ended.
+                if case .http(401, _)? = error as? JellyfinError {
+                    message = String(localized: "Die Anmeldung gilt nicht mehr.")
+                } else {
+                    message = model.readable(error)
+                }
             }
         }
     }
@@ -839,11 +853,15 @@ private struct ProfileSubpage<Content: View>: View {
         // and, on the iPad, their first group 14 pt lower.
         Subpage(title: title, back: { back() }) {
             ZStack(alignment: .top) {
-                Theme.reason.ignoresSafeArea()
+                PageGround()
                 ScrollView {
-                    VStack(spacing: 0) { content() }
+                    VStack(spacing: 0) {
+                        SettingsExtra(place: .head)
+                        content()
+                        SettingsExtra(place: .foot)
+                    }
                         .padding(.bottom, Theme.cardGap * 2)
-                        .padding(.top, -Theme.firstGroupTrim)
+                        .modifier(FirstGroupTrim())
                 }
                 .scrollIndicators(.hidden)
             }
@@ -854,6 +872,7 @@ private struct ProfileSubpage<Content: View>: View {
 /// "Konto": the people of this device, add an account or a server, Quick Connect, sign out.
 struct KontoView: View {
     let model: AppModel
+    @Environment(\.settingsWindow) private var settingsWindow
     @State private var serverTarget: ServerRoute?
     @State private var signOutSheet = false
     private let feed = SettingsRowsFeed.shared
@@ -869,6 +888,7 @@ struct KontoView: View {
                               isOn: $askAtLaunch)
                 }
             }
+            if settingsWindow { windowActions } else {
             SettingGroup(title: "Hinzufügen") {
                 SwiftlyRow(.navigation, symbol: "plus", title: Text("Konto hinzufügen"), action: {
                     // The shared sign-in frame for every server kind, opened on the server already in use (`addAccount`).
@@ -885,6 +905,7 @@ struct KontoView: View {
             }
             SettingGroup(title: "") {
                 SwiftlyRow(.navigation, symbol: "rectangle.portrait.and.arrow.right", title: Text("Abmelden")) { signOutSheet = true }
+            }
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -905,12 +926,36 @@ struct KontoView: View {
         .onChange(of: feed.facts(model), initial: true) { _, new in feed.apply(new, model) }
         .navigationDestination(item: $serverTarget) { AddServerFlow(model: model, route: $0) }
     }
+
+    /// The same four actions in the Mac's settings window: buttons, not rows with an arrow.
+    private var windowActions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingGroup(title: "Hinzufügen") {
+                SwiftlyRowButtons {
+                    AddButton(title: "Konto hinzufügen") {
+                        serverTarget = ServerRoute(preset: model.session?.serverURL, kind: model.session?.kind)
+                    }
+                    AddButton(title: "Server hinzufügen") { serverTarget = ServerRoute() }
+                    if model.can(.quickConnect) {
+                        NavigationLink(value: QuickConnectRoute()) {
+                            SwiftlyRowButtonLabel(Text("Quick Connect"), icon: Image(icon: "plus", size: SwiftlyWindowMetric.buttonGlyph), look: AppRow.look)
+                        }
+                        .buttonStyle(SwiftlyWindowButtonStyle())
+                    }
+                }
+            }
+            SwiftlyRowButton(Text("Abmelden"), look: AppRow.look) { signOutSheet = true }
+                .padding(.horizontal, SwiftlyWindowMetric.page)
+                .padding(.top, SwiftlyWindowMetric.groupTop)
+        }
+    }
 }
 
 /// "Hilfe": two groups, five rows. "Protokoll teilen" lives inside "Fehler melden".
 struct HilfeView: View {
     let model: AppModel
     @Environment(\.openURL) private var open
+    @State private var news = false
     private let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
 
     var body: some View {
@@ -921,17 +966,24 @@ struct HilfeView: View {
                 }
                 .buttonStyle(Theme.PressRow())
                 SwiftlyRow(.navigation, symbol: "bubble.left.and.bubble.right", title: Text("Discord beitreten")) { open(Community.discord) }
+                    .inWindow(.button(Text("Beitreten")))
             }
             SettingGroup(title: "Swiftly") {
                 SwiftlyRow(.navigation, symbol: "sparkles", title: Text("Was ist neu"), value: version,
-                         action: { if let entry = WhatsNewPage.bundled(for: version) { GiftFlow.shared.show(.whatsNew(entry)) } })
-                SwiftlyRow(.navigation, symbol: "star", title: Text("Swiftly bewerten")) { open(Community.appStoreRating) }
+                         action: { if WhatsNewPage.bundled(for: version) != nil { news = true; GiftFlow.shared.noteBigAsk() } })
+                    .inWindow(.button(Text("Anzeigen")))
+                if !DirectMac.on {
+                    SwiftlyRow(.navigation, symbol: "star", title: Text("Swiftly bewerten")) { open(Community.appStoreRating) }
+                        .inWindow(.button(Text("Bewerten")))
+                }
                 PlacePushLink(value: LicensesRoute()) {
                     SwiftlyRow(.navigation, symbol: "text.book.closed", title: Text("Open-Source-Lizenzen"))
                 }
                 .buttonStyle(Theme.PressRow())
+                if DirectMac.on { DirectUpdateRow() }
             }
         }
+        .whatsNewOverPage(opened: $news, version: version)
     }
 }
 
@@ -947,8 +999,10 @@ struct ReportView: View {
                 SwiftlyRow(.navigation, symbol: "ladybug", title: Text("Auf GitHub melden"), under: Text("Mit deiner App-Version")) {
                     open(Version.errorReport)
                 }
+                .inWindow(.button(Text("Melden")))
                 SwiftlyRow(.navigation, symbol: "doc.text", title: Text("Protokoll teilen"),
                          under: Text("Die letzte Stunde, ohne Zugangsdaten")) { log = LogFile.write() }
+                    .inWindow(.button(Text("Teilen")))
             }
         }
         // flush-ok: the system's own share sheet.
@@ -1178,7 +1232,7 @@ struct PadProfile<List: View>: View {
 }
 
 /// The column's navigation stack. `start` counts when the column is built; after that the stack goes its own way.
-private struct ProfileColumnStack<Root: View>: View {
+struct ProfileColumnStack<Root: View>: View {
     @State private var path: NavigationPath
     private let root: Root
 

@@ -82,11 +82,11 @@ android {
         // label, so it installs next to the Play version and never touches its login or downloads. Same build types (R8).
         val vorschau = findProperty("vorschau") == "true"
         if (vorschau) applicationIdSuffix = ".vorschau"
-        manifestPlaceholders["appLabel"] = if (vorschau) "Swiftly Vorschau" else "Swiftly"
+        manifestPlaceholders["appLabel"] = if (vorschau) "Swiftly Vorschau" else "Swiftly Player"
         minSdk = 28
         targetSdk = 36
         // `versionCode` only rises (Google Play) and is never shown; bump it with `Werkzeuge/bump-version.sh`.
-        versionCode = 53
+        versionCode = 56
         versionName = "1.2.0"
         // The number people see: "Build N" = CURRENT_PROJECT_VERSION in project.yml, which restarts at 1 for every new
         // version (same as the Apple apps and the desktop apps).
@@ -136,6 +136,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.exoplayer.hls)
+    // The player's own requests follow the app's rule for redirects (`PlayerSources`).
+    implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.androidx.media3.ui)
     implementation(project(":ffmpeg"))
     implementation(libs.zxing.core)

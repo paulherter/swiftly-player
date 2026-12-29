@@ -28,15 +28,15 @@ struct TVSupportEntry: View {
     }
 }
 
-/// The picture of the support row, the iPhone's: the overlapping app icons, for a supporter the icon of their look.
+/// The picture of the support row, the iPhone's: the app icons in a fan, for a supporter the icon of their look.
 struct TVSupportMark: View {
-    static var width: CGFloat { SupportModel.shared.isSupporter ? SwiftlyLookMetric.stackMiddle : SwiftlyLookStack.support.width }
+    static var width: CGFloat { SupportModel.shared.isSupporter ? SwiftlyLookMetric.stackMiddle : SwiftlyIconFanMetric.room(.centred, wide: false).width }
 
     var body: some View {
         if SupportModel.shared.isSupporter {
             SwiftlyLookCard(look: LookStore.shared.palette.look, size: SwiftlyLookMetric.stackMiddle)
         } else {
-            SwiftlyLookStack.support
+            SwiftlyIconFan(icons: SupportLooks.fan, place: .centred)
         }
     }
 }

@@ -18,11 +18,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
@@ -42,6 +44,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import de.paulherter.swiftly.rustcore.LinkState
 import de.paulherter.swiftly.rustcore.PrimaryKind
 import de.paulherter.swiftly.rustcore.SeerrRequestResult
 import de.paulherter.swiftly.rustcore.SeerrSheetInfo
@@ -72,11 +75,16 @@ fun TvSeerrPage(app: SwiftlyApplication, back: () -> Unit) {
     val headers = de.paulherter.swiftly.rememberHeaderRow()
     val info = host.info
     val connected = host.connected
+    // Also while Seerr does not answer: what is stored can be disconnected all the same. A Swiftly Engine's own session cannot.
+    val own = app.seerrConnected.value && !app.seerrAnsweredByEngine
+    val standing = tvSeerrStanding(connected, !host.looking && own, host.link?.state)
+    val parts = tvSeerrParts(standing, own, app.seerrAnsweredByEngine)
     fun signIn() = host.signIn(address, headers.asJson(), user, email, password) { password = "" }
     BackHandler(onBack = back)
     // The first element of whatever the core shows (field, method, or "disconnect") takes focus once the page is there.
     val first = remember { FocusRequester() }
-    LaunchedEffect(info != null, connected) { if (info != null) { delay(2 * TvTheme.focusDeadline); runCatching { first.requestFocus() } } }
+    // Also when a disconnect takes its own button off the page.
+    LaunchedEffect(info != null, standing != null, own) { if (info != null) { delay(2 * TvTheme.focusDeadline); runCatching { first.requestFocus() } } }
     var taken = false
     fun firstOnce(): Modifier = if (taken) Modifier else { taken = true; Modifier.focusRequester(first) }
     // "Next" on the keyboard goes to the next FIELD, not to the method buttons that sit between the fields.
@@ -93,11 +101,11 @@ fun TvSeerrPage(app: SwiftlyApplication, back: () -> Unit) {
             Column(Modifier.padding(top = tvDp(TV.xl)).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(tvDp(TV.sm))) {
                 if (info == null) {
                     Text(translated(if (host.looking) "Sucht Seerr…" else "Verbinde…"), style = TvTheme.body, color = Theme.fontQuiet)
-                } else if (connected) {
+                } else if (standing != null) {
                     Text(app.seerrAddress().orEmpty(), style = TvTheme.body, color = Theme.fontText)
-                    // The core only reports "connected" after it checked the session.
-                    Text(translated("Sitzung aktiv"), style = TvTheme.small, color = Theme.fontQuiet)
-                    TvButton(translated("Verbindung trennen"), modifier = firstOnce()) { host.disconnect { password = "" } }
+                    Text(translated(standing), style = TvTheme.small, color = Theme.fontQuiet)
+                    if (TvSeerrPart.EDIT_ADDRESS in parts) TvButton(translated("Adresse ändern"), modifier = firstOnce()) { host.editAddress() }
+                    if (TvSeerrPart.DISCONNECT in parts) TvButton(translated("Verbindung trennen"), modifier = firstOnce()) { host.disconnect { password = "" } }
                 } else {
                     info.notSetUp?.let { Text(it, style = TvTheme.body, color = Theme.fontQuiet) }
                     when (info.entry) {
@@ -142,11 +150,35 @@ fun TvSeerrPage(app: SwiftlyApplication, back: () -> Unit) {
                     else if (chosen != null && seerrSignInReady(info.entry == SetupEntry.ASK_ADDRESS, address, name, chosen.passwordRequired, password))
                         TvButton(translated("Anmelden")) { signIn() }
                     Text(translated("Swiftly speichert dein Passwort nicht, nur die Anmeldung bei Seerr."), style = TvTheme.small, color = Theme.fontVeryQuiet)
+                    // A stored session that was refused can go without signing in first (phone: `own` in `SeerrSettingsPage`).
+                    if (TvSeerrPart.DISCONNECT in parts) TvButton(translated("Verbindung trennen"), modifier = firstOnce()) { host.disconnect { password = "" } }
                 }
             }
             TvButton(translated("Fertig"), modifier = Modifier.padding(top = tvDp(TV.xl)).then(if (info != null) firstOnce() else Modifier), perform = back)
         }
     }
+}
+
+/**
+ * What the page says about the connection in use (tvOS `connected`), null for the sign-in form: checked and good, or a [stored] session of a
+ * Seerr that does not answer, which is no reason to sign in again. A refused session leads to the form, as there.
+ */
+internal fun tvSeerrStanding(connected: Boolean, stored: Boolean, state: LinkState?): String? = when {
+    connected -> "Sitzung aktiv"
+    stored && state == LinkState.UNREACHABLE -> "Seerr nicht erreichbar"
+    else -> null
+}
+
+/** What the page offers beside its texts. */
+internal enum class TvSeerrPart { FORM, EDIT_ADDRESS, DISCONNECT }
+
+/**
+ * The form where nothing stands ([standing] null), and "disconnect" wherever a session of one's [own] is stored, also under the form when
+ * it was refused. The Engine's session ([byEngine]) is the account's: only its address can be changed.
+ */
+internal fun tvSeerrParts(standing: String?, own: Boolean, byEngine: Boolean): Set<TvSeerrPart> = buildSet {
+    if (standing == null) add(TvSeerrPart.FORM) else if (byEngine) add(TvSeerrPart.EDIT_ADDRESS)
+    if (!byEngine && (own || standing != null)) add(TvSeerrPart.DISCONNECT)
 }
 
 /** Whether "Anmelden" shows (tvOS `ready`): the address where it is asked for, the name where there is one ([name] null: Plex), the password where Seerr wants it. */
@@ -170,6 +202,10 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
     /** The season the person picked for the episode list; which one shows is the core's rule (`seerrEpisodeSeasons`). */
     var picked by remember(target.id) { mutableStateOf<Long?>(null) }
     val run = rememberCoroutineScope()
+    // The tile that was opened. The page is built anew on the way back and returns to it; read only on appearing (`TvGrid`: `recent`, `comeBack`).
+    var opened by rememberSaveable { mutableStateOf<String?>(null) }
+    var comeBack by remember { mutableStateOf(opened) }
+    val pageHeld = remember { booleanArrayOf(false) }
     LaunchedEffect(target.id, retry) {
         val s = withContext(Dispatchers.IO) { app.seerr.ready().title(art, tmdb) }
         screen = s
@@ -177,13 +213,6 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
     }
     val i = info
     val ready = i?.load == TitleLoad.CONTENT
-    // Debug builds only (`testSheet`): the request panel opens by itself once the page stands.
-    LaunchedEffect(i?.load) {
-        if (!de.paulherter.swiftly.BuildConfig.DEBUG || !app.debugSheet || i?.load != TitleLoad.CONTENT || i.primary.kind != PrimaryKind.REQUEST) return@LaunchedEffect
-        app.debugSheet = false
-        kotlinx.coroutines.delay(1500)
-        screen?.let { s -> tvSeerrSheetShow(app, s, null) { info = s.info() } }
-    }
     val main = firstFocus(ready)
     val backdrop = tmdbImage(i?.backdrop ?: i?.poster, 1280)
     // The name and the kind stand from the first frame, out of the tile that was opened (tvOS `hit`).
@@ -194,27 +223,54 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
     val quota by produceState<String?>(null, target.id, asks, i) {
         value = if (asks) withContext(Dispatchers.IO) { try { app.seerr.hub().quotaLine(art) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } } else null
     }
-    BackHandler(onBack = back)
+    // Left for good: the next visit starts at the first target again (`TvMain` keeps the saved state of closed pages).
+    BackHandler { opened = null; back() }
     // Season admin (`SeasonAdmin`, shared with the phone): who may decide and which request waits for a season come from the core.
     val waiting = remember(i) { i?.seasons.orEmpty().mapNotNull { row -> SeasonAdmin.waitingRequest(app, row.waitingRequest)?.let { row to it } } }
     var adminBusy by remember { mutableStateOf<Long?>(null) }
+    // What had the focus is gone: the page starts over at its first target. [always]: also when the focus fell on something else meanwhile.
+    suspend fun startOver(always: Boolean) {
+        comeBack = null
+        repeat(2) { withFrameNanos { } }
+        if (always || !pageHeld[0]) main.findsTarget()
+    }
+    // After a request the button is gone, with the focus the panel had just handed back to it (F-604); a series with more to ask for keeps it.
+    val requested = { s: SeerrTitleScreen ->
+        val now = s.info()
+        info = now
+        run.launch { startOver(always = now.primary.kind != PrimaryKind.REQUEST && now.primary.kind != PrimaryKind.LOCKED) }
+        Unit
+    }
     val decide = { request: Long, approve: Boolean ->
         adminBusy = request
         run.launch {
             SeasonAdmin.decide(app, request, approve)
             screen?.let { s -> info = withContext(Dispatchers.IO) { try { s.load() } catch (e: CancellationException) { throw e } catch (_: Exception) { s.info() } } }
             adminBusy = null
+            startOver(always = false)
         }
         Unit
     }
+    // Debug builds only (`testSheet`): the request panel opens by itself once the page stands.
+    LaunchedEffect(i?.load) {
+        if (!de.paulherter.swiftly.BuildConfig.DEBUG || !app.debugSheet || i?.load != TitleLoad.CONTENT || i.primary.kind != PrimaryKind.REQUEST) return@LaunchedEffect
+        app.debugSheet = false
+        kotlinx.coroutines.delay(1500)
+        screen?.let { s -> tvSeerrSheetShow(app, s, null) { requested(s) } }
+    }
 
-    Box(Modifier.fillMaxSize().background(Theme.reason)) {
+    Box(Modifier.fillMaxSize().background(Theme.reason).onFocusChanged { pageHeld[0] = it.hasFocus }) {
         if (i != null && i.load != TitleLoad.LOADING && !ready) {
             // Seerr's own address, not the library server's: that one runs, or we would not be on this page (tvOS `DisturbState`).
             TvDisruption(app, cause = null, address = app.seerrAddress().orEmpty(), buttonModifier = Modifier.focusRequester(main), top = 0.dp) { retry++ }
         }
         if (i == null || i.load == TitleLoad.LOADING || ready) {
             TvImageReason(backdrop)
+            val episodes = i?.let { seerrEpisodeSeasons(screen, it, picked) }
+            // Where the page opens; without a request button on the first thing below the header, as on tvOS.
+            val start = tvSeerrStart(comeBack, asks, waiting.isNotEmpty(), episodes?.seasons?.size ?: 0,
+                                     i?.similar.orEmpty().map { it.key }, i?.cast.orEmpty().take(12).map { it.name + it.role })
+            fun starts(mark: String): Modifier = if (mark == start) Modifier.focusRequester(main) else Modifier
             // Without a request button the header is not focusable; then the first section keeps it in view as far as possible.
             val firstArt = if (asks) TvSectionKind.Flush else TvSectionKind.NearHeader
             TvSectionPage { a ->
@@ -225,8 +281,8 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
                     // A status is not a button: what is waiting or loading cannot be requested again.
                     if (i != null) when (i.primary.kind) {
                         PrimaryKind.REQUEST, PrimaryKind.LOCKED -> Column(verticalArrangement = Arrangement.spacedBy(tvDp(TV.sm))) {
-                            TvButton(i.primary.text, Glyph.Plus, Modifier.focusRequester(main), released = i.primary.enabled) {
-                                screen?.let { s -> tvSeerrSheetShow(app, s, null) { info = s.info() } }
+                            TvButton(i.primary.text, Glyph.Plus, starts(SEERR_AT_BUTTON), released = i.primary.enabled) {
+                                screen?.let { s -> tvSeerrSheetShow(app, s, null) { requested(s) } }
                             }
                             quota?.let { Text(it, style = TvTheme.small, color = if (i.primary.kind == PrimaryKind.LOCKED) Theme.warning else Theme.fontVeryQuiet) }
                         }
@@ -240,7 +296,7 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
                 // Seasons with a request waiting, for an account that may decide (tvOS `waitingSeasons`): the season and its state, two buttons.
                 if (waiting.isNotEmpty()) Column(Modifier.tvSection(a, "staffeln", firstArt).padding(top = TvTheme.railsSpacing - TvTheme.railsPadding)) {
                     TvRailsTitle(translated("Staffeln"))
-                    waiting.forEach { (row, request) ->
+                    waiting.forEachIndexed { n, (row, request) ->
                         Row(Modifier.alpha(if (adminBusy == request) 0.5f else 1f).padding(start = TvTheme.edgePage, bottom = tvDp(TV.sm)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tvDp(TV.md))) {
                             Column(Modifier.width(tvDp(420f)), verticalArrangement = Arrangement.spacedBy(tvDp(TV.xs))) {
                                 Text(row.title, style = TvTheme.body, color = Theme.fontText)
@@ -248,34 +304,72 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
                             }
                             val free = adminBusy != request
                             TvButton(adminWords().decline, height = TvTheme.buttonHeightCompact, released = free) { decide(request, false) }
-                            TvButton(adminWords().approve, height = TvTheme.buttonHeightCompact, released = free) { decide(request, true) }
+                            TvButton(adminWords().approve, modifier = if (n == 0) starts(SEERR_AT_APPROVE) else Modifier, height = TvTheme.buttonHeightCompact, released = free) { decide(request, true) }
                         }
                     }
                 }
                 // Order as on tvOS: header, waiting seasons, episodes, similar titles, then the cast.
-                val episodes = seerrEpisodeSeasons(screen, i, picked)
                 val episodesKind = if (waiting.isEmpty()) firstArt else TvSectionKind.Flush
                 val similarKind = if (episodes == null && waiting.isEmpty()) firstArt else TvSectionKind.Flush
                 val castKind = if (episodes == null && i.similar.isEmpty() && waiting.isEmpty()) firstArt else TvSectionKind.Flush
                 if (episodes != null) {
-                    TvSeerrEpisodesHeading(episodes, { n -> picked = n }, Modifier.padding(top = TvTheme.railsSpacing - TvTheme.railsPadding))
+                    val seasonButton = remember { FocusRequester() }
+                    // A section of its own: the season button can hold the focus, so it has to be in view.
+                    TvSeerrEpisodesHeading(episodes, { n -> picked = n }, Modifier.tvSection(a, "staffelwahl", episodesKind).padding(top = TvTheme.railsSpacing - TvTheme.railsPadding),
+                                           button = if (start == SEERR_AT_SEASONS) main else seasonButton)
                     // One focus section per row, so the page scrolls row by row (it has no vertical bring-into-view).
                     episodes.current.episodeList.forEachIndexed { n, e ->
-                        TvSeerrEpisodeRow(e, Modifier.tvSection(a, "folge-${episodes.current.number}-${e.number}", if (n == 0) episodesKind else TvSectionKind.NearHeader))
+                        TvSeerrEpisodeRow(e, (if (n == 0) starts(SEERR_AT_EPISODE) else Modifier).tvSection(a, "folge-${episodes.current.number}-${e.number}", if (n == 0) episodesKind else TvSectionKind.NearHeader))
                     }
                 }
-                if (i.similar.isNotEmpty()) TvStrip(translated("Ähnliche Titel"), Modifier.tvSection(a, "aehnliche", similarKind)) {
+                if (i.similar.isNotEmpty()) TvStrip(translated("Ähnliche Titel"), Modifier.tvSection(a, "aehnliche", similarKind), state = seerrRow(comeBack == null)) {
                     items(i.similar.eachOnce(), key = { it.key }) { t ->
-                        TvSeerrTile(t) { run.launch { openSeerrCard(app, t, open) } }
+                        TvSeerrTile(t, starts(seerrSimilarMark(t.key))) { opened = seerrSimilarMark(t.key); run.launch { openSeerrCard(app, t, open) } }
                     }
                 }
                 val castRoom = castCaptionRoom(remember(i.cast) { i.cast.take(12).map { WithAct(it.name, it.name, it.role, null) } })
-                if (i.cast.isNotEmpty()) TvStrip(translated("Besetzung"), Modifier.tvSection(a, "besetzung", castKind)) {
-                    items(i.cast.take(12), key = { it.name + it.role }) { p -> TvCast(WithAct(p.name, p.name, p.role, tmdbImage(p.image, 185)), captionRoom = castRoom) { open(seerrPersonTarget(p, i.title)) } }
+                if (i.cast.isNotEmpty()) TvStrip(translated("Besetzung"), Modifier.tvSection(a, "besetzung", castKind), state = seerrRow(comeBack == null)) {
+                    tilesWithKey(i.cast.take(12), { it.name + it.role }) { p ->
+                        val mark = seerrCastMark(p.name + p.role)
+                        TvCast(WithAct(p.name, p.name, p.role, tmdbImage(p.image, 185)), starts(mark), captionRoom = castRoom) { opened = mark; open(seerrPersonTarget(p, i.title)) }
+                    }
                 }
                 Spacer(Modifier.height(40.dp))
             }
         }
+    }
+}
+
+/** A row's place, kept for the way back from a tile; on a [fresh] visit the row stands at its start, where the first target is. */
+@Composable
+private fun seerrRow(fresh: Boolean): androidx.compose.foundation.lazy.LazyListState {
+    val row = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(row) { if (fresh) row.scrollToItem(0) }
+    return row
+}
+
+internal const val SEERR_AT_BUTTON = "anfragen"
+internal const val SEERR_AT_APPROVE = "freigeben"
+internal const val SEERR_AT_SEASONS = "staffelwahl"
+internal const val SEERR_AT_EPISODE = "folge"
+internal fun seerrSimilarMark(key: String) = "aehnliche|$key"
+internal fun seerrCastMark(key: String) = "besetzung|$key"
+
+/**
+ * **What has the focus when a request's page opens.** Back from a tile of the page: that tile ([opened]), as long as it is still there.
+ * Else the request button; a title that is already requested has none, then the first thing below the header, as the tvOS focus engine
+ * picks it: "Freigeben" of the first waiting season, the season button (the first episode, with one season), the first of "Ähnliche
+ * Titel", the first person. Null when the page has nothing to select.
+ */
+internal fun tvSeerrStart(opened: String?, button: Boolean, waiting: Boolean, seasons: Int, similar: List<String>, cast: List<String>): String? {
+    val tiles = similar.map(::seerrSimilarMark) + cast.map(::seerrCastMark)
+    return when {
+        opened != null && opened in tiles -> opened
+        button -> SEERR_AT_BUTTON
+        waiting -> SEERR_AT_APPROVE
+        seasons > 1 -> SEERR_AT_SEASONS
+        seasons == 1 -> SEERR_AT_EPISODE
+        else -> tiles.firstOrNull()
     }
 }
 

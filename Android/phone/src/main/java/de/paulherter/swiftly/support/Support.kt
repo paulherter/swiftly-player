@@ -213,6 +213,10 @@ interface SupportChannel {
     /** Asks the store again (on start and when the app returns to the front). */
     fun connect()
     fun refresh()
+    /** "Google Play erneut fragen": asks the store at once, however short the last question is ago. */
+    fun askAgain() { connect(); refresh() }
+    /** The page with the plans opens or closes; while it is open, [refresh] looks for missing prices every time. */
+    fun areaShown(open: Boolean) {}
     /** Starts the store's purchase flow for one tip. Does nothing in the direct build. */
     fun buy(activity: Activity, productId: String)
 }

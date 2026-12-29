@@ -71,6 +71,7 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("utAussehen", Host(&[Ap, An, De])),
     ("utAuto", Host(&[Ap, An, De])),
     ("utAutoNachgezogen", Host(&[Ap])),
+    ("utAutoAusFuer", Host(&[De])),
     ("tonSprache", Host(&[Ap, An, De])),
     ("utSprache", Host(&[Ap, An, De])),
     ("naechsteAuto", Host(&[Ap, An, De])),
@@ -258,6 +259,11 @@ const EFFECTS: &[(&str, Effect)] = &[
     // proof that the stored kind is read back is in library_vm.rs.
     ("gattung.merkliste", CoreProof("library_vm.rs")),
     ("downloadsAn", Core),
+    // Apple reads it; Android and the desktop follow (then this becomes Host for all three).
+    (
+        "swiftlyConnect",
+        KnownGap(&[An], "Android does not read the switch yet"),
+    ),
     ("nurUeberWLAN", Host(&[Ap, An, De])),
     ("naechsteFolgeLaden", Host(&[Ap, An, De])),
     // These three have a real effect assertion in the matrix itself (`the_core_switches_and_the_sync_switch_have_an_effect`).
@@ -296,7 +302,7 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("support.plan", Host(&[Ap, An])),
     ("support.key", Host(&[Ap, An])),
     ("support.keyChecked", Host(&[Ap, An])),
-    ("support.preview.profileIntroShown", Host(&[Ap])),
+    ("support.preview.profileIntroShown", Host(&[An])),
     ("support.debug.simulatePurchases", Host(&[Ap])),
 ];
 

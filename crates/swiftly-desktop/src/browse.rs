@@ -294,8 +294,8 @@ pub fn metrics(env: &Env) -> Metrics {
         Form::Desktop => Metrics {
             form,
             // The Catalyst Mac app lays the grid out the iPad's way: flexible tiles of at least `tileTarget(wide:)` = 160, 12 apart
-            // (`Theme.tileSpacing`), rows 32 apart (`Theme.gridRowGap`), the wide page margin 28.
-            edge: 28.0,
+            // (`Theme.tileSpacing`), rows 32 apart (`Theme.gridRowGap`), the wide page margin.
+            edge: crate::desk::EDGE,
             gap: touch::TILE_SPACING,
             row_gap: 32.0,
             tile_w: 160.0,
@@ -881,6 +881,19 @@ pub fn pad_chip(
     selected: bool,
     key: &str,
 ) -> Node {
+    pad_chip_face(cx, icons, asset, label, selected, key).on_tap(Action::from(key))
+}
+
+/// [`pad_chip`] without its tap: a chip that is there and does nothing (`.disabled`; `SwiftlyChipStyle` has no look of its own
+/// for it, so it stays as bright as the others).
+pub fn pad_chip_face(
+    cx: &Cx,
+    icons: &Icons,
+    asset: Option<&str>,
+    label: &str,
+    selected: bool,
+    key: &str,
+) -> Node {
     let white = swiftly_ui::components::ON_GLASS;
     let ink = Tones::new(color(white), color(color::ACCENT_SELECTION));
     // What lies on the glass: nothing at rest, white 12 % while held (`restingVeil`); the chosen fill covers the glass and is
@@ -942,7 +955,6 @@ pub fn pad_chip(
         )
         .key(key)
         .chosen(selected, toggle)
-        .on_tap(Action::from(key))
 }
 
 /// The word of a root page's title (Filme, Serien, Merkliste, Downloads), without the row around it.

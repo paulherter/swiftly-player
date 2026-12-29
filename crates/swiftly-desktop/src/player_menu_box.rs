@@ -230,6 +230,8 @@ pub struct Panel<'a> {
     pub chapters: &'a ChaptersPart,
     /// Formats a start time.
     pub time: fn(f64) -> String,
+    /// The picture has been running for a while and no sound track came: the film has none.
+    pub silent: bool,
 }
 
 impl Page {
@@ -439,6 +441,18 @@ fn choice(page: &mut Page, c: &swiftly_vm::MenuChoice) {
         act,
     });
 }
+
+/// The line of an empty list of sound tracks.
+fn no_track(silent: bool) -> String {
+    if silent {
+        swiftly_l10n::t("Kein Ton")
+    } else {
+        swiftly_l10n::t("Spuren werden geladen …")
+    }
+}
+
+/// How long the picture runs without a sound track before the film counts as silent (ms; a slow answer has that long).
+pub const SILENT_AFTER_MS: f64 = 2000.0;
 
 /// The rows of `level` from the core's menus.
 /// `search_offered`: the server can search subtitles (a host fact; the core lists the row either way).
@@ -733,8 +747,7 @@ pub(crate) fn page_for(
                 p.items
                     .push(Item::ColumnTitle(words(&tab.title).to_uppercase()));
                 if i == 0 && tab.rows.is_empty() {
-                    p.items
-                        .push(Item::Note(swiftly_l10n::t("Spuren werden geladen …")));
+                    p.items.push(Item::Note(no_track(panel.silent)));
                 }
                 for r in &tab.rows {
                     let act = p.add(r.action.clone());
@@ -795,8 +808,7 @@ pub(crate) fn page_for(
             // The bar is up before the stream answers, so this menu can open too: with no audio track known yet, a quiet
             // line says the rows are coming (the page is rebuilt when the tracks arrive).
             if t.audio.rows.is_empty() {
-                p.items
-                    .push(Item::Note(swiftly_l10n::t("Spuren werden geladen …")));
+                p.items.push(Item::Note(no_track(panel.silent)));
             }
             if let Some(search) = page.search.as_ref().filter(|_| search_offered) {
                 let act = p.add(search.clone());
@@ -1038,6 +1050,7 @@ mod tests {
             current: None,
             chapters: &chapters,
             time: |_| String::new(),
+            silent: false,
         };
         let page = page_for(
             &menus,
@@ -1073,6 +1086,14 @@ mod tests {
         };
         assert_eq!(page.actions[*act], MenuAction::LeaveGroup);
         assert_eq!(page.walk, [*act], "nothing else can be pressed");
+    }
+
+    /// A film without a sound track says so once its picture runs, instead of loading tracks for ever.
+    #[test]
+    fn a_film_without_sound_says_so() {
+        assert_eq!(no_track(false), swiftly_l10n::t("Spuren werden geladen …"));
+        assert_eq!(no_track(true), swiftly_l10n::t("Kein Ton"));
+        assert_ne!(no_track(true), no_track(false));
     }
 
     #[test]

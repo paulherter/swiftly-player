@@ -42,6 +42,8 @@ raw_enum! {
         Normal = "normal",
         /// Poor connection: drops quality.
         Bad = "schlecht",
+        /// Very poor connection: the longest buffer. Offered on Android only.
+        VeryBad = "sehrSchlecht",
     }
 }
 

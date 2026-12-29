@@ -26,8 +26,8 @@ final class PlexRun {
 
     func stop() { polling?.cancel(); polling = nil }
 
-    /// Back (a step or out of the page): the core drops a connect or profile switch that is still on its way.
-    func back() { flow.back() }
+    /// Back (a step or out of the page): the core drops a connect or profile switch that is still on its way and ends the wait for the token.
+    func back() { stop(); flow.back() }
 
     // MARK: Browser sign-in
 
@@ -86,6 +86,7 @@ final class PlexRun {
         } catch is CancellationError {
             return
         } catch {
+            guard !Task.isCancelled else { return }  // the page was left: nobody waits for a sentence
             fail(error)
         }
     }

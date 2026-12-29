@@ -162,7 +162,8 @@ fn snow_for<S: KeyValueStore>(look: &LookStore<S>, now: f64) -> bool {
         .is_none()
 }
 
-pub(crate) fn snow_enabled() -> bool {
+/// Whether the look that is worn lets it snow now: Winter, in its season, with the switch on.
+pub fn snow_enabled() -> bool {
     SNOW.with(Cell::get)
 }
 

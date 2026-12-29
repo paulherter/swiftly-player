@@ -74,7 +74,7 @@ fn shell(
 ) -> Node {
     if f.form == Form::Desktop {
         // A page below the profile place stands in its right column (`forms::pinned_page`); under its head one column of the
-        // reading width at the left, 28 in from its sides, 40 free at its foot.
+        // reading width at the left, the page margin in from its sides, 40 free at its foot.
         let margin = forms::PLACE_MARGIN;
         let width =
             swiftly_design::tokens_generated::desktop::SIZE_READ_WIDTH.min(forms::page_width(env));
@@ -473,16 +473,8 @@ fn preview(cx: &Cx, saved: &SubtitleLook, w: f32, screen: f64) -> Node {
         .frame(Some(w), Some(h), Alignment::BOTTOM)
         .background(
             match preview_picture(cx) {
-                Some(id) => Node::image(
-                    id,
-                    w,
-                    h,
-                    swiftly_design::tokens_generated::touch::RADIUS_AREA,
-                ),
-                None => Node::rect(
-                    Color::new(0.06, 0.07, 0.09, 1.0),
-                    swiftly_design::tokens_generated::touch::RADIUS_AREA,
-                ),
+                Some(id) => Node::image(id, w, h, swiftly_ui::corner::AREA),
+                None => Node::rect(Color::new(0.06, 0.07, 0.09, 1.0), swiftly_ui::corner::AREA),
             },
             Alignment::CENTER,
         )
@@ -491,7 +483,7 @@ fn preview(cx: &Cx, saved: &SubtitleLook, w: f32, screen: f64) -> Node {
 /// The subtitle look page (`Sources/iOS/SubtitleLookView.swift`, wide: the Catalyst window is always wide). A pinned header
 /// ([`forms::pinned_page`]), under it two columns: the picture with its note on the left (`formWidth` at least, 640 at most,
 /// the page margin 28 before it), the rows on the right in a scroll view with 80 of room at its foot; the groups carry the
-/// margin 28 themselves. "Stil" and "Gestaltung" open the app's one menu box at the pointer ([`forms::menu_box`]).
+/// margin themselves. "Stil" and "Gestaltung" open a menu at their button ([`subtitle_menu`]).
 pub fn subtitle_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, v: &SubView) -> Node {
     let _place = forms::building_place();
     let place = Fm { place: true, ..*f };
@@ -678,11 +670,6 @@ pub fn subtitle_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, v: &SubView) -> 
         Trail::None,
         !look.is_standard(),
     );
-    let reset = if look.is_standard() {
-        reset
-    } else {
-        forms::button_row(reset, true)
-    };
     let reset = forms::card_mac_plain(vec![reset]).padding(ins(24.0, 0.0, 0.0, 0.0));
     // The two columns: `HStack(spacing: xl + xs)` of the picture (28 before it, `formWidth` to 640 wide) and the rows; both
     // flexible, so they share the width. The rows' scroll view keeps 80 under its last group.
@@ -730,7 +717,7 @@ pub fn subtitle_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, v: &SubView) -> 
         .frame(Some(rows_w), None, Alignment::TOP_LEADING);
     let scroll = Node::scroll(Axis::Vertical, None, rows).key("form-scroll");
     // The ground runs out under the picture: a 20 pt fade at the top of the rows (`SwiftlyPending.lookFadeHeight`).
-    let base = color(color::SURFACE_BASE);
+    let base = color(color::SURFACE_MARK);
     let fade = Node::flexible()
         .paint(swiftly_ui::Paint::Linear {
             gradient: swiftly_render::LinearGradient::vertical(
@@ -760,6 +747,7 @@ pub fn subtitle_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, v: &SubView) -> 
             ],
         )
     };
+    let at = swiftly_ui::window_rows::page_rect(env.size);
     let strip = v.undo.then(|| {
         /// `SwiftlyPending.undoCardHeight`.
         const BAR_H: f32 = 52.0;
@@ -800,16 +788,18 @@ pub fn subtitle_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, v: &SubView) -> 
         .padding(ins(0.0, 16.0, 0.0, 16.0))
         .frame(None, Some(BAR_H), Alignment::CENTER)
         .background(
-            Node::rect(
-                color(color::SURFACE_CONTROL),
-                swiftly_design::tokens_generated::touch::RADIUS_CARD,
-            ),
+            Node::rect(color(color::SURFACE_CONTROL), swiftly_ui::corner::CARD),
             Alignment::CENTER,
         );
         // `.move(edge: .bottom)` with the fade, in and out: its whole height with the air under it.
         let bar = bar
-            // The strip belongs to the page: it starts where the page does.
-            .padding(ins(0.0, margin + env.size.w - width, BELOW, margin))
+            // The strip belongs to the window's page: it stands at its foot.
+            .padding(ins(
+                0.0,
+                at.x + margin,
+                env.size.h - at.max_y() + BELOW,
+                env.size.w - at.max_x() + margin,
+            ))
             .offset(0.0, 0.0, swiftly_ui::feel::change())
             .appear_offset(0.0, BAR_H + BELOW)
             .exit_offset(0.0, BAR_H + BELOW)
@@ -818,47 +808,12 @@ pub fn subtitle_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, v: &SubView) -> 
             .key("undo-strip");
         fill_frame(bar, Alignment::BOTTOM)
     });
-    // The menu box of "Stil" / "Gestaltung".
-    let menu = v.choice.as_deref().map(|key| {
-        let (title, entries): (&str, Vec<(String, bool)>) = if key == "sub.file" {
-            (
-                swiftly_l10n::tr("Gestaltung"),
-                vec![
-                    (swiftly_l10n::tr("Aus der Datei").to_owned(), from_file),
-                    (swiftly_l10n::tr("Immer mein Stil").to_owned(), !from_file),
-                ],
-            )
-        } else {
-            (
-                swiftly_l10n::tr("Stil"),
-                Style::ALL
-                    .iter()
-                    .map(|st| {
-                        (
-                            swiftly_l10n::tr(st.name_key()).to_owned(),
-                            *st == look.style,
-                        )
-                    })
-                    .collect(),
-            )
-        };
-        crate::load_panel::choice_sheet(
-            cx,
-            icons,
-            env,
-            v.at,
-            title,
-            &entries,
-            "sub.pick.",
-            "menu.close",
-        )
-    });
     let ask = v.ask.then(|| look_reset_dialog(cx, env, v.ask_at));
     // One shape with and without either: the strip stays the same node when the box opens over it.
     let slot = |n: Option<Node>| n.unwrap_or_else(|| Node::fixed(0.0, 0.0));
     let overlay = Some(Node::zstack(
         Alignment::CENTER,
-        vec![slot(strip), slot(menu), slot(ask)],
+        vec![slot(strip), slot(ask)],
     ));
     forms::pinned_page(
         cx,
@@ -869,6 +824,42 @@ pub fn subtitle_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, v: &SubView) -> 
         body,
         overlay,
     )
+}
+
+/// The entries of the menu of "Stil" or "Gestaltung" (`key`: the row's) with the name of the row.
+pub(crate) fn subtitle_menu(
+    key: &str,
+    v: &SubView,
+) -> (&'static str, Vec<swiftly_ui::window_rows::Entry<'static>>) {
+    let look = &v.look;
+    let (title, entries): (_, Vec<(&'static str, bool)>) = if key == "sub.file" {
+        let from_file = look.keep_file_style || !v.adjustable;
+        (
+            swiftly_l10n::tr("Gestaltung"),
+            vec![
+                (swiftly_l10n::tr("Aus der Datei"), from_file),
+                (swiftly_l10n::tr("Immer mein Stil"), !from_file),
+            ],
+        )
+    } else {
+        (
+            swiftly_l10n::tr("Stil"),
+            Style::ALL
+                .iter()
+                .map(|st| (swiftly_l10n::tr(st.name_key()), *st == look.style))
+                .collect(),
+        )
+    };
+    let entries = entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, selected))| swiftly_ui::window_rows::Entry {
+            key: format!("sub.pick.{i}"),
+            label,
+            selected,
+        })
+        .collect();
+    (title, entries)
 }
 
 // ---- Header editor --------------------------------------------------------------------------------------------------
@@ -1049,8 +1040,7 @@ pub fn headers_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, v: &HeaderView) -
     )
 }
 
-/// A page below the profile place with one centred column of `formWidth`, 28 in from its sides, 8 under the pinned row and
-/// `foot` free at its end.
+/// A page of the settings window over its whole width (`settingsWindow` in `PageFrames.swift`), `foot` free at its end.
 fn form_page(
     cx: &Cx,
     icons: &Icons,
@@ -1063,14 +1053,7 @@ fn form_page(
     let margin = forms::PLACE_MARGIN;
     let column = Node::vstack(Align::Start, Some(0.0), rows)
         .padding(ins(8.0, margin, foot, margin))
-        .frame(
-            Some(
-                swiftly_design::tokens_generated::desktop::SIZE_FORM_WIDTH
-                    .min(forms::page_width(env)),
-            ),
-            None,
-            Alignment::TOP_LEADING,
-        );
+        .frame(Some(forms::page_width(env)), None, Alignment::TOP_LEADING);
     let centred = fill_frame(column, Alignment::TOP);
     let body = fill_frame(
         Node::scroll(Axis::Vertical, None, centred).key("form-scroll"),
@@ -1292,8 +1275,9 @@ fn seerr_rows(cx: &Cx, icons: &Icons, f: &Fm, v: &SeerrView) -> Vec<Node> {
             modes,
             forms::mac::HAIRLINE_INSET,
         ));
-        // Address, form and "Verbindung trennen" belong to the manual mode only and stand under the picker.
-        if info.mode == swiftly_seerr::SeerrMode::Manual {
+        // The form belongs to the manual mode and stands under the picker. What is connected can be disconnected in both (F-589);
+        // where the Engine answers itself, another address belongs to the manual mode.
+        if info.mode == swiftly_seerr::SeerrMode::Manual || v.conn.connected && !v.conn.by_engine {
             col.push(seerr_manual(cx, icons, f, v, st));
         }
     }
@@ -1412,7 +1396,7 @@ fn seerr_ways(
     .padding(ins(0.0, forms::PLACE_MARGIN, 0.0, forms::PLACE_MARGIN))
 }
 
-/// The manual mode's part under the status: the connected group, or the core's sign-in form (`SeerrSetupInfo`).
+/// The part under the status: the connected group (in both modes), or the manual mode's sign-in form of the core (`SeerrSetupInfo`).
 fn seerr_manual(
     cx: &Cx,
     icons: &Icons,
@@ -1421,32 +1405,40 @@ fn seerr_manual(
     st: &crate::seerr_link::SeerrStatus,
 ) -> Node {
     let mut col = Vec::new();
-    if v.conn.connected {
-        let rows = vec![
-            forms::row_ex(
-                cx,
-                icons,
-                f,
-                "seerr.addr",
-                "link",
-                &v.conn.address,
-                None,
-                Trail::None,
-                true,
-                false,
-            ),
-            forms::row_kb(
-                cx,
-                icons,
-                f,
+    if v.conn.connected && !st.changing {
+        let mut rows = vec![forms::row_ex(
+            cx,
+            icons,
+            f,
+            "seerr.addr",
+            "link",
+            &v.conn.address,
+            None,
+            Trail::None,
+            true,
+            false,
+        )];
+        // The Swiftly Engine answers itself: nothing to disconnect, but a Seerr of one's own can take over.
+        let (key, sym, words) = if v.conn.by_engine {
+            ("seerr.edit", "link", swiftly_l10n::tr("Adresse ändern"))
+        } else {
+            (
                 "seerr.off",
                 "x-circle",
                 swiftly_l10n::tr("Verbindung trennen"),
-                None,
-                Trail::Chevron,
-                true,
-            ),
-        ];
+            )
+        };
+        rows.push(forms::row_kb(
+            cx,
+            icons,
+            f,
+            key,
+            sym,
+            words,
+            None,
+            Trail::Chevron,
+            true,
+        ));
         col.push(forms::setting_group_at(
             cx,
             f,
@@ -1455,24 +1447,26 @@ fn seerr_manual(
             rows,
             forms::mac::HAIRLINE_INSET,
         ));
-        col.push(forms::setting_group_at(
-            cx,
-            f,
-            swiftly_l10n::tr("Home"),
-            forms::mac::GROUP_TOP + 24.0,
-            vec![forms::row_kb(
+        if st.info.mode == swiftly_seerr::SeerrMode::Manual {
+            col.push(forms::setting_group_at(
                 cx,
-                icons,
                 f,
-                "seerr.arrival",
-                "bell-dot",
-                swiftly_l10n::tr("Ankunft-Hinweise anzeigen"),
-                None,
-                Trail::Switch(v.arrival),
-                true,
-            )],
-            forms::mac::HAIRLINE_INSET,
-        ));
+                swiftly_l10n::tr("Home"),
+                forms::mac::GROUP_TOP + 24.0,
+                vec![forms::row_kb(
+                    cx,
+                    icons,
+                    f,
+                    "seerr.arrival",
+                    "bell-dot",
+                    swiftly_l10n::tr("Ankunft-Hinweise anzeigen"),
+                    None,
+                    Trail::Switch(v.arrival),
+                    true,
+                )],
+                forms::mac::HAIRLINE_INSET,
+            ));
+        }
     } else if v.conn.busy || st.working() {
         // While it signs in the page says so in place of the form.
         let words = st.setup.busy.as_deref();
@@ -1585,31 +1579,29 @@ fn seerr_plain_rows(cx: &Cx, icons: &Icons, f: &Fm, v: &SeerrView) -> Vec<Node> 
     )
     .padding(ins(8.0, 0.0, 0.0, 0.0))];
     if v.conn.connected {
-        let rows = vec![
-            forms::row_ex(
-                cx,
-                icons,
-                f,
-                "seerr.addr",
-                "link",
-                &v.conn.address,
-                None,
-                Trail::Value(v.conn.session.clone()),
-                true,
-                false,
-            ),
-            forms::row_kb(
-                cx,
-                icons,
-                f,
-                "seerr.off",
-                "x-circle",
-                swiftly_l10n::tr("Verbindung trennen"),
-                None,
-                Trail::Chevron,
-                true,
-            ),
-        ];
+        let mut rows = vec![forms::row_ex(
+            cx,
+            icons,
+            f,
+            "seerr.addr",
+            "link",
+            &v.conn.address,
+            None,
+            Trail::Value(v.conn.session.clone()),
+            true,
+            false,
+        )];
+        rows.push(forms::row_kb(
+            cx,
+            icons,
+            f,
+            "seerr.off",
+            "x-circle",
+            swiftly_l10n::tr("Verbindung trennen"),
+            None,
+            Trail::Chevron,
+            true,
+        ));
         col.push(forms::setting_group(
             cx,
             f,
@@ -2006,7 +1998,11 @@ fn give_body(cx: &Cx, icons: &Icons, f: &Fm, v: &crate::share_give::GiveView) ->
     use swiftly_licence::wire::Again;
     let below = |n: Node, top: f32| n.padding(ins(top, 0.0, 0.0, 0.0));
     match &v.now.step {
-        S::Confirm { symbol, line } => {
+        S::Confirm {
+            symbol,
+            line,
+            replaces,
+        } => {
             let mut col = device_words(
                 cx,
                 icons,
@@ -2015,10 +2011,33 @@ fn give_body(cx: &Cx, icons: &Icons, f: &Fm, v: &crate::share_give::GiveView) ->
                 line,
             );
             let (yes, no) = (swiftly_l10n::tr("Verbinden"), swiftly_l10n::tr("Abbrechen"));
-            col.push(below(
-                middle_button(cx, icons, f, "give.yes", yes, true),
-                26.0,
-            ));
+            // Both places are taken: the owner chooses who leaves, nobody is chosen beforehand.
+            if !replaces.is_empty() {
+                let rows = replaces
+                    .iter()
+                    .enumerate()
+                    .map(|(i, d)| {
+                        let chosen = v.leaves.as_ref() == Some(&d.id);
+                        let trail = if chosen { Trail::Check } else { Trail::None };
+                        let key = format!("give.out.{i}");
+                        forms::row_kb(
+                            cx,
+                            icons,
+                            f,
+                            &key,
+                            d.symbol,
+                            &d.name,
+                            Some(&d.since),
+                            trail,
+                            true,
+                        )
+                    })
+                    .collect();
+                col.push(forms::setting_group(cx, f, "", 26.0, rows));
+            }
+            let ready = replaces.is_empty() || v.leaves.is_some();
+            let button = forms::button(cx, icons, f, "give.yes", yes, None, true, false, ready);
+            col.push(below(wide(button, Alignment::CENTER), 26.0));
             col.push(below(
                 middle_button(cx, icons, f, "give.no", no, false),
                 10.0,
@@ -2373,21 +2392,46 @@ pub fn subline(c: &LicenseComponent) -> String {
     format!("{} \u{00B7} {}", c.spdx, c.version)
 }
 
-/// The text of a licence file: next to the program (`LICENSES/`), else the source tree.
-pub fn licence_text(file: &str) -> Option<String> {
-    let mut places = vec![std::path::PathBuf::from("LICENSES")];
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        places.push(dir.join("LICENSES"));
-    }
-    places.push(std::path::PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../LICENSES"
-    )));
-    places
+/// The licence files with their texts, embedded: the packages keep the folder elsewhere on every system.
+macro_rules! licence_files {
+    ($($file:literal,)*) => {
+        &[$(($file, include_str!(concat!("../../../LICENSES/", $file))),)*]
+    };
+}
+const LICENCE_FILES: &[(&str, &str)] = licence_files![
+    "Apache-2.0-truehd.txt",
+    "Apache-2.0.txt",
+    "BSD-2-Clause.txt",
+    "BSD-3-Clause.txt",
+    "CC-BY-SA-4.0.txt",
+    "FTL.txt",
+    "GPL-2.0-or-later.txt",
+    "GPL-3.0.txt",
+    "GSM.txt",
+    "ISC-Lucide.txt",
+    "ISC.txt",
+    "LGPL-2.1-or-later.txt",
+    "LGPL-3.0-AetherEngine-exception.txt",
+    "LGPL-3.0.txt",
+    "MIT-LibDovi.txt",
+    "MIT-LibTrueHD.txt",
+    "MIT-figma-squircle.txt",
+    "MIT.txt",
+    "NOTICE-LibTrueHD.txt",
+    "OFL-1.1-Inter.txt",
+    "OFL-1.1-Onest.txt",
+    "PNG-libpng-2.txt",
+    "WTFPL-zimg.txt",
+    "Zlib.txt",
+    "libjpeg-turbo.txt",
+    "rust-crates.txt",
+];
+
+/// The text of a licence file.
+pub fn licence_text(file: &str) -> Option<&'static str> {
+    LICENCE_FILES
         .iter()
-        .find_map(|d| std::fs::read_to_string(d.join(file)).ok())
+        .find_map(|(name, text)| (*name == file).then_some(*text))
 }
 
 /// The paragraphs of a licence text (blank-line separated, whitespace folded).
@@ -2430,7 +2474,7 @@ fn reading_style(size: f32, spacing: f32) -> swiftly_text::TextStyle {
 pub(crate) fn licence_texts(c: &LicenseComponent) -> Vec<(String, swiftly_text::TextStyle)> {
     let files = c.texts.iter().filter_map(|file| licence_text(file));
     files
-        .flat_map(|text| paragraphs(&text))
+        .flat_map(paragraphs)
         .map(|p| (p, reading_style(12.0, 0.0)))
         .collect()
 }
@@ -2625,7 +2669,7 @@ pub(crate) fn licence_detail(
     let mut nth = 0..;
     for file in &c.texts {
         let paras = match licence_text(file) {
-            Some(t) => paragraphs(&t)
+            Some(t) => paragraphs(t)
                 .iter()
                 .zip(nth.by_ref())
                 .map(|(p, i)| mark.on(cx, i, reading(cx, p, 12.0, 0.0, color::TEXT_SECONDARY)))
@@ -2852,7 +2896,8 @@ pub fn pick_page(
 
 /// "Fehler melden" (`ReportView`): the report on GitHub, or only the log.
 pub fn report_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm) -> Node {
-    let row = |key: &str, symbol: &str, title: &str, under: &str| {
+    // In the window the button at the row's end says what happens; elsewhere the whole row is the button.
+    let row = |key: &str, symbol: &str, title: &str, under: &str, verb: &'static str| {
         forms::row_kb(
             cx,
             icons,
@@ -2861,7 +2906,11 @@ pub fn report_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm) -> Node {
             symbol,
             title,
             Some(under),
-            Trail::Chevron,
+            if forms::in_place_build() {
+                Trail::Verb(verb)
+            } else {
+                Trail::Chevron
+            },
             true,
         )
     };
@@ -2869,19 +2918,21 @@ pub fn report_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm) -> Node {
         cx,
         f,
         "",
-        forms::mac::GROUP_TOP + crate::settings_screen::EMPTY_HEADING + forms::mac::TITLE_BOTTOM,
+        10.0,
         vec![
             row(
                 "link:bug",
                 "bug",
                 swiftly_l10n::tr("Auf GitHub melden"),
                 swiftly_l10n::tr("Mit deiner App-Version"),
+                "Melden", // l10n:keep (translated by the callee)
             ),
             row(
                 "link:log",
                 "file-text",
                 swiftly_l10n::tr("Protokoll teilen"),
                 swiftly_l10n::tr("Die letzte Stunde, ohne Zugangsdaten"),
+                "Teilen", // l10n:keep (translated by the callee)
             ),
         ],
     );
@@ -2976,6 +3027,23 @@ mod segment_row_tests {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod licence_tests {
+    use super::{licence_data, licence_text, paragraphs};
+
+    /// Every component names its licence, and every text it names is in the program itself: no folder is read.
+    #[test]
+    fn every_licence_text_is_in_the_program() {
+        let data = licence_data().expect("the list of components");
+        let named: Vec<&String> = data.components.iter().flat_map(|c| &c.texts).collect();
+        assert!(!named.is_empty(), "no component names a text");
+        for file in named {
+            let text = licence_text(file).unwrap_or_else(|| panic!("{file} is not embedded"));
+            assert!(!paragraphs(text).is_empty(), "{file} is empty");
         }
     }
 }

@@ -45,6 +45,18 @@ fn profile(name: &str) -> PathBuf {
     dir
 }
 
+/// Removes the folder of a test. A core that was just dropped may still finish a write in it.
+fn tidy(dir: &Path) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while let Err(e) = std::fs::remove_dir_all(dir) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return;
+        }
+        assert!(std::time::Instant::now() < end, "{}: {e}", dir.display());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 fn start(dir: &Path) -> Core {
     store::open_in_config_dir(dir, Core::open).unwrap()
 }
@@ -124,7 +136,7 @@ fn the_profile_of_the_public_1_1_1_is_complete() {
     for _ in 0..2 {
         everything_is_there(&start(&dir), &dir);
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    tidy(&dir);
 }
 
 #[test]
@@ -178,7 +190,7 @@ fn the_profile_of_the_gtk_app_comes_along_once() {
             "{name}"
         );
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    tidy(&dir);
 }
 
 /// A version that took the downloads over under the user id alone ran before: marker set, entry and files without address.
@@ -220,7 +232,7 @@ fn downloads_a_version_took_over_without_their_address_are_back() {
         let after = films(&dir);
         assert!(before.iter().all(|f| after.contains(f)), "as they were");
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    tidy(&dir);
 }
 
 /// Changes the choices the old app left in `dir`.
@@ -251,22 +263,22 @@ fn automatic_subtitles_stay_as_they_were_in_the_old_app() {
     const NAME: &str = "untertitelAutomatisch";
     let dir = profile("gtk-1.0.9");
     assert!(!automatic(&dir), "off in the file");
-    std::fs::remove_dir_all(dir).unwrap();
+    tidy(&dir);
 
     let dir = profile("gtk-1.0.9");
     old_choices(&dir, |all| drop(all.remove(NAME)));
     assert!(!automatic(&dir), "not in the file");
-    std::fs::remove_dir_all(dir).unwrap();
+    tidy(&dir);
 
     let dir = profile("gtk-1.0.9");
     std::fs::remove_file(dir.join("wahlen.json")).unwrap();
     assert!(!automatic(&dir), "nothing was ever changed");
-    std::fs::remove_dir_all(dir).unwrap();
+    tidy(&dir);
 
     let dir = profile("gtk-1.0.9");
     old_choices(&dir, |all| drop(all.insert(NAME.into(), true.into())));
     assert!(automatic(&dir), "switched on there");
-    std::fs::remove_dir_all(dir).unwrap();
+    tidy(&dir);
 }
 
 #[test]
@@ -286,46 +298,91 @@ fn automatic_subtitles_chosen_here_stay_and_new_profiles_have_them_on() {
         store.set("utAutoNachgezogen", Value::Bool(true)).unwrap();
         drop(store);
         assert_eq!(automatic(&dir), on, "{key}");
-        std::fs::remove_dir_all(dir).unwrap();
+        tidy(&dir);
     }
     // The same without the old settings, only with the old sign-in.
     let dir = profile("gtk-1.0.9");
     std::fs::remove_file(dir.join("wahlen.json")).unwrap();
     std::fs::write(dir.join("settings.json"), r#"{"utAutoNachgezogen":true}"#).unwrap();
     assert!(automatic(&dir), "used here before, no old settings");
-    std::fs::remove_dir_all(dir).unwrap();
+    tidy(&dir);
     let dir = profile("rust-1.1.1");
     assert!(automatic(&dir), "no old app");
-    std::fs::remove_dir_all(&dir).unwrap();
+    tidy(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     assert!(automatic(&dir), "a new profile");
-    std::fs::remove_dir_all(dir).unwrap();
+    tidy(&dir);
 }
 
-/// Two files of the old app that are not taken over yet stay as they are, also when the account signs out: the stops its
-/// server does not know, and the tracks picked per title (written beside the folder).
-#[test]
-fn what_is_not_taken_over_yet_stays_where_it_is() {
+/// The profile of the old app in a folder of its own, with the stops its server was not told of and, beside the folder, the
+/// tracks picked per series. Nobody answers at its server.
+fn with_stops_and_tracks() -> (PathBuf, PathBuf) {
     let base = profile("gtk-1.0.9");
     let dir = base.join("swiftly");
     copy(
         &common::manifest_dir().join("tests/fixtures/update/gtk-1.0.9"),
         &dir,
     );
-    // Nobody answers there.
     let accounts = std::fs::read_to_string(dir.join("konten.json")).unwrap();
-    let nowhere = accounts.replace(SERVER, "http://127.0.0.1:9");
-    std::fs::write(dir.join("konten.json"), nowhere).unwrap();
+    std::fs::write(
+        dir.join("konten.json"),
+        accounts.replace(SERVER, "http://127.0.0.1:9"),
+    )
+    .unwrap();
+    (base, dir)
+}
+
+fn lay_stops_and_tracks(base: &Path, dir: &Path) -> (String, String) {
+    let stops =
+        format!(r#"[{{"itemID":"{TITLE}","konto":"{USER}","ticks":20000000,"wann":790000000}}]"#);
+    let tracks = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>utJeTitel</key><dict><key>{TITLE}</key><string>Deutsch</string></dict></dict></plist>"#
+    );
+    std::fs::write(dir.join("nachmeldungen.json"), &stops).unwrap();
+    std::fs::write(base.join("de.paulherter.swiftly.plist"), &tracks).unwrap();
+    (stops, tracks)
+}
+
+/// Both come along, with the rest or at a start after a version that did not know them, and only once.
+#[test]
+fn stops_and_picked_tracks_come_along_also_after_the_rest_did() {
+    use swiftly_vm::TrackMemoryStore as _;
+    for later in [false, true] {
+        let (base, dir) = with_stops_and_tracks();
+        if later {
+            drop(start(&dir));
+        }
+        lay_stops_and_tracks(&base, &dir);
+        let core = start(&dir);
+        let key = core.account().unwrap().key();
+        let picks =
+            swiftly_desktop::live_play::SettingsMemory::new(std::sync::Arc::<
+                swiftly_settings::JsonFileStore,
+            >::clone(&core.settings))
+            .load("utJeTitel");
+        assert_eq!(picks[&format!("{key}|{TITLE}")], "Deutsch", "{later}");
+        assert_eq!(core.settings.get("utJeTitel"), None, "no change made here");
+        let kept = |core: &Core| core.settings.get_string("pending.reports");
+        let all: serde_json::Value = serde_json::from_str(&kept(&core).unwrap()).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 1);
+        assert_eq!(all[0]["itemID"], TITLE);
+        assert_eq!(all[0]["konto"], key.as_str());
+        assert_eq!(all[0]["wann"], 790_000_000.0);
+        // Sent since: the next start does not bring it back.
+        core.settings.remove("pending.reports").unwrap();
+        drop(core);
+        assert_eq!(kept(&start(&dir)), None);
+        tidy(&base);
+    }
+}
+
+/// The files with the stops and the picked tracks are only read, also when the account signs out.
+#[test]
+fn the_files_with_stops_and_tracks_stay_as_they_are() {
+    let (base, dir) = with_stops_and_tracks();
+    let (was_stops, was_tracks) = lay_stops_and_tracks(&base, &dir);
     let stops = dir.join("nachmeldungen.json");
     let tracks = base.join("de.paulherter.swiftly.plist");
-    let (was_stops, was_tracks) = (
-        format!(r#"[{{"itemID":"{TITLE}","account":"{USER}","ticks":20000000,"when":790000000}}]"#),
-        format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>utJeTitel</key><dict><key>{USER}|{TITLE}</key><string>Deutsch</string></dict></dict></plist>"#
-        ),
-    );
-    std::fs::write(&stops, &was_stops).unwrap();
-    std::fs::write(&tracks, &was_tracks).unwrap();
     let same = |when: &str| {
         assert_eq!(
             std::fs::read_to_string(&stops).unwrap(),
@@ -351,5 +408,5 @@ fn what_is_not_taken_over_yet_stays_where_it_is() {
     );
     same("signed out");
     drop(core);
-    std::fs::remove_dir_all(base).unwrap();
+    tidy(&base);
 }

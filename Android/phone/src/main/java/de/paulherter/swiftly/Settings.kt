@@ -124,6 +124,8 @@ class Settings(store: SettingsBacking) {
          * fresh at each start and account switch (`SwiftlyApplication.accountPreGiftFetch`).
          */
     var nextAutomaticAccount by mutableStateOf("")
+    /** The same as the core's settings page takes it; `null` while the account says nothing. */
+    val nextAutomaticOfAccount: Boolean? get() = when (nextAutomaticAccount) { "1" -> true; "0" -> false; else -> null }
     /** Rule in the package (`Weiterschalten.gilt`): own choice before account before "on". Like `AppModel` on iOS. */
     var nextAutomatic: Boolean
         get() = KernRules.nextAutomaticApplies(nextAutomaticSelection, nextAutomaticAccount)
@@ -232,9 +234,9 @@ class Settings(store: SettingsBacking) {
     var downloadRightAccount by mutableStateOf("")
     /**
          * Whether a download button appears: switch and account permission. Rule in the package
-         * (`DownloadPermission.offer`), like `AppModel.downloadButtonShow` on iOS. The "Downloads" tab
-         * and its settings row depend only on `downloadsAn`: what is stored on the phone must stay
-         * reachable even without permission.
+         * (`DownloadPermission.offer`), like `AppModel.downloadButtonShow` on iOS. The tablet's
+         * sidebar row follows it too (`downloadsHasEntry`). The phone's "Downloads" tab and the profile's row depend only on
+         * `downloadsAn`: what is stored on the device must stay reachable even without permission.
          */
     val downloadButtonShow: Boolean
         get() = KernRules.downloadButtonShow(downloadRightAccount, downloadsAn)
@@ -368,6 +370,19 @@ fun selectionRead(json: String): List<Choice> = JSONArray(json).let { a ->
     (0 until a.length()).map { a.getJSONObject(it).let { o -> Choice(o.getString("wert"), o.getString("text")) } }
 }
 
+/** "Surround-Ton durchreichen" (`Settings.passthrough`), the same list on phone, tablet and TV. */
+internal fun passthroughChoices(): List<Choice> = listOf(
+    Choice("auto", translated("Automatisch")),
+    Choice("off", translated("Aus (nur PCM)")),
+    Choice("ac3", translated("Nur Dolby Digital")),
+    Choice("all", translated("Alle erzwingen (auch DTS, TrueHD)")))
+
+/** "Dolby Vision Profil 7" (`Settings.dolbyVision7`). */
+internal fun dolbyVision7Choices(): List<Choice> = listOf(Choice("auto", translated("Automatisch")), Choice("off", translated("Aus (spielt als HDR10)")))
+
+/** The key of the buffer row in the core's settings tree and in the preference file. */
+internal const val BUFFER_KEY = "pufferstufe"
+
 /** Whether tiles show their progress bar ("Fortschritt auf Kacheln"). */
 val LocalProgressShow = compositionLocalOf { true }
 
@@ -432,7 +447,10 @@ fun SubpageHeader(title: String, back: () -> Unit, bottom: Dp = 18.dp, top: Bool
  */
 @Composable
 fun SettingPage(title: String, back: () -> Unit, trimFirstGroup: Boolean = false, trimInColumn: Boolean = true,
-                readAt: Alignment.Horizontal? = null, onRefresh: (suspend () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+                readAt: Alignment.Horizontal? = null, onRefresh: (suspend () -> Unit)? = null,
+                /** Drawn on the page's ground, behind its rows; gets how far the page is scrolled. */
+                behind: (@Composable androidx.compose.foundation.layout.BoxScope.(() -> Float) -> Unit)? = null,
+                content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
     val density = androidx.compose.ui.platform.LocalDensity.current
     val offset by remember { derivedStateOf { scroll.value / density.density } }
@@ -457,6 +475,7 @@ fun SettingPage(title: String, back: () -> Unit, trimFirstGroup: Boolean = false
         }
         }
         Box(Modifier.fillMaxSize().background(Theme.reason)) {
+            behind?.invoke(this) { offset }
             if (onRefresh == null) rows() else de.paulherter.swiftly.design.parts.SwiftlyRefreshable(onRefresh, top) { rows() }
         }
     }

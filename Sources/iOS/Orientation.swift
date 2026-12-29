@@ -272,6 +272,7 @@ final class Orientierung {
         audioExclusive(false)
         pageMask = holders.isEmpty ? Self.pageBase : [.portrait, .landscape]
         setDown(pageMask, demand: demand)
+        if demand { TurnWindow.rightUp() }
     }
 
     /// Whether the lock can be offered at all. Not on iPad, where a switch with
@@ -376,7 +377,9 @@ struct RotationListener: UIViewControllerRepresentable {
 /// UIKit misses its release. It then took the key for held: the menu command repeated by itself and closed the player and the page
 /// behind it, and with `repeatBehavior = .nonRepeatable` (macOS 26) the next real press was swallowed instead.
 /// So while the player is open the press is taken where AppKit hands it to the app: it closes one layer, and its
-/// repeats and its release stay here. UIKit never sees that press, so it has nothing to miss. Everywhere else the command works as before.
+/// repeats and its release stay here. UIKit never sees that press, so it has nothing to miss.
+/// The same for a card or menu box inside a page (F-607): a cover under it took the Esc for itself and closed with the card, the
+/// news over the help took the whole profile along. Everywhere else the command works as before.
 @MainActor enum PlayerEscape {
     private static var monitor: AnyObject?
     /// The press now down was used here; what follows of it (repeats, the release) belongs to it.
@@ -395,15 +398,23 @@ struct RotationListener: UIViewControllerRepresentable {
     /// Whether the event stays here.
     private static func keep(_ event: NSObject) -> Bool {
         func number(_ key: String) -> UInt { (event.value(forKey: key) as? NSNumber)?.uintValue ?? 0 }
-        guard number("keyCode") == 53 else { return false }
+        let code = number("keyCode")
+        // Every other key: the player's own (F-595).
+        guard code == 53 else {
+            if number("type") == 11 { return PlayerMacKeys.up(code: code) }
+            let again = number("ARepeat") != 0
+            guard AppModel.only.playerOpen, again || inAppWindow(event) else { return false }
+            return PlayerMacKeys.down(code: code, characters: event.value(forKey: "charactersIgnoringModifiers") as? String,
+                                      modifiers: number("modifierFlags"), again: again)
+        }
         if number("type") == 11 { defer { taken = false }; return taken }
         if number("ARepeat") != 0 { return taken }
         // A new press, even if the last release never came (the app lost the keyboard meanwhile).
         taken = false
         let modifiers: UInt = 1 << 17 | 1 << 18 | 1 << 19 | 1 << 20
-        guard AppModel.only.playerOpen, number("modifierFlags") & modifiers == 0, inAppWindow(event) else { return false }
+        guard AppModel.only.playerOpen || EscapeLayers.shared.cardOnTop, number("modifierFlags") & modifiers == 0, inAppWindow(event) else { return false }
         taken = EscapeLayers.shared.closeTop()
-        if taken { AppLog.writeOut("[Esc] Player: eine Ebene") }
+        if taken { AppLog.writeOut("[Esc] \(AppModel.only.playerOpen ? "Player" : "Karte"): eine Ebene") }
         return taken
     }
 

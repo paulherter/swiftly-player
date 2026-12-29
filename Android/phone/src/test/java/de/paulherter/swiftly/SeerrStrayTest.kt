@@ -132,6 +132,24 @@ class SeerrStrayTest {
         override suspend fun send(request: NetRequest): NetResponse = throw HttpFailure.Network(-1009)
     }
 
+    /** The answers of whoever is not here go, those of an account and of a waiting session stay; unread lists keep everything. */
+    @Test fun seerrAnswersStayWhileTheAccountsCannotBeReadAndGoWithNobodyLeft() {
+        fun keep(): Boolean {
+            val secrets = AndroidSecretStore(prefs, sealer)
+            return keepSeerrAnswers(Core(AndroidPlatform("Test", null) { }, secrets, AndroidKeyValueStore(settings), Offline), secrets, StoredAccounts(secrets))
+        }
+        fill()
+        assertTrue(keep())
+        locked = true
+        assertFalse(keep())
+        locked = false
+        prefs.listFails = true
+        assertFalse(keep())
+        prefs.listFails = false
+        AndroidSecretStore(prefs, sealer).let { StoredAccounts(it).write(null) }
+        assertTrue("nobody is an answer", keep())
+    }
+
     private companion object {
         const val SERVER = "https://media.example"
         const val ANNA = """{"accessToken":"t","userID":"1","userName":"Anna","serverURL":"$SERVER"}"""

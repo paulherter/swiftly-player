@@ -47,7 +47,7 @@ struct QuickConnectView: View {
                         .padding(.top, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs)
                 } else {
                     // The code arrives shortly; until then its shape stands.
-                    SwiftlySkeleton(corner: Theme.corner)
+                    SwiftlySkeleton(corner: SwiftlyTVLook.button)
                         .frame(width: 560, height: 120)
                         .padding(.top, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.md)
                 }

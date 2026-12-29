@@ -131,7 +131,10 @@ impl World {
             block_on(owner.look(&code, apple(name))),
             GiveState::Confirm { .. }
         ));
-        assert!(matches!(block_on(owner.confirm()), GiveState::Done { .. }));
+        assert!(matches!(
+            block_on(owner.confirm(None)),
+            GiveState::Done { .. }
+        ));
         assert_eq!(block_on(device.run.wait()), ReceiveState::Done);
     }
 }
@@ -198,7 +201,7 @@ fn confirm(class: DeviceClass) -> GiveState {
     GiveState::Confirm {
         class,
         name: None,
-        replaces: None,
+        replaces: Vec::new(),
     }
 }
 
@@ -219,7 +222,7 @@ fn a_device_is_connected_after_the_owner_saw_its_kind_and_said_yes() {
     // Looking connects nothing.
     assert_eq!(w.shop.calls("/transfer/approve"), 0);
     assert_eq!(
-        block_on(owner.confirm()),
+        block_on(owner.confirm(None)),
         GiveState::Done {
             class: DeviceClass::Windows,
             name: None,
@@ -240,12 +243,78 @@ fn confirming_without_a_question_on_screen_does_nothing() {
     let w = World::new();
     w.shop.sell("apple-1", None);
     let (owner, pc) = (w.owner(), w.device(DeviceClass::Linux));
-    assert_eq!(block_on(owner.confirm()), GiveState::Idle);
+    assert_eq!(block_on(owner.confirm(None)), GiveState::Idle);
     let code = pc.code();
     block_on(owner.look(&code, apple("apple-1")));
     owner.close();
-    assert_eq!(block_on(owner.confirm()), GiveState::Idle);
+    assert_eq!(block_on(owner.confirm(None)), GiveState::Idle);
     assert_eq!(w.shop.calls("/transfer/approve"), 0);
+}
+
+#[test]
+fn a_page_that_stays_open_shows_the_next_code() {
+    let w = World::new();
+    w.shop.sell("apple-1", None);
+    let (owner, pc) = (w.owner(), w.device(DeviceClass::Linux));
+    let first = pc.code();
+    let ReceiveState::Showing { code: next } = block_on(pc.run.wait_or_renew()) else {
+        panic!("no new code");
+    };
+    assert_ne!(first, next);
+    assert_eq!(pc.run.left(), Some(Duration::from_secs(300)));
+    assert!(matches!(
+        block_on(owner.look(&next, apple("apple-1"))),
+        GiveState::Confirm { .. }
+    ));
+    assert!(matches!(
+        block_on(owner.confirm(None)),
+        GiveState::Done { .. }
+    ));
+    assert_eq!(block_on(pc.run.wait_or_renew()), ReceiveState::Done);
+}
+
+#[test]
+fn a_scanned_code_waits_while_its_owner_buys() {
+    let w = World::new();
+    let (owner, pc) = (Arc::new(w.owner()), w.device(DeviceClass::Windows));
+    let code = pc.code();
+    assert_eq!(block_on(owner.hold("nope")), Err(Problem::NotACode));
+    assert_eq!(block_on(owner.hold("ZZZZ-ZZZZ")), Err(Problem::UnknownCode));
+    assert_eq!(block_on(owner.hold(&code)), Ok(DeviceClass::Windows));
+    assert_eq!(owner.state(), GiveState::Idle);
+    // Without a purchase the code gets no further.
+    assert_eq!(
+        block_on(owner.look(&code, vec![])),
+        GiveState::Failed(Problem::NoPurchase)
+    );
+    // The computer waits all the while. After twenty minutes the purchase is through.
+    let (shop, buyer, bought) = (w.shop.clone(), Arc::clone(&owner), code.clone());
+    let paid = shop.with(|i| i.now) + 1200;
+    *pc.sleep.then.lock().unwrap() = Some(Box::new(move || {
+        if shop.with(|i| i.now) != paid {
+            return;
+        }
+        shop.sell("apple-1", None);
+        // The phone is a device of its own: its answers do not run inside the computer's waiting.
+        std::thread::scope(|phone| {
+            phone.spawn(|| {
+                assert!(matches!(
+                    block_on(buyer.look(&bought, apple("apple-1"))),
+                    GiveState::Confirm { .. }
+                ));
+                assert!(matches!(
+                    block_on(buyer.confirm(None)),
+                    GiveState::Done { .. }
+                ));
+            });
+        });
+    }));
+    assert_eq!(block_on(pc.run.wait_or_renew()), ReceiveState::Done);
+    assert_eq!(
+        w.shop.calls("/transfer/open"),
+        1,
+        "the scanned code was thrown away"
+    );
 }
 
 #[test]
@@ -278,9 +347,12 @@ fn a_code_counts_once() {
     let code = pc.code();
     block_on(one.look(&code, apple("apple-1")));
     block_on(two.look(&code, apple("apple-2")));
-    assert!(matches!(block_on(one.confirm()), GiveState::Done { .. }));
+    assert!(matches!(
+        block_on(one.confirm(None)),
+        GiveState::Done { .. }
+    ));
     assert_eq!(
-        block_on(two.confirm()),
+        block_on(two.confirm(None)),
         GiveState::Failed(Problem::CodeUsed)
     );
 }
@@ -358,7 +430,7 @@ fn a_purchase_of_the_website_connects_lists_and_removes_devices() {
         let code = device.code();
         assert_eq!(block_on(owner.look(&code, web("web-1"))), confirm(class));
         assert_eq!(
-            block_on(owner.confirm()),
+            block_on(owner.confirm(None)),
             GiveState::Done { class, name: None }
         );
         assert_eq!(block_on(device.run.wait()), ReceiveState::Done);
@@ -413,7 +485,7 @@ fn a_store_purchase_speaks_before_one_of_the_website() {
         block_on(owner.look(&code, both)),
         confirm(DeviceClass::Linux)
     );
-    block_on(owner.confirm());
+    block_on(owner.confirm(None));
     assert_eq!(listed(&owner, &play).len(), 1);
     assert!(listed(&owner, &web("web-1")).is_empty());
 }
@@ -432,44 +504,102 @@ fn one_running_purchase_among_several_is_enough() {
     );
 }
 
+/// The devices the question offers to replace.
+fn offered(state: &GiveState) -> Vec<String> {
+    match state {
+        GiveState::Confirm { replaces, .. } => {
+            replaces.iter().map(|d| d.device_id.clone()).collect()
+        }
+        other => panic!("no question: {other:?}"),
+    }
+}
+
 #[test]
-fn a_taken_place_is_said_before_it_is_replaced_and_moves_once_in_30_days() {
+fn a_second_device_of_a_kind_connects_without_a_choice() {
     let w = World::new();
     w.shop.sell("apple-1", None);
     let owner = w.owner();
-    let (old, new, third) = (
-        w.device(DeviceClass::Windows),
+    let (one, two) = (
         w.device(DeviceClass::Windows),
         w.device(DeviceClass::Windows),
     );
-    w.connect(&owner, &old, "apple-1");
-    w.pass(DAY);
-    let code = new.code();
+    w.connect(&owner, &one, "apple-1");
+    let code = two.code();
     assert_eq!(
         block_on(owner.look(&code, apple("apple-1"))),
-        GiveState::Confirm {
-            class: DeviceClass::Windows,
-            name: None,
-            // The day of the confirmation, before the device collected its licence.
-            replaces: Some(START),
-        }
+        confirm(DeviceClass::Windows)
     );
-    let moved = w.shop.with(|i| i.now);
-    assert!(matches!(block_on(owner.confirm()), GiveState::Done { .. }));
-    assert_eq!(block_on(new.run.wait()), ReceiveState::Done);
-    // The device before hears of it at its next question.
-    assert!(old.supporter());
-    w.pass(29 * DAY);
-    old.check();
-    assert_eq!(old.lapse(), Some(Lapse::Removed));
-    // Not a second time so soon, and the date is named.
-    let code = third.code();
     assert!(matches!(
-        block_on(owner.look(&code, apple("apple-1"))),
-        GiveState::Failed(Problem::PlaceTaken { move_after: Some(t), .. }) if t == moved + 30 * DAY
+        block_on(owner.confirm(None)),
+        GiveState::Done { .. }
     ));
+    assert_eq!(block_on(two.run.wait()), ReceiveState::Done);
     w.pass(30 * DAY);
-    w.connect(&owner, &third, "apple-1");
+    one.check();
+    assert!(one.supporter() && two.supporter());
+    assert_eq!(listed(&owner, &apple("apple-1")).len(), 2);
+}
+
+#[test]
+fn the_owner_chooses_which_device_the_third_one_replaces() {
+    let w = World::new();
+    w.shop.sell("apple-1", None);
+    let owner = w.owner();
+    let windows = || w.device(DeviceClass::Windows);
+    let (one, two, three, four, five) = (windows(), windows(), windows(), windows(), windows());
+    w.connect(&owner, &one, "apple-1");
+    w.pass(DAY);
+    w.connect(&owner, &two, "apple-1");
+    // Another kind is never offered.
+    w.connect(&owner, &w.device(DeviceClass::Linux), "apple-1");
+    w.pass(DAY);
+
+    let asked = block_on(owner.look(&three.code(), apple("apple-1")));
+    let choice = offered(&asked);
+    assert_eq!(choice.len(), 2);
+    // Without a choice from this list nothing is sent and the question stays.
+    let sent = w.shop.calls("/transfer/approve");
+    assert_eq!(block_on(owner.confirm(None)), asked);
+    assert_eq!(block_on(owner.confirm(Some("somebody"))), asked);
+    assert_eq!(w.shop.calls("/transfer/approve"), sent);
+    let moved = w.shop.with(|i| i.now);
+    // The answer gets lost: asked again, the same device leaves and no other.
+    w.shop.with(|i| i.lose_next_answer = true);
+    assert!(matches!(
+        block_on(owner.confirm(Some(&choice[1]))),
+        GiveState::Done { .. }
+    ));
+    assert_eq!(block_on(three.run.wait()), ReceiveState::Done);
+    // The device before hears of it at its next question; the one not chosen lives on.
+    assert!(two.supporter());
+    w.pass(28 * DAY);
+    for device in [&one, &two, &three] {
+        device.check();
+    }
+    w.pass(DAY);
+    two.check();
+    assert_eq!(two.lapse(), Some(Lapse::Removed));
+    assert!(one.supporter() && three.supporter());
+
+    // Each place moves once in 30 days: one more goes, the next has to wait, and the date is named.
+    let choice = offered(&block_on(owner.look(&four.code(), apple("apple-1"))));
+    assert_eq!(
+        choice[0],
+        listed(&owner, &apple("apple-1")).last().unwrap().device_id
+    );
+    block_on(owner.confirm(Some(&choice[0])));
+    assert_eq!(
+        block_on(owner.look(&five.code(), apple("apple-1"))),
+        GiveState::Failed(Problem::PlaceTaken {
+            move_after: Some(moved + 30 * DAY)
+        })
+    );
+    w.pass(DAY);
+    let choice = offered(&block_on(owner.look(&five.code(), apple("apple-1"))));
+    assert!(matches!(
+        block_on(owner.confirm(Some(&choice[0]))),
+        GiveState::Done { .. }
+    ));
 }
 
 #[test]
@@ -477,15 +607,20 @@ fn a_place_taken_in_between_is_not_replaced_unasked() {
     let w = World::new();
     w.shop.sell("apple-1", None);
     let (one, two) = (w.owner(), w.owner());
-    let (a, b) = (w.device(DeviceClass::Linux), w.device(DeviceClass::Linux));
+    let linux = || w.device(DeviceClass::Linux);
+    let (first, a, b) = (linux(), linux(), linux());
+    w.connect(&one, &first, "apple-1");
     let (code_a, code_b) = (a.code(), b.code());
     block_on(one.look(&code_a, apple("apple-1")));
     block_on(two.look(&code_b, apple("apple-1")));
-    assert!(matches!(block_on(two.confirm()), GiveState::Done { .. }));
     assert!(matches!(
-        block_on(one.confirm()),
-        GiveState::Failed(Problem::PlaceTaken { .. })
+        block_on(two.confirm(None)),
+        GiveState::Done { .. }
     ));
+    assert_eq!(
+        block_on(one.confirm(None)),
+        GiveState::Failed(Problem::PlaceTaken { move_after: None })
+    );
 }
 
 #[test]
@@ -518,6 +653,16 @@ fn removing_a_device_frees_the_place_at_once() {
     assert_eq!(old.lapse(), Some(Lapse::Removed));
     assert!(!old.store.get(LICENCE_NAME).unwrap().contains("SS3-"));
     w.connect(&owner, &new, "apple-1");
+    // With both places taken, one removed makes room for the next without a question.
+    let (other, next) = (w.device(DeviceClass::Linux), w.device(DeviceClass::Linux));
+    w.connect(&owner, &other, "apple-1");
+    let last = listed(&owner, &apple("apple-1")).remove(0).device_id;
+    block_on(owner.remove(&apple("apple-1"), &last)).unwrap();
+    assert_eq!(
+        block_on(owner.look(&next.code(), apple("apple-1"))),
+        confirm(DeviceClass::Linux)
+    );
+    owner.close();
     // The removed device does not ask any more, and a new connection brings it back.
     let asked = w.shop.calls("/licence/status");
     w.pass(90 * DAY);
@@ -674,7 +819,7 @@ fn a_photographed_code_gives_the_licence_to_nobody_else() {
     );
     let code = pc.code();
     block_on(owner.look(&code, apple("apple-1")));
-    block_on(owner.confirm());
+    block_on(owner.confirm(None));
     // The thief asks for the code of the other device with its own key.
     let key = swiftly_licence::device::DeviceKey::load_or_create(thief.store.as_ref()).unwrap();
     let asked = block_on(w.service(0).call::<swiftly_licence::wire::Polled>(
@@ -742,7 +887,10 @@ fn a_lost_answer_to_the_confirmation_is_asked_again() {
     let code = pc.code();
     block_on(owner.look(&code, apple("apple-1")));
     w.shop.with(|i| i.lose_next_answer = true);
-    assert!(matches!(block_on(owner.confirm()), GiveState::Done { .. }));
+    assert!(matches!(
+        block_on(owner.confirm(None)),
+        GiveState::Done { .. }
+    ));
     assert_eq!(w.shop.calls("/transfer/approve"), 2);
     // The same for the licence on its way to the new device.
     w.shop.with(|i| i.lose_next_answer = true);
@@ -938,7 +1086,10 @@ fn a_sheet_closed_while_connecting_still_hears_what_came_of_it() {
     let closing = Arc::clone(&owner);
     w.shop
         .with(|i| i.meanwhile = Some(Box::new(move || closing.close())));
-    assert!(matches!(block_on(owner.confirm()), GiveState::Done { .. }));
+    assert!(matches!(
+        block_on(owner.confirm(None)),
+        GiveState::Done { .. }
+    ));
     assert_eq!(
         owner.state(),
         GiveState::Idle,
@@ -1061,11 +1212,11 @@ fn a_device_is_called_by_the_name_it_gave_itself() {
         GiveState::Confirm {
             class,
             name: name.clone(),
-            replaces: None
+            replaces: Vec::new()
         }
     );
     assert_eq!(
-        block_on(owner.confirm()),
+        block_on(owner.confirm(None)),
         GiveState::Done {
             class,
             name: name.clone()
@@ -1108,6 +1259,33 @@ fn the_question_names_the_kind_whatever_the_device_calls_itself() {
 }
 
 #[test]
+fn a_list_says_which_app_a_device_is() {
+    let list = r#"{"devices":[
+        {"device_id":"a","platform":"windows","name":"PC","app":"player","added":1},
+        {"device_id":"b","platform":"windows","name":"PC","app":"music","added":2},
+        {"device_id":"c","platform":"engine","app":"engine","added":3},
+        {"device_id":"d","platform":"linux","name":"Tux","added":4},
+        {"device_id":"e","platform":"linux","app":"later","added":5}
+    ]}"#;
+    let list: swiftly_licence::wire::DeviceList = serde_json::from_str(list).unwrap();
+    let names: Vec<_> = list
+        .devices
+        .iter()
+        .map(|d| copy::listed(d, str::to_owned))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "PC \u{b7} Swiftly Player",
+            "PC \u{b7} Swiftly Music",
+            "Server",
+            "Tux",
+            "Computer"
+        ]
+    );
+}
+
+#[test]
 fn a_name_that_says_nothing_is_no_name() {
     for nothing in [
         "",
@@ -1133,10 +1311,7 @@ fn a_name_that_says_nothing_is_no_name() {
 #[test]
 fn a_problem_says_whether_the_same_code_a_new_one_or_nothing_helps() {
     use Again::{Never, NewCode, SameCode};
-    let taken = |move_after| Problem::PlaceTaken {
-        since: 1,
-        move_after,
-    };
+    let taken = |move_after| Problem::PlaceTaken { move_after };
     for (problem, again) in [
         (Problem::Unreachable, SameCode),
         (Problem::ProofRefused, SameCode),

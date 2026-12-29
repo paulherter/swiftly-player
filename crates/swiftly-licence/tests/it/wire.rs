@@ -1,6 +1,7 @@
 //! Fields and error words on the wire.
 
 use serde_json::{Value, json};
+use swiftly_licence::device::{DeviceClass, DeviceId};
 use swiftly_licence::wire::{self, Place, Problem, Proof, Refusal};
 
 fn body(r: &wire::Request) -> Value {
@@ -12,11 +13,13 @@ fn one_purchase_is_an_object_more_are_a_list_of_at_most_four() {
     let apple = |n: usize| Proof::Apple {
         transaction: format!("jws-{n}"),
     };
-    let one = body(&wire::approve("ABCD0123", &[apple(0)], false));
+    let one = body(&wire::approve("ABCD0123", &[apple(0)], None));
     assert_eq!(
         one,
-        json!({ "code": "ABCD0123", "proof": { "apple": { "transaction": "jws-0" } }, "move": false })
+        json!({ "code": "ABCD0123", "proof": { "apple": { "transaction": "jws-0" } } })
     );
+    let moved = body(&wire::approve("ABCD0123", &[apple(0)], Some("0a0b")));
+    assert_eq!(moved["replace"], "0a0b");
     let many: Vec<Proof> = (0..6).map(apple).collect();
     let many = body(&wire::devices(&many));
     assert_eq!(many["proof"].as_array().map(Vec::len), Some(4));
@@ -67,11 +70,8 @@ fn every_error_word_has_its_meaning() {
         (403, json!({"error": "used"}), Problem::CodeUsed),
         (
             403,
-            json!({"error": "seat_taken", "since": 5, "move_after": null}),
-            Problem::PlaceTaken {
-                since: 5,
-                move_after: None,
-            },
+            json!({"error": "seat_taken", "move_after": null}),
+            Problem::PlaceTaken { move_after: None },
         ),
         (
             403,
@@ -156,7 +156,7 @@ fn printing_a_request_shows_neither_purchase_nor_code() {
         &[Proof::Apple {
             transaction: "secret".into(),
         }],
-        false,
+        None,
     );
     let web = Proof::Web {
         key: "secret".into(),
@@ -195,10 +195,16 @@ fn a_purchase_is_recognised_however_often_the_store_signs_it() {
 
 #[test]
 fn only_a_version_that_takes_no_website_purchase_says_so() {
-    use swiftly_licence::device::{DeviceClass, DeviceId};
     let id = DeviceId::from_bytes([1; 16]).unwrap();
     let said = |accepts| {
-        body(&wire::open(&id, DeviceClass::AndroidTv, accepts, None))["accepts_web"].clone()
+        body(&wire::open(
+            &id,
+            DeviceClass::AndroidTv,
+            Default::default(),
+            accepts,
+            None,
+        ))["accepts_web"]
+            .clone()
     };
     assert_eq!(said(true), Value::Null);
     assert_eq!(said(false), json!(false));
@@ -206,11 +212,48 @@ fn only_a_version_that_takes_no_website_purchase_says_so() {
 
 #[test]
 fn a_device_without_a_name_sends_no_field_for_it() {
-    use swiftly_licence::device::{DeviceClass, DeviceId};
     let id = DeviceId::from_bytes([1; 16]).unwrap();
-    let said = |name| body(&wire::open(&id, DeviceClass::Android, true, name));
+    let said = |name| {
+        body(&wire::open(
+            &id,
+            DeviceClass::Android,
+            Default::default(),
+            true,
+            name,
+        ))
+    };
     assert!(said(None).as_object().unwrap().get("name").is_none());
-    let named = wire::open(&id, DeviceClass::Android, true, Some("Galaxy Tab S9"));
+    let named = wire::open(
+        &id,
+        DeviceClass::Android,
+        Default::default(),
+        true,
+        Some("Galaxy Tab S9"),
+    );
     assert_eq!(body(&named)["name"], "Galaxy Tab S9");
     assert!(!format!("{named:?}").contains("Galaxy"), "never in a log");
+}
+
+#[test]
+fn an_app_says_who_asks_only_when_it_is_not_the_player_from_a_store() {
+    use wire::{Asker, AskingApp};
+    let id = DeviceId::from_bytes([1; 16]).unwrap();
+    let said = |app, from_store| {
+        let b = body(&wire::open(
+            &id,
+            DeviceClass::Mac,
+            Asker { app, from_store },
+            true,
+            None,
+        ));
+        (b["app"].clone(), b["store"].clone())
+    };
+    use serde_json::{Value, json};
+    assert_eq!(said(AskingApp::Player, true), (Value::Null, Value::Null));
+    assert_eq!(said(AskingApp::Player, false), (Value::Null, json!(false)));
+    assert_eq!(said(AskingApp::Music, true), (json!("music"), Value::Null));
+    assert_eq!(
+        said(AskingApp::Engine, true),
+        (json!("engine"), Value::Null)
+    );
 }

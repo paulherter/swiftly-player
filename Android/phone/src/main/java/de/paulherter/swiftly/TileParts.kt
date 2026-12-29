@@ -15,6 +15,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.SwiftlyMenuEntry
 import de.paulherter.swiftly.design.parts.SwiftlyPressMenu
 import de.paulherter.swiftly.design.parts.SwiftlyPressMenuShape
@@ -52,8 +53,14 @@ fun tilePressMenu(request: TileMenuRequest): SwiftlyPressMenu? {
     // The lifted card is the one iOS shows (`TitlePreviewPane`): the picture larger, the title and the quiet line under it.
     return SwiftlyPressMenu(if (request.landscape) SwiftlyPressMenuShape.Wide else SwiftlyPressMenuShape.Tile,
                             preview = { TileMenuPreview(request) }) {
-        tileMenuEntries(actions.app, request).map { (value, text, glyph) ->
-            SwiftlyMenuEntry(text, tileMenuSymbol(value, glyph)) { tileMenuAct(actions.app, request, value, actions.open) }
+        de.paulherter.swiftly.tv.foldPlayOn(tileMenuEntries(actions.app, request)).map { (value, text, glyph) ->
+            // The devices in reach stand behind one "Abspielen auf …" (iOS: a menu inside the menu), each with its bare name.
+            val devices = if (value != de.paulherter.swiftly.tv.PLAY_ON_GROUP) emptyList() else actions.app.playTargets.value.map { device ->
+                SwiftlyMenuEntry(device.name, "tv") { tileMenuAct(actions.app, request, PLAY_ON_PREFIX + device.deviceID, actions.open) }
+            }
+            // The chevron already says that more follows; with larger text the dots would stand alone in a second line.
+            val label = if (devices.isEmpty()) text else text.removeSuffix("…").trimEnd()
+            SwiftlyMenuEntry(label, tileMenuSymbol(value, glyph), children = devices) { tileMenuAct(actions.app, request, value, actions.open) }
         }
     }
 }
@@ -62,6 +69,7 @@ fun tilePressMenu(request: TileMenuRequest): SwiftlyPressMenu? {
 private fun tileMenuSymbol(value: String, glyph: Glyph): String = when {
     value == "ungesehen" -> "eye.slash"
     glyph == Glyph.Play -> "play.fill"
+    glyph == Glyph.Rewind -> "gobackward"
     glyph == Glyph.Info -> "info.circle"
     glyph == Glyph.CheckmarkCircle -> "checkmark.circle"
     glyph == Glyph.LoadCircle -> "arrow.down.circle"
@@ -103,7 +111,7 @@ private fun TileMenuPreview(w: TileMenuRequest) {
     val imageHeight = if (w.landscape) width * 9f / 16f else width * 3f / 2f
     androidx.compose.foundation.layout.Column(Modifier.width(width).background(Theme.raised)) {
         TileMenuPicture(w.image, width, imageHeight)
-        androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+        androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = SwiftlyTokens.Spacing.md.dp),
                                                   verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(3.dp)) {
             androidx.compose.material3.Text(w.name, style = Theme.listTitle, color = Theme.font, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)

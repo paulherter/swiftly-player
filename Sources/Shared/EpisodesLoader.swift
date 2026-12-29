@@ -81,3 +81,13 @@ final class EpisodesLoader {
         if let season { SeriesCache.shared.remember(series) { $0.episodes[season] = loaded } }
     }
 }
+
+extension Item {
+    /// A season's name as the series page says it (`season_name` in the core): "Staffel N" whenever it has a number, the
+    /// server's own name only for specials and unnumbered seasons. Jellyfin passes TMDB's season titles ("Only Murders in
+    /// London" for season 6), which read as a different show.
+    var shownSeasonName: String {
+        if let indexNumber, indexNumber > 0 { return String(localized: "Staffel \(indexNumber)") }
+        return name
+    }
+}

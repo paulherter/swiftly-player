@@ -79,6 +79,8 @@ pub enum DesktopPackage {
     Windows,
     /// A `.deb`, a `.rpm` or the Linux tarball.
     Linux,
+    /// The disk image of the Mac app that does not come from the App Store.
+    Mac,
 }
 
 impl DesktopPackage {
@@ -87,6 +89,7 @@ impl DesktopPackage {
         let name = name.to_lowercase();
         match self {
             DesktopPackage::Windows => name.ends_with("-setup.exe"),
+            DesktopPackage::Mac => name.ends_with(".dmg"),
             DesktopPackage::Linux => {
                 name.ends_with(".deb")
                     || name.ends_with(".rpm")

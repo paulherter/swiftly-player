@@ -260,6 +260,9 @@ pub(crate) fn build_plex_client<T: HttpTransport + 'static>(
     host: &Host,
     account: &AccountRef,
 ) -> Result<Plex<T>, ErrorKind> {
+    if let Some(cache) = &host.cache {
+        cache.note_client(account);
+    }
     let base = Url::parse(&account.base_url).map_err(|_| ErrorKind::InvalidServerUrl)?;
     if !matches!(base.scheme(), "http" | "https") {
         return Err(ErrorKind::InvalidServerUrl);

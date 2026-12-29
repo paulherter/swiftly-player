@@ -21,6 +21,6 @@ pub mod value;
 
 pub use key::{Key, KeyInfo, Scope, SettingValue, jellyfin_server, plex_server, server_key};
 pub use protect::{MARK, ProtectedPlace, ProtectedRead};
-pub use settings::Settings;
+pub use settings::{Settings, automatic_subtitles};
 pub use store::{JsonFileStore, KeyValueStore, MemoryStore, Recovered, StoreError};
 pub use value::{Value, ValueType};

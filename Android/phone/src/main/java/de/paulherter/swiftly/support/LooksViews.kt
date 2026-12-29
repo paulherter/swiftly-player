@@ -471,7 +471,9 @@ internal fun whatsNewGlyph(symbol: String): Glyph = when {
     symbol.startsWith("paintpalette") -> Glyph.Palette
     symbol.startsWith("sparkle") -> Glyph.Funkeln
     symbol.startsWith("plus") -> Glyph.PlusCircle
+    symbol.startsWith("play.tv") -> Glyph.PlayTv
     symbol.startsWith("play") -> Glyph.PlayRectangle
+    symbol.startsWith("goforward") -> Glyph.FastForward
     symbol.startsWith("line.3") -> Glyph.Filter
     symbol.startsWith("trash") -> Glyph.Papierkorb
     else -> Glyph.Checkmark
@@ -487,12 +489,12 @@ fun LooksWatcher(app: SwiftlyApplication, startBare: Boolean) {
     if (app.isTv) return
     val context = LocalContext.current
     // The effect restarts (and its quiet seconds with it) whenever the person leaves or returns to a bare Start.
-    val idle = app.play.value == null && startBare
+    val idle = app.play.value == null && !app.looks.pickerOpen.value && startBare
     LaunchedEffect(idle) {
         if (!idle) return@LaunchedEffect
         delay(3_000)
         val looks = app.looks
-        if (app.play.value != null || app.sheet.value != null || looks.askedThisSession) return@LaunchedEffect
+        if (app.play.value != null || app.sheet.value != null || looks.pickerOpen.value || looks.askedThisSession) return@LaunchedEffect
         val version = BuildConfig.VERSION_NAME
         val entry = looks.whatsNewEntry(context, version)
         when (looks.whatsNewDecision(version, entry != null)) {

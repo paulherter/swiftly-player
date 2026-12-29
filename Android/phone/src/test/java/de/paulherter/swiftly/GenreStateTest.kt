@@ -38,6 +38,33 @@ class GenreStateTest {
         assertEquals(99, state.items.size); assertEquals(listOf(0L to 60L, 60L to 60L), server.asked)
     }
 
+    /** A server whose entries in [hidden] are counted but not shown (series without episodes, F-598). */
+    private fun hiding(size: Int, hidden: LongRange, asked: MutableList<Pair<Long, Long>>) = GenreState { since, count ->
+        asked += since to count
+        (since until minOf(since + count, size.toLong())).filter { it !in hidden }
+            .joinToString(",", """{"titel":[""", """],"gesamt":$size}""") { """{"id":"t$it","row_key":"t$it","titel":"T$it","typ":"Series","markenzahl":0}""" }
+    }
+
+    @Test fun aHiddenFirstPageBringsTheNextOneAlong() = runBlocking {
+        val asked = ArrayList<Pair<Long, Long>>(); val state = hiding(200, 0L..59L, asked)
+        state.load()
+        assertEquals(60, state.items.size); assertTrue(state.stillMorePresent)
+        assertEquals(listOf(0L to 60L, 60L to 60L), asked)
+    }
+
+    @Test fun aHiddenPageInTheMiddleIsPassedOver() = runBlocking {
+        val asked = ArrayList<Pair<Long, Long>>(); val state = hiding(200, 60L..119L, asked)
+        state.load(); state.loadMore()
+        assertEquals(120, state.items.size)
+    }
+
+    @Test fun aGenreOfHiddenTitlesOnlyEnds() = runBlocking {
+        val asked = ArrayList<Pair<Long, Long>>(); val state = hiding(200, 0L..199L, asked)
+        state.load()
+        assertTrue(state.items.isEmpty()); assertFalse(state.stillMorePresent); assertFalse(state.loads)
+        assertEquals(listOf(0L to 60L, 60L to 60L, 120L to 60L, 180L to 300L), asked)
+    }
+
     @Test fun tryingAgainLoadsAfterAFailure() = runBlocking {
         val server = Server(5).apply { down = true }; val state = GenreState(server::page)
         state.load(); assertTrue(state.disrupted); assertFalse(state.loads)

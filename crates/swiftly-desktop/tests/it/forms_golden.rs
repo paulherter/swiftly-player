@@ -19,8 +19,8 @@ const FRAME_MS: f64 = 1000.0 / 60.0;
 // measured 2026-11-13 on macOS against the Linux goldens, 0.001-0.010 % of the pixels differ by up to 13 levels, all on
 // icon edges (plug, chevrons, search glass, clock), never on text or fills. So on macOS a difference above 2 levels may
 // touch at most 0.05 % of the pixels and none may exceed 16 levels (a real layout change moves far more pixels and
-// fails). Other systems keep the 12 level tolerance (seen: up to 10 levels from font hinting) without a pixel limit.
-const TOLERANCE: u8 = if cfg!(target_os = "macos") { 16 } else { 12 };
+// fails). Other systems allow 2 levels.
+const TOLERANCE: u8 = if cfg!(target_os = "macos") { 16 } else { 2 };
 const MAC_PIXEL_SHARE: f64 = 0.0005;
 
 struct Form {
@@ -257,91 +257,92 @@ fn forms_frames_tv() {
     scenes(&TV);
 }
 
-/// How many pixels of the edge at `x0` (going right by `step`) the fill leaves free in the pixel row `y`.
-fn free_at_edge(img: &RgbaImage, x0: usize, step: isize, y: usize, under: f64, fill: f64) -> f64 {
-    (0..50)
-        .map(|i| {
-            let x = x0.checked_add_signed(i * step).unwrap_or_default();
-            let v = f64::from(img.pixels[(y * img.width + x) * 4]);
-            1.0 - ((v - under) / (fill - under)).clamp(0.0, 1.0)
-        })
-        .sum()
-}
-
-/// The chosen row in the profile's list is round at both ends wherever it stands, without an inset. The numbers are measured on
-/// the Mac app's pictures (`gleich/mac/v35-startseite`, `v31-wiedergabe`, `v34-aussehen`, `v37-server`, 2 pixels per point):
-/// free pixels at the edge, counted from the row's bottom, and the same from its top.
+/// The chosen area of the settings window is round like the Mac app's and stands where it stands there. The numbers are measured
+/// on the Mac app's pictures of 28.12. (`paul27-klick-fenster3-wa/w1-konto`, `w2-startseite`, `w3-wiedergabe`, `w7-hilfe`: 1440 x 900
+/// points drawn at 0.88, 2 pixels per point): free pixels at the edge, counted from the row's bottom and from its top.
 #[test]
 fn the_chosen_profile_row_has_the_corner_of_the_mac_app() {
-    const MAC: [(usize, f64); 8] = [
-        (4, 24.8),
-        (8, 18.0),
-        (12, 13.4),
-        (16, 9.7),
-        (20, 6.9),
-        (24, 4.9),
-        (28, 3.2),
-        (40, 0.8),
+    const MAC: [(usize, f64); 7] = [
+        (2, 8.9),
+        (4, 6.1),
+        (6, 4.3),
+        (8, 2.9),
+        (10, 2.0),
+        (12, 1.3),
+        (16, 0.8),
     ];
+    const SCALE: f32 = 1.76;
     let form = Form {
         name: "desktop",
-        size_pt: (1440.0, 900.0),
-        scale: 2.0,
+        size_pt: (2880.0 / SCALE, 1800.0 / SCALE),
+        scale: SCALE,
         idiom: Idiom::Desktop,
     };
-    let mut tops = Vec::new();
-    for page in ["presentation", "playback", "tiles", "general"] {
-        let mut s = SettingsScreen::new(env(&form), Cx::deterministic(), true);
+    for (area, mac_top) in [
+        ("col:account", 439),
+        ("trow:startseite", 506),
+        ("trow:wiedergabe", 573),
+        ("col:help", 840),
+    ] {
+        let mut s = SettingsScreen::new(env(&form), Cx::deterministic(), false);
         let mut now = 0.0;
-        s.open_page(page);
-        let img = shoot!(s, &mut now, 900.0);
-        let at = |x: usize, y: usize| img.pixels[(y * img.width + x) * 4];
-        // A column between the title and the value.
-        let x = 376;
-        let is_fill = |y: &usize| (34..=42).contains(&at(x, *y));
-        let top = (0..img.height)
-            .find(|y| (*y..y + 40).all(|y| is_fill(&y)))
-            .unwrap_or_default();
-        let end = (top..img.height)
-            .find(|y| !is_fill(y))
-            .unwrap_or(img.height);
-        println!("{page}: {top}..{end}");
+        let _ = shoot!(s, &mut now, 300.0);
+        let [x, y, w, h] = s.frame_of(area).expect(area);
+        s.touch_down(x + w / 2.0, y + h / 2.0, now);
+        s.touch_up(x + w / 2.0, y + h / 2.0, now + 40.0);
+        s.pointer_leave(now + 50.0);
+        let img = shoot!(s, &mut now, 1500.0);
         if let Some(dir) = std::env::var_os("GOLDEN_ACTUAL_DIR") {
-            let _ = img.write_png(&PathBuf::from(dir).join(format!("profil-{page}.png")));
+            let name = area.replace(':', "-");
+            let _ = img.write_png(&PathBuf::from(dir).join(format!("bereich-{name}.png")));
         }
-        // One line of 51 or 52 points; the long server name of the last page takes a second one.
+        let at = |x: usize, y: usize| f64::from(img.pixels[(y * img.width + x) * 4]);
+        // Between the word and the row's end; beside the row the column's own ground.
+        let (column, beside) = (950, 692);
+        let near = (((y + h / 2.0) * SCALE) as usize).min(img.height - 1);
+        let (fill, under) = (at(column, near), at(beside, near));
         assert!(
-            (100..=130).contains(&(end - top)),
-            "{page}: one row, {top}..{end}"
+            fill > under + 10.0,
+            "{area}: it is marked, {fill} on {under}"
         );
-        let (fill, under) = (f64::from(at(x, top + 50)), 19.0);
-        // Without the line of the row above, which lies on the first two pixels.
-        let first = tops.is_empty();
-        let frame_top = if first { top } else { top - 2 };
-        tops.push(top);
-        // The first and the last pixel above `level` in the profile's column (its border stands further right).
-        let edges = |y: usize, level: f64| {
-            let is = |x: &usize| f64::from(at(*x, y)) > level;
-            let left = (0..x).find(is).unwrap_or_default();
-            (left, (x..830).rev().find(is).unwrap_or_default())
+        let half = (fill + under) / 2.0;
+        let up = |y: &usize| at(column, *y) > half;
+        let top = (0..=near).rev().take_while(up).last().unwrap_or(near);
+        let end = (near..img.height).take_while(up).last().unwrap_or(near) + 1;
+        let left = (beside..column).find(|x| at(*x, near) > half).unwrap_or(0);
+        let right = (column..1060)
+            .take_while(|x| at(*x, near) > half)
+            .last()
+            .unwrap_or(0);
+        println!("{area}: {left}..{right}, {top}..{end}, {fill} on {under}");
+        assert!(
+            top.abs_diff(mac_top) <= 1 && (62..=65).contains(&(end - top)),
+            "{area}: {top}..{end}"
+        );
+        assert!(
+            left.abs_diff(701) <= 1 && right.abs_diff(1038) <= 1,
+            "{area}: {left}..{right}"
+        );
+        let free = |x0: usize, step: isize, y: usize| -> f64 {
+            (0..24)
+                .map(|i| {
+                    let v = at(x0.checked_add_signed(i * step).unwrap_or_default(), y);
+                    1.0 - ((v - under) / (fill - under)).clamp(0.0, 1.0)
+                })
+                .sum()
         };
-        let row = edges(top + 50, (fill + under) / 2.0);
-        // The middle of the row below in the same card.
-        let card = edges(end + 50, 14.0);
-        assert_eq!(row, card, "{page}: from edge to edge of the card");
         for (from_edge, want) in MAC {
-            for (x0, step) in [(row.0, 1), (row.1, -1)] {
-                for y in [frame_top + from_edge, end - 1 - from_edge] {
-                    let is = free_at_edge(&img, x0, step, y, under, fill);
+            for (x0, step) in [(left, 1), (right, -1)] {
+                for y in [top + from_edge, end - 1 - from_edge] {
+                    let is = free(x0, step, y);
                     assert!(
-                        (is - want).abs() <= 1.0,
-                        "{page}, {from_edge} px from the end ({x0}, {y}): {is:.1}, on the Mac {want}"
+                        (is - want).abs() <= 1.5,
+                        "{area}, {from_edge} px from the end ({x0}, {y}): {is:.1}, on the Mac {want}"
                     );
                 }
             }
         }
     }
-    assert!(tops.is_sorted(), "four different rows: {tops:?}");
 }
 
 #[test]

@@ -49,6 +49,26 @@ internal suspend fun readUpTo(reach: Long, page: suspend (since: Long, count: Lo
     return found.distinctBy { it.id } to total
 }
 
+/** What [readOn] brought: the new titles, the list's total and where the server goes on. */
+internal class ReadOn(val tiles: List<GridTile>, val total: Int, val next: Long)
+
+/**
+ * The next page from [since], and further ones while a page shows nothing that is not [known] yet: the core hides series without
+ * episodes, and without a new tile nothing asks for more (F-598). At most forty at once; the next request goes on from there.
+ */
+internal suspend fun readOn(since: Long, count: Long, known: Set<String>, page: suspend (since: Long, count: Long) -> Pair<List<GridTile>, Int>): ReadOn {
+    var at = since; var size = count
+    repeat(40) { round ->
+        val (new, total) = page(at, size)
+        at += size
+        val fresh = new.filter { it.id !in known }.distinctBy { it.id }
+        if (fresh.isNotEmpty() || at >= total || round == 39) return ReadOn(fresh, total, at)
+        // A long hidden stretch is crossed in larger steps.
+        size = if (round == 0) 60L else 300L
+    }
+    error("unreachable")
+}
+
 /**
  * A genre's titles page by page (iOS `GenreView.fetch` and `loadMore`), for phone and TV. [fetch] asks for `count` titles from `since`
  * and gets the core's page (`titel`, `gesamt`).
@@ -82,7 +102,13 @@ class GenreState(private val fetch: suspend (since: Long, count: Long) -> String
                 val (new, figure) = readUpTo(reach, ::page)
                 // Another page came in meanwhile: this answer is shorter than what is shown.
                 if (before != retrieved) continue
-                items = new; total = figure; retrieved = reach
+                if (new.isEmpty() && reach < figure) {
+                    val on = readOn(reach, PAGE, emptySet(), ::page)
+                    if (before != retrieved) continue
+                    items = on.tiles; total = on.total; retrieved = on.next
+                } else {
+                    items = new; total = figure; retrieved = reach
+                }
                 break
             }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -98,11 +124,12 @@ class GenreState(private val fetch: suspend (since: Long, count: Long) -> String
         fetching = true
         try {
             val since = retrieved
-            val (new, figure) = page(since, PAGE)
+            val on = readOn(since, PAGE, items.mapTo(HashSet()) { it.id }, ::page)
             if (since != retrieved) return
+            // A reload may have replaced the tiles meanwhile.
             val known = items.mapTo(HashSet()) { it.id }
-            items = items + new.filter { known.add(it.id) }
-            total = figure; retrieved = since + PAGE
+            items = items + on.tiles.filter { known.add(it.id) }
+            total = on.total; retrieved = on.next
         } catch (e: CancellationException) { throw e } catch (_: Exception) {
         } finally { fetching = false }
     }

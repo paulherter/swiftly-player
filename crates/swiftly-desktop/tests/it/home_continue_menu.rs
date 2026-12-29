@@ -80,6 +80,28 @@ fn the_continue_menu_removes_the_title_from_the_row() {
     assert!(!still_there(&s), "the title left the Continue Watching row");
 }
 
+/// F-596: "Von vorn" under "Fortsetzen" starts the begun title at its beginning.
+#[test]
+fn the_continue_menu_starts_a_title_from_the_beginning() {
+    let (mut s, mut now) = home();
+    let rails = s.vm().rails().rails.clone();
+    let row = rails.iter().find(|r| r.kind == RailKind::ContinueWatching);
+    let row = row.expect("the Continue Watching row");
+    let begun = |t: &swiftly_vm::Tile| t.progress.is_some_and(|p| p > 0.0);
+    let i = row.tiles.iter().position(begun).expect("a begun title");
+    let (rail, id) = (row.id.clone(), row.tiles[i].id.clone());
+    let _ = swiftly_desktop::desk::take_play_requests();
+    assert!(right_click(&mut s, &mut now, &rail, i));
+    // The rows: "Fortsetzen", "Von vorn".
+    for key in [MenuKey::Down, MenuKey::Down, MenuKey::Enter] {
+        now += STEP;
+        s.menu_key(key, now);
+    }
+    assert!(!s.menu_open());
+    assert!(s.take_resumed().is_empty(), "not from the saved position");
+    assert_eq!(swiftly_desktop::desk::take_play_requests(), [(id, 0.0)]);
+}
+
 #[test]
 fn the_same_title_in_another_row_has_no_remove_entry() {
     let (mut s, mut now) = home();

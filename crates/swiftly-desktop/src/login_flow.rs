@@ -84,12 +84,14 @@ const COL: f32 = 420.0;
 /// The row of the back button with the title bar above it (measured on the Mac picture: the first slot stands at 176.7, the
 /// form's 96 under this row).
 const HEADER: f32 = 80.7;
-/// The same row in the profile's right column, in points of the window: down to the foot of the big title
-/// ([`forms::column_head`]), without one the window's title bar (32) and a row of 44.
+/// The same row on a page of the settings window: down to the foot of its head ([`forms::column_head`]), without a title the
+/// round buttons alone.
 const COVER_HEADER: f32 = forms::COLUMN_BODY_TOP - 16.0;
-const COVER_BARE_HEADER: f32 = 76.0;
+const COVER_BARE_HEADER: f32 = forms::COLUMN_BODY_TOP;
 /// The air above the first slot (`Subpage(form:)`, wide).
 const FORM_TOP: f32 = 96.0;
+/// The line an empty heading of a group keeps.
+const EMPTY_HEADING: f32 = 17.0;
 /// Height of the slot at the top of every page (`LoginSlot`).
 const SLOT: f32 = 112.0;
 /// `Radius.field`: fields and the cells of codes and PINs.
@@ -535,7 +537,7 @@ fn server_card(
         Alignment::LEADING,
     )
     .background(
-        Node::rect(paint(color::SURFACE_CONTROL), 26.0),
+        Node::rect(paint(color::SURFACE_CONTROL), swiftly_ui::corner::CARD),
         Alignment::CENTER,
     )
 }
@@ -546,7 +548,7 @@ fn status_card(cx: &Cx, icons: &Icons, symbol: &str, head: &str, cause: Option<&
         .node(symbol, 22.0, true, paint(color::TEXT_SECONDARY))
         .frame(Some(52.0), Some(52.0), Alignment::CENTER)
         .background(
-            Node::rect(paint(color::SURFACE_RAISED), 26.0),
+            Node::rect(paint(color::SURFACE_RAISED), swiftly_ui::corner::CARD),
             Alignment::CENTER,
         );
     let start =
@@ -565,7 +567,7 @@ fn status_card(cx: &Cx, icons: &Icons, symbol: &str, head: &str, cause: Option<&
         Alignment::LEADING,
     )
     .background(
-        Node::rect(paint(color::SURFACE_GROUP), 26.0),
+        Node::rect(paint(color::SURFACE_GROUP), swiftly_ui::corner::CARD),
         Alignment::CENTER,
     )
 }
@@ -621,10 +623,10 @@ pub(crate) fn secondary(
         Alignment::CENTER,
     )
     .background(
-        Node::rect(paint(color::SURFACE_CONTROL), 12.0),
+        Node::rect(paint(color::SURFACE_CONTROL), swiftly_ui::corner::CONTROL),
         Alignment::CENTER,
     );
-    forms::tappable(n, f, key, 12.0)
+    forms::tappable(n, f, key, swiftly_ui::corner::CONTROL)
 }
 
 fn cat_title(cx: &Cx, s: &str) -> Node {
@@ -633,7 +635,7 @@ fn cat_title(cx: &Cx, s: &str) -> Node {
         cx,
         s,
         swiftly_design::TextStyle {
-            size: 28.0,
+            size: swiftly_design::tokens_generated::desktop::TEXT_TITLE_SUBPAGE.size,
             weight: 700,
             tracking: -0.4,
             uppercase: false,
@@ -794,7 +796,7 @@ pub(crate) fn cat_primary(cx: &Cx, f: &Fm, key: &str, label: &str, enabled: bool
             cx,
             label,
             swiftly_design::TextStyle {
-                size: 17.0,
+                size: swiftly_design::tokens_generated::desktop::TEXT_HEADING_CATEGORY.size,
                 weight: 600,
                 tracking: 0.15,
                 uppercase: false,
@@ -929,7 +931,7 @@ fn frame(cx: &Cx, icons: &Icons, f: &Fm, env: &Env, p: Page, cover: bool) -> Nod
     let mut page = crate::home::fill_frame(scroll, Alignment::TOP_LEADING);
     if let (Some(title), true) = (p.title, cover) {
         page = page.overlay(
-            forms::column_head(cx, icons, f, env.size.w, title, p.back),
+            forms::column_head(cx, icons, f, env.size.w, title, p.back, None),
             Alignment::TOP_LEADING,
         );
     } else if let Some(title) = p.title {
@@ -951,7 +953,7 @@ fn frame(cx: &Cx, icons: &Icons, f: &Fm, env: &Env, p: Page, cover: bool) -> Nod
     // `SwiftlyPending.chevronOptical` (1.5) left of the disc's centre (measured on the Mac picture).
     if p.back && cover {
         if p.title.is_none() {
-            let btn = forms::glass_disc(icons, f, false, "back").padding(ins(34.0, 18.0, 0.0, 0.0));
+            let btn = forms::glass_disc(icons, f, false, "back").padding(ins(8.0, 14.0, 0.0, 0.0));
             page = page.overlay(btn, Alignment::TOP_LEADING);
         }
     } else if p.back {
@@ -976,7 +978,7 @@ fn frame(cx: &Cx, icons: &Icons, f: &Fm, env: &Env, p: Page, cover: bool) -> Nod
         page = page.overlay(btn, Alignment::TOP_LEADING);
     }
     if cover {
-        page = forms::column_close(page, icons, f);
+        page = forms::column_close(page, icons);
     }
     let glow = crate::look_glow::Glow {
         tone: crate::look_glow::accent().rgba8 >> 8,
@@ -1407,7 +1409,7 @@ fn ask(cx: &Cx, icons: &Icons, f: &Fm, env: &Env, s: &LoginFlowState) -> Node {
         .padding(ins(22.0, 22.0, 22.0, 22.0))
         .frame(Some(320.0), None, Alignment::CENTER)
         .background(
-            Node::rect(paint(color::SURFACE_CONTROL), 26.0),
+            Node::rect(paint(color::SURFACE_CONTROL), swiftly_ui::corner::CARD),
             Alignment::CENTER,
         );
     // The page under the question takes no tap.
@@ -1986,8 +1988,7 @@ fn plex(cx: &Cx, icons: &Icons, f: &Fm, v: &FlowView) -> Page {
                 })
                 .collect();
             // `SettingGroup(title: "")`: the empty heading keeps its line and the gap under it.
-            let above =
-                GROUP_MARGIN + crate::settings_screen::EMPTY_HEADING + forms::mac::TITLE_BOTTOM;
+            let above = GROUP_MARGIN + EMPTY_HEADING + forms::mac::TITLE_BOTTOM;
             b.push(top(group(cx, f, "", above, rows), BLOCK));
         }
         _ => b.push(top(ring(icons, v.ring, color::TEXT_PRIMARY), BLOCK)),

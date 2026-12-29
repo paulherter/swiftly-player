@@ -95,6 +95,8 @@ fun moveServerKeys(
     val time = seerrSessionTimeSlot(new, account.userName)
     app.remove(time)
     app.carry(seerrSessionTimeSlot(old, account.userName), time)
+    app.remove(seerrOwnAccountSlot(new, account.userName))
+    app.carry(seerrOwnAccountSlot(old, account.userName), seerrOwnAccountSlot(new, account.userName))
     // The core's names: `move_refused_slot`, `live_offer_scope`.
     val refused = { server: String -> "seerrMoveRefused|$server|" + account.userName.trim().lowercase() }
     core.remove(refused(new))

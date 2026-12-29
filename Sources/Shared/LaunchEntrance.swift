@@ -3,6 +3,7 @@ import SwiftlyDesign
 #if os(iOS)
 import CoreImage
 import UIKit
+import struct SwiftlyCore.StartPictures
 #endif
 
 // **"Wer schaut?" -> Start, the entrance** (v3 timeline: Design-Arbeit/player/start-animation/v3/index.html, BEWEGUNG.md).
@@ -193,24 +194,13 @@ struct LaunchChrome: ViewModifier {
     }
 }
 
-/// A few pictures of the Start page, kept on the device for the launch picker's ground.
-@MainActor enum StartPictures {
-    private static let key = "start.driftPictures"
-    static var urls: [URL] {
-        get { (UserDefaults.standard.stringArray(forKey: key) ?? []).compactMap { URL(string: $0) } }
-        set {
-            let text = newValue.map(\.absoluteString)
-            if text != UserDefaults.standard.stringArray(forKey: key) { UserDefaults.standard.set(text, forKey: key) }
-        }
-    }
-}
-
 #if os(iOS)
 /// **The picker's ground**: a slow wall of the server's covers (or, with nothing stored, Swiftly colour fields), drawn small
 /// ONCE (`LaunchGroundImage`: cells of cached pictures, one wide Gaussian blur, stored as a tiny file so a cold start has it in
 /// the first frame) and kept dark. The view upscales that one image; the only things that move are a slow Core Animation
 /// drift on the render server (`WallDrift`, no per-frame work on the main thread) and the opacity (`out`).
 struct LaunchGround: View {
+    let model: AppModel
     let out: Bool
     let reduce: Bool
     /// The wall and its glow come in with the picker (a fade over the plain ground that the launch screen already shows).
@@ -240,7 +230,8 @@ struct LaunchGround: View {
         // The ground fills the whole screen, the status-bar strip and the Dynamic Island's edge included.
         .ignoresSafeArea(.all, edges: .all)
         .task {
-            let urls = StartPictures.urls
+            let seen = StartPictures.forgotten
+            let urls = model.startPictureURLs
             guard !urls.isEmpty else { return }
             var images: [CGImage] = []
             for url in urls.prefix(LaunchGroundImage.cells) {
@@ -250,7 +241,7 @@ struct LaunchGround: View {
             guard !images.isEmpty else { return }
             let made = await Task.detached(priority: .utility) { LaunchGroundImage.make(images) }.value
             guard let made else { return }
-            LaunchGroundImage.store(made)
+            LaunchGroundImage.store(made, seen: seen)
         }
     }
 }
@@ -316,11 +307,10 @@ enum LaunchGroundImage {
     static let wallOpacity: Double = 0.7
     static let width = 90, height = 192, columns = 3, rows = 4
 
-    private static var file: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("launch-ground-wall.png")
+    @MainActor static func stored() -> UIImage? { UIImage(contentsOfFile: StartPictures.wallFile.path) }
+    @MainActor static func store(_ image: UIImage, seen: Int) {
+        if let data = image.pngData() { StartPictures().keepWall(data, seen: seen) }
     }
-    static func stored() -> UIImage? { UIImage(contentsOfFile: file.path) }
-    static func store(_ image: UIImage) { try? image.pngData()?.write(to: file, options: .atomic) }
 
     /// Nothing stored (no server yet, no pictures, first launch): Swiftly's colour fields under the same blur, made once.
     @MainActor static let fields: UIImage = {

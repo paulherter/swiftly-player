@@ -174,6 +174,23 @@ fn app() -> (Arc<Server>, Arc<Core>, AccountRef) {
     (server, core, account)
 }
 
+/// The chosen quality is for the server's stream; the file on the device plays as it is.
+#[test]
+fn a_file_on_the_device_ignores_the_chosen_quality() {
+    use swiftly_settings::{KeyValueStore, Value};
+    if ran_in_child("a_file_on_the_device_ignores_the_chosen_quality") {
+        return;
+    }
+    let (server, core, _) = app();
+    core.settings
+        .set("immerDirectPlay", Value::Bool(false))
+        .unwrap();
+    core.settings.set("bitratenGrenze", Value::Int(8)).unwrap();
+    let (url, _) = file_start(prepare(&core, "f1", -1.0));
+    assert!(url.starts_with("file:"), "{url}");
+    assert!(!server.asked_for("PlaybackInfo"), "a plan was asked for");
+}
+
 #[test]
 fn a_film_on_the_device_plays_its_file() {
     if ran_in_child("a_film_on_the_device_plays_its_file") {

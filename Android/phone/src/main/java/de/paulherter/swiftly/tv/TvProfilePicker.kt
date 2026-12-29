@@ -54,6 +54,26 @@ internal fun AskAtLaunchRow(app: SwiftlyApplication) {
 }
 
 /**
+ * Asks for the focus until it is [inside], and again whenever it leaves. Not while something lies over the page ([covered]: the crash notice):
+ * the page would take the focus from it, nothing would be lit and OK would press what is hidden.
+ */
+@Composable
+internal fun AskUntilInside(inside: () -> Boolean, covered: Boolean, ask: (tries: Int) -> Unit) {
+    val now = inside()
+    LaunchedEffect(now, covered) {
+        if (now || covered) return@LaunchedEffect
+        delay(TvTheme.focusDeadline)
+        var tries = 0
+        while (!inside() && tries++ < 200) {
+            ask(tries)
+            withFrameNanos { }
+            if (inside()) break
+            delay(TvTheme.focusDeadline)
+        }
+    }
+}
+
+/**
  * **"Wer schaut?"** at cold start. Mirrors `ProfilePicker` (tvOS). Sits above the blurred home page of
  * the last profile (opaque surface below API 31, which has no blur); a press starts the ordinary account switch. Focus from the switch upwards goes
  * back to the avatar that was focused last.
@@ -80,19 +100,10 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
     // below that grabbed focus after it), and nobody asked again: no avatar lit, keys did nothing. Same pattern as `TvStart`.
     var inside by remember { mutableStateOf(false) }
     val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
-    LaunchedEffect(inside) {
-        android.util.Log.i("Swiftly", "[Profilwahl] Fokus im Bild: drin=$inside fenster=${windowInfo.isWindowFocused}")
-        if (inside) return@LaunchedEffect
-        delay(TvTheme.focusDeadline)
-        var tries = 0
-        while (!inside && tries++ < 200) {
-            // One line per request (result + window focus), so a picker without a lit avatar can be read from `adb logcat -s Swiftly`.
-            val result = runCatching { requesters[lastAvatar]?.requestFocus() }
-            android.util.Log.i("Swiftly", "[Profilwahl] Fokusanfrage $tries: ${result.fold({ "ergebnis=$it" }, { "fehler=$it" })} fenster=${windowInfo.isWindowFocused} drin=$inside")
-            withFrameNanos { }
-            if (inside) break
-            delay(TvTheme.focusDeadline)
-        }
+    AskUntilInside({ inside }, covered = LocalFocusLocked.current) { tries ->
+        // One line per request (result + window focus), so a picker without a lit avatar can be read from `adb logcat -s Swiftly`.
+        val result = runCatching { requesters[lastAvatar]?.requestFocus() }
+        android.util.Log.i("Swiftly", "[Profilwahl] Fokusanfrage $tries: ${result.fold({ "ergebnis=$it" }, { "fehler=$it" })} fenster=${windowInfo.isWindowFocused} drin=$inside")
     }
     // The press: the still image lies on top by now, the picker goes away underneath it.
     val backState = remember { AccountSwitchTransition.back }

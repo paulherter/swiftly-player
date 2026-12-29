@@ -1012,6 +1012,10 @@ extension EnvironmentValues {
     /// time rail, status line). The whole ramp stretches, so the blur still has no edge (it runs a little
     /// further down with the content).
     @Entry public var swiftlyTopVeilReach: CGFloat = 0
+    /// **How much further down the blur alone runs than the shade.** The ramp of the blur ends at about 60 percent of the
+    /// veil, the shade at its foot: behind a row of capsules at the header's foot the list would be dark and still sharp.
+    /// With this the blur reaches them and the first row below keeps its light.
+    @Entry public var swiftlyTopVeilBlurReach: CGFloat = 0
     /// **The page this veil belongs to is in front.** A page frame sets it for pages that stay alive behind another one
     /// (the tabs). When it turns true the veil checks its blur again at once (`SwiftlyBlurStackView.heal`).
     @Entry public var swiftlyPageInFront: Bool = true
@@ -1144,6 +1148,7 @@ public struct SwiftlyEdgeBlur: View {
     private let gate = SwiftlyVeilGate.shared
     /// Extra length of the top veil for a page whose header carries more rows (`swiftlyTopVeilReach`).
     @Environment(\.swiftlyTopVeilReach) private var topReach
+    @Environment(\.swiftlyTopVeilBlurReach) private var blurReach
     @Environment(\.swiftlyTopVeilBar) private var bar
     @Environment(\.swiftlyPageInFront) private var front
 
@@ -1197,19 +1202,21 @@ public struct SwiftlyEdgeBlur: View {
     private var top: some View {
         Color.clear
             .overlay(alignment: .top) {
-                ZStack {
+                ZStack(alignment: .top) {
                     // Following the finger the shade is full after a third of the way and the blur grows with the square: fine
                     // under a finger, but faded in by time it read as two things one after the other (Mac: they
                     // have to arrive together). `together` gives both the same share.
                     SwiftlyProgressiveBlur(.top, mode: mode, strength: (together ? strength : strength * strength) * arrival, front: front)
+                        .frame(height: topLength + blurReach)
                     LinearGradient(stops: SwiftlyEdgeFade.gradientStops(.top, tone: tone, underBlur: true, mode: mode),
                                    startPoint: .top, endPoint: .bottom)
+                        .frame(height: topLength)
                         .opacity((together ? strength : min(1, strength * 3)) * arrival)
                 }
                 .animation(arrivalMotion, value: gate.open)
-                .frame(height: topLength)
+                .frame(height: topLength + blurReach, alignment: .top)
                 // A window onto the veil's lower part where the bar is shorter (see `topCut`).
-                .frame(height: max(topLength - topCut, 0), alignment: .bottom)
+                .frame(height: max(topLength + blurReach - topCut, 0), alignment: .bottom)
                 .clipped()
                 #if DEBUG
                 // Proof runs: which bar this veil is measured against (read by the blur walk).

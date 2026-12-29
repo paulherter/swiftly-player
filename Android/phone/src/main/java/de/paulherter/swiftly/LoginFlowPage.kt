@@ -117,6 +117,7 @@ fun LoginFlowPage(app: SwiftlyApplication, entry: LoginFlowEntry, back: () -> Un
         else -> null
     }
     val headers = rememberHeaderRow()
+    LaunchedEffect(run.headersLeft) { if (run.headersLeft > 0) headers.clear() }
     val page = LoginPageContext(app, run, s, send, chromeTitle, headers, if (canGoBack && !firstWelcome) ({ leave() }) else null)
     when (s.step) {
         LoginFlowStep.WELCOME -> page.Welcome(firstWelcome, unreadable)

@@ -5,7 +5,7 @@ package de.paulherter.swiftly.design
 
 @Suppress("unused", "ObjectPropertyName")
 object SwiftlyTokens {
-    val sourceSHA256 = "67b01c87751314bc6a30534a9d093635798f80e4a6fa5cf5350e7aa76ba72945"
+    val sourceSHA256 = "d011447ce6e501ef99ebf0a5f08b6a70ffd74669bb0de598c75f99c67b90f184"
     val fontFamily = "Onest"
     object Colors {
         val surfaceBase = ColorToken(light = 0x0A0A0B, dark = 0x0A0A0B, alpha = 1.0f)
@@ -84,6 +84,20 @@ object SwiftlyTokens {
         val groundZoomHold = ColorToken(light = 0x101010, dark = 0x101010, alpha = 1.0f)
         val buttonProgressTrack = ColorToken(light = 0x000000, dark = 0x000000, alpha = 0.08f)
         val focusTvColumn = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.18f)
+        val playerSheetFillQuiet = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.1f)
+        val playerSheetFillSelected = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.18f)
+        val playerSheetCaption = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.55f)
+        val playerSheetDim = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.6f)
+        val playerTitleSub = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.72f)
+        val playerSheetSegmentInk = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.78f)
+        val playerTileGround = ColorToken(light = 0x222222, dark = 0x222222, alpha = 1.0f)
+        val playerNextPillFill = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.62f)
+        val playerSkipLit = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.92f)
+        val playerInkOnWhite = ColorToken(light = 0x111111, dark = 0x111111, alpha = 1.0f)
+        val playerTileTrack = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.35f)
+        val launchField1 = ColorToken(light = 0x404CB3, dark = 0x404CB3, alpha = 1.0f)
+        val launchField2 = ColorToken(light = 0x8C388C, dark = 0x8C388C, alpha = 1.0f)
+        val launchField3 = ColorToken(light = 0x26808C, dark = 0x26808C, alpha = 1.0f)
     }
     object TypeScale {
         val titlePerson = TypeToken(size = 34.0f, weight = TypeWeight.Bold, tracking = -0.72f, lineHeight = 37.0f)
@@ -280,8 +294,6 @@ object SwiftlyTokens {
         val headerShadeHeight = 16.0f
         val sidebarIpad = 220.0f
         val playerIconStroke = 2.0f
-        val playGlyphInset = 1.0f
-        val playGlyphStroke = 2.0f
         val edgeHairline = 0.5f
         val edgeLine = 1.0f
         val playerLabelPadV = 3.0f
@@ -684,7 +696,9 @@ object SwiftlyPending {
     val trackTouched = 8.0f
     val typeCapFixedHeight = 1.6f /* font scale of accessibility1 */
     val pickSettleTravel = 16.0f
-    val chevronOptical = 1.5f
+    val chevronOptical = 0.0f
+    val macHovered = 0.05f
+    val macPressed = -0.08f
     val shareOptical = 1.5f
     val playerTitleGap = 2.0f
     val pickFadeDelay = 0.1f
@@ -722,7 +736,9 @@ object SwiftlyPending {
     val scrimBandBottom = ColorToken(light = SwiftlyTokens.Colors.surfaceOverlay.light, dark = SwiftlyTokens.Colors.surfaceOverlay.dark, alpha = 0.62f)
     val scrimBandHold = 0.45f
     val scrimBandKnee = 0.55f
-    val chipSelectedOnPicture = ColorToken(light = SwiftlyTokens.Colors.surfaceSelected.light, dark = SwiftlyTokens.Colors.surfaceSelected.dark, alpha = 0.18f)
+    val chipSelectedOnPicture = ColorToken(light = SwiftlyTokens.Colors.surfaceSelected.light, dark = SwiftlyTokens.Colors.surfaceSelected.dark, alpha = 0.24f)
+    val miniGlassChosen = ColorToken(light = SwiftlyTokens.Colors.baseWhite.light, dark = SwiftlyTokens.Colors.baseWhite.dark, alpha = 0.09f)
+    val miniGlassHover = ColorToken(light = SwiftlyTokens.Colors.baseWhite.light, dark = SwiftlyTokens.Colors.baseWhite.dark, alpha = 0.05f)
     val layerColumn = 210.0f
     val layerColumnPad = 260.0f
     val layerColumnGap = 40.0f
@@ -782,17 +798,17 @@ object SwiftlyPending {
     val playerSheetHint = TypeToken(size = 12.0f * sheetTV, weight = TypeWeight.Regular, tracking = 0.0f, lineHeight = 16.0f * sheetTV)
     val tvChannelName = TypeToken(size = 9.0f * sheetTV, weight = TypeWeight.Semibold, tracking = 0.0f, lineHeight = 11.0f * sheetTV)
     val tvSkipLabel = TypeToken(size = 14.0f * sheetTV, weight = TypeWeight.Semibold, tracking = 0.0f, lineHeight = 17.0f * sheetTV)
-    val playerSheetFillQuiet = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.10f)
-    val playerSheetFillSelected = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.18f)
-    val playerSheetCaption = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.55f)
-    val playerSheetDim = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.60f)
-    val playerTitleSub = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.72f)
-    val playerSheetSegmentInk = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.78f)
+    val playerSheetFillQuiet = SwiftlyTokens.Colors.playerSheetFillQuiet
+    val playerSheetFillSelected = SwiftlyTokens.Colors.playerSheetFillSelected
+    val playerSheetCaption = SwiftlyTokens.Colors.playerSheetCaption
+    val playerSheetDim = SwiftlyTokens.Colors.playerSheetDim
+    val playerTitleSub = SwiftlyTokens.Colors.playerTitleSub
+    val playerSheetSegmentInk = SwiftlyTokens.Colors.playerSheetSegmentInk
     val playerTileWidth = 162.0f
     val playerTileHeight = 91.0f
     val playerTileRadius = 12.0f
     val playerTileGap = 12.0f
-    val playerTileGround = ColorToken(light = 0x222222, dark = 0x222222, alpha = 1.0f)
+    val playerTileGround = SwiftlyTokens.Colors.playerTileGround
     val playerTileName = TypeToken(size = 13.0f, weight = TypeWeight.Semibold, tracking = 0.0f, lineHeight = 16.0f)
     val playerTileNow = TypeToken(size = 11.0f, weight = TypeWeight.Bold, tracking = 0.0f, lineHeight = 16.0f)
     val playerNextWidth = 340.0f
@@ -804,8 +820,8 @@ object SwiftlyPending {
     val playerNextKicker = TypeToken(size = 12.0f, weight = TypeWeight.Semibold, tracking = 0.0f, lineHeight = 16.0f)
     val playerNextTitle = TypeToken(size = 15.0f, weight = TypeWeight.Semibold, tracking = 0.0f, lineHeight = 20.0f)
     val playerNextPill = TypeToken(size = 15.0f, weight = TypeWeight.Semibold, tracking = 0.0f, lineHeight = 20.0f)
-    val playerNextPillFill = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.62f)
-    val playerSkipLit = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.92f)
+    val playerNextPillFill = SwiftlyTokens.Colors.playerNextPillFill
+    val playerSkipLit = SwiftlyTokens.Colors.playerSkipLit
     val playerSlotRise = 8.0f
     val playerSlotIn = 0.25f
     val playerSlotOut = 0.18f
@@ -814,10 +830,10 @@ object SwiftlyPending {
     val playerChangeDim = 0.5f
     val playerChangeBlur = 4.0f
     val playerChangeHead = 3.0f
-    val playerNextPillInk = ColorToken(light = 0x111111, dark = 0x111111, alpha = 1.0f)
-    val playerTileNowInk = ColorToken(light = 0x111111, dark = 0x111111, alpha = 1.0f)
-    val playerTileWhite = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 1.0f)
-    val playerTileTrack = ColorToken(light = 0xFFFFFF, dark = 0xFFFFFF, alpha = 0.35f)
+    val playerNextPillInk = SwiftlyTokens.Colors.playerInkOnWhite
+    val playerTileNowInk = SwiftlyTokens.Colors.playerInkOnWhite
+    val playerTileWhite = SwiftlyTokens.Colors.baseWhite
+    val playerTileTrack = SwiftlyTokens.Colors.playerTileTrack
     val heroParallaxSpeed = 0.5f
     val heroClipReach = 4000.0f
     val playerHeadSize = 20.0f
@@ -828,8 +844,8 @@ object SwiftlyPending {
     val playerTileNowInset = 10.0f
     val playerStripCaptionGap = 14.0f
     val playerSheetLineGap = 6.0f
-    val launchField1 = ColorToken(light = 0x404CB3, dark = 0x404CB3, alpha = 1.0f)
-    val launchField2 = ColorToken(light = 0x8C388C, dark = 0x8C388C, alpha = 1.0f)
-    val launchField3 = ColorToken(light = 0x26808C, dark = 0x26808C, alpha = 1.0f)
+    val launchField1 = SwiftlyTokens.Colors.launchField1
+    val launchField2 = SwiftlyTokens.Colors.launchField2
+    val launchField3 = SwiftlyTokens.Colors.launchField3
     val launchFlight = MotionToken(response = 0.5f, damping = 0.825f)
 }

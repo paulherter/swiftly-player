@@ -24,11 +24,11 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.LocalSwiftlyZoomLevel
 import de.paulherter.swiftly.design.parts.SwiftlyZoomDestination
 import de.paulherter.swiftly.design.parts.SwiftlyZoomFlight
@@ -303,7 +303,7 @@ private fun PageLayer(state: PageStackState, page: StackPage, content: @Composab
         Box(Modifier.fillMaxSize().background(Theme.reason).drawWithContent {
             drawContent()
             val shade = if (state.reduce) 0f else UnderShade * (1f - state.uncovered(page))
-            if (shade > 0f) drawRect(Color.Black, alpha = shade)
+            if (shade > 0f) drawRect(SwiftlyTokens.Colors.baseBlack.color, alpha = shade)
         }) {
             CompositionLocalProvider(LocalPageRecede provides recede, LocalSwiftlyZoomLevel provides state.level(page)) {
                 state.holder.SaveableStateProvider(state.key(page)) { content() }

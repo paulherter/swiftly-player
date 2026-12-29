@@ -37,6 +37,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+/** A season's name as tvOS says it (`shownName`): by its number, whatever the server calls it; without one, or for the specials, the server's name. */
+internal fun tvSeasonName(s: Season): String = s.name
+
 /** The server answered and the season has no episodes (tvOS `SeriesView.episodesStrip`, `.empty`): the symbol, the title and "Erneut versuchen". */
 @Composable
 internal fun TvSeasonEmpty(seasons: Boolean, retry: () -> Unit) =
@@ -77,6 +80,8 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
     var descriptionCut by remember(target.id) { mutableStateOf(false) }
     var descriptionOpen by remember(target.id) { mutableStateOf(false) }
 
+    val presses = remember(target.id) { PressedMarks() }
+
     // **The plan arrives later, as on the phone** (`SeriesPage.planLoad`): `Kern.series` does not
     // deliver it, because `PlaybackInfo` takes seconds for a freshly probed file and the whole page
     // would wait. Without this follow-up the Direct Play badge in the header was always off on TV
@@ -104,6 +109,7 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
      * stays.
      */
     suspend fun load() {
+        val begun = presses.loadBegins()
         run.launch { watchers = de.paulherter.swiftly.watchersLoad(app, target.id) }
         running++
         try {
@@ -117,18 +123,19 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
             }
             val alt = s
             // Keep the already known plan until the new one is there, otherwise the badge flickers.
-            val new = if (alt != null && alt.state?.id == hasRead.state?.id)
-                hasRead.copy(planPresent = alt.planPresent, lossless = alt.lossless, method = alt.method, proofStored = alt.proofStored) else hasRead
-            val plan = new.state?.let { st ->
+            val read = if (alt != null && alt.state?.id == hasRead.state?.id)
+                hasRead.keepingSeasons(alt).copy(planPresent = alt.planPresent, lossless = alt.lossless, method = alt.method, proofStored = alt.proofStored) else hasRead.keepingSeasons(alt)
+            val plan = read.state?.let { st ->
                 run.async(Dispatchers.IO) { try { app.rk.plan(st.id).await() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
             }
-            val choice = if (selfSelected && season != null) season else new.selected
+            val choice = if (selfSelected && season != null) season else read.selected
             var episodesFailure: Exception? = null
             val fetched = choice?.let { w ->
-                try { episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(new.id, w).await() }) }
+                try { episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(read.id, w).await() }) }
                 catch (e: CancellationException) { throw e } catch (e: Exception) { episodesFailure = e; null }
             }
             // From here without interruption: everything lands in the same frame.
+            val new = presses.over(read, begun)
             s = new
             app.seriesCache[target.id] = new
             surroundings.similar?.let { similar = it }
@@ -215,6 +222,19 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
     // Android has no shared error source like `AppModel.errorMessage`, hence its own state.
     var message by remember { mutableStateOf<String?>(null) }
 
+    /** Switch first, then ask; if the server says no, only this mark goes back (the page may have loaded meanwhile), and the page says why. */
+    fun press(mark: PageMark, an: Boolean, question: suspend () -> String) {
+        s = s?.marked(mark, an)
+        val press = presses.pressed(mark, an)
+        run.launch {
+            val reason = withContext(Dispatchers.IO) { question() }
+            val now = if (reason.isNotEmpty()) presses.refused(press) else presses.saved(press)
+            s = s?.marked(mark, now)
+            if (reason.isNotEmpty()) message = errorString(reason)
+            app.seriesCache[target.id]?.let { app.seriesCache[target.id] = it.marked(mark, now) }
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         TvSectionPage { a ->
                 // The core's worded parts as one facts line, as tvOS reads it ("2020 · 2 Staffeln · Drama, Krimi"). One season is
@@ -261,12 +281,7 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                                 description = translated("Merkliste"), active = marked == true) {
                             val alt = series ?: return@TvButton
                             val an = de.paulherter.swiftly.watchlistPress(marked) ?: return@TvButton
-                            s = alt.copy(remembered = an)
-                            // Like "Watched": roll back **and report**.
-                            run.launch {
-                                val reason = withContext(Dispatchers.IO) { app.rk.remember(alt.id, an).await() }
-                                if (reason.isNotEmpty()) { s = alt; message = errorString(reason) }
-                            }
+                            press(PageMark.Watchlist, an) { app.rk.remember(alt.id, an).await() }
                         }
                     }
                     // **`TvMoreButton` instead of `app.sheet`**: on tvOS the menu opens directly under the button,
@@ -275,13 +290,7 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                     if (alt != null) {
                         val row = TvRowActions.forSeries(alt.state != null, app.gemeinsam.value.mayCreate)
                         // Watched sits in the row (tvOS: Play, Merkliste, Gesehen, Mehr); Von vorn, Shuffle and Gemeinsam schauen are in Mehr.
-                        val watchedSwap: () -> Unit = {
-                            run.launch {
-                                s = alt.copy(watched = !alt.watched)
-                                val reason = withContext(Dispatchers.IO) { app.rk.watched(alt.id, !alt.watched).await() }
-                                if (reason.isNotEmpty()) { s = alt.copy(watched = alt.watched); message = errorString(reason) }
-                            }
-                        }
+                        val watchedSwap: () -> Unit = { press(PageMark.Watched, !alt.watched) { app.rk.watched(alt.id, !alt.watched).await() } }
                         TvButton(null, if (alt.watched) Glyph.CheckmarkCircleFilled else Glyph.CheckmarkCircle, height = TvTheme.playHeight,
                                 description = translated("Gesehen"), active = alt.watched, perform = watchedSwap)
                         val more = tvMore(app, series = true, planKnown = alt.state != null, begun = alt.state?.resume == true, together = row.together,
@@ -332,11 +341,11 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                         // Always shown, also for one season and before the list is there ("Staffel 1" as fallback): the
                         // button is always a menu and its arrow the core's rule (`SeasonsPart.chevron`), so nothing joins later.
                         if (list.isNotEmpty() || series?.seasonChevron != false) {
-                            val label = list.firstOrNull { it.id == season }?.name ?: list.firstOrNull()?.name ?: translated("Staffel 1")
+                            val label = (list.firstOrNull { it.id == season } ?: list.firstOrNull())?.let(::tvSeasonName) ?: translated("Staffel 1")
                             // The menu opens right below the pill and starts on the current season (as the library's pills do).
                             // The title IS the season button (tvOS `SeriesView`): Down from Play visits it first, then the first episode.
                             if (list.isEmpty()) TvSeasonTitle(label, Modifier.focusRequester(seasonButton), canFocus = true) {}
-                            else TvCapsuleWithPanel(label, null, list.map { Choice(it.id, it.name) }, season.orEmpty(),
+                            else TvCapsuleWithPanel(label, null, list.map { Choice(it.id, tvSeasonName(it)) }, season.orEmpty(),
                                                     seasonTitle = true, canFocus = true, capsule = seasonButton) { w ->
                                 season = w; selfSelected = true
                                 strips.show(app.episodesCache[w].orEmpty())
@@ -377,7 +386,7 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                                     val menu = de.paulherter.swiftly.LocalTileMenu.current
                                     val lengthy: (() -> Unit)? = menu?.let { m -> {
                                         m(de.paulherter.swiftly.TileMenuRequest(f.id, f.name.ifEmpty { f.title }, "Episode",
-                                            f.image, true, f.subline, watchKnown = true, watched = f.watched, started = KernRules.begun(f.since),
+                                            f.image, true, f.subline, resumeSeconds = f.since, watchKnown = true, watched = f.watched, started = KernRules.begun(f.since),
                                             afterwards = { series?.id?.let { sid -> season?.let { st -> run.launch { episodesLoad(sid, st) } } } }))
                                     } }
                                     TvEpisodesTile(f, if (f.id == series?.state?.id) Modifier.focusRequester(resumeTile) else Modifier,

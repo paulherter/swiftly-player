@@ -235,7 +235,7 @@ impl OwnHeaders {
     /// (`ownHeadersSet`, OwnHeaders.swift:128-137).
     pub fn apply(request: &mut HttpRequest) {
         for h in Self::cleaned(&Self::of(&request.url)) {
-            request.set_header(&h.name, &h.value);
+            request.set_own_header(&h.name, &h.value);
         }
     }
 

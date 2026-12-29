@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 swiftly-l10n = { path = "../swiftly-l10n" }
 swiftly-net = { path = "../swiftly-net", default-features = false }
+swiftly-jellyfin = { path = "../swiftly-jellyfin", default-features = false }
 swiftly-model = { path = "../swiftly-model" }
 swiftly-seerr = { path = "../swiftly-seerr" }
 serde = { version = "1", features = ["derive"] }

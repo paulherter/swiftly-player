@@ -226,15 +226,15 @@ struct SeriesView: View {
             // A choice, like the iPad's "Staffel wählen": the check stands before the chosen row only.
             let chosen = seasonList.firstIndex { $0.id == selectedSeason?.id } ?? 0
             ActionPanel(actions: seasonActions, opened: $seasonSelectionOpen, selected: chosen, start: chosen)
-                .transition(.opacity)
+                .transition(.tvPanel)
         }
         .panel(under: moreOpen ? "mehr" : nil) {
             ActionPanel(actions: moreActions, opened: $moreOpen)
-                .transition(.opacity)
+                .transition(.tvPanel)
         }
         .panel(under: devicesOpen ? "mehr" : nil) {
             ActionPanel(actions: deviceActions, opened: $devicesOpen)
-                .transition(.opacity)
+                .transition(.tvPanel)
         }
         .onChange(of: devicesOpen) { _, opened in if !opened { atMoreButton = true } }
         .animation(Theme.motion(SwiftlyMotion.menu), value: devicesOpen)

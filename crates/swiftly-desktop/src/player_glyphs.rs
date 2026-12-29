@@ -131,12 +131,6 @@ fn path(name: &str) -> String {
     match name {
         "fullscreen" => window_arrows(false),
         "fullscreen-exit" => window_arrows(true),
-        "speaker-slash" => {
-            // Cone and body, then the slash cross (muted).
-            "M 4 36 L 24 36 L 54 12 L 54 88 L 24 64 L 4 64 Z ".to_owned()
-                + &bar(66.0, 36.0, 96.0, 64.0, 8.0)
-                + &bar(66.0, 64.0, 96.0, 36.0, 8.0)
-        }
         n if n.starts_with("arc") => arc(n[3..].parse().unwrap_or(0)),
         "play" => "M 22 0 L 100 50 L 22 100 Z".to_owned(),
         "pause" => rect(8.0, 0.0, 38.0, 100.0) + &rect(62.0, 0.0, 92.0, 100.0),
@@ -191,6 +185,8 @@ fn asset_of(name: &str) -> Option<(&'static str, bool)> {
         "expand" => Some(("arrows-out-simple", true)),
         "collapse" => Some(("arrows-in-simple", true)),
         "speaker" => Some(("speaker-high", false)),
+        "speaker-low" => Some(("speaker-low", false)),
+        "speaker-slash" => Some(("speaker-slash", false)),
         "sliders" => Some(("sliders-horizontal", true)),
         "stack" => Some(("stack", true)),
         "list" => Some(("list", true)),

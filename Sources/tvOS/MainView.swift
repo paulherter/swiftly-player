@@ -77,6 +77,8 @@ struct MainView: View {
     /// Live TV: the core's facade for the signed-in account (`nil` until the session exists) and the player on top.
     @State private var live: TVLiveModel?
     @State private var livePlaying = false
+    /// Live TV lost its tab while it was open, maybe under the settings.
+    @State private var liveTab = ClosingTab()
     #if DEBUG
     @State private var liveLicences = false
     /// `-SwiftlyOpenManagement`: the management hub opened by a launch argument for a running-app proof.
@@ -237,7 +239,8 @@ struct MainView: View {
     // was built, but it looked wrong: the bar moved half out of the picture and the gradient
     // went with it, leaving the content at the top unprotected. Allowed is not better.
 
-    var body: some View {
+    /// The frame with what it follows while it stands. Apart from `body`, whose hooks follow: as one chain it no longer type-checks.
+    private var watchedFrame: some View {
         ZStack {
             // The player is a sibling, not a child.
             //
@@ -385,14 +388,24 @@ struct MainView: View {
         .onDisappear { takeover.finish() }
         // u1-4: another account is active: the takeover flow follows (core `rebind`).
         .onChange(of: model.session?.accountKey) { _, _ in
-            // The previous account's "Live TV" leaves with it, not only once the new account's model stands.
+            // The previous account's "Live TV" leaves with it, not only once the new account's model stands: at once, whatever is
+            // open above it belongs to that account too.
+            if section == .live, live?.showsTab == true || liveTab.isGone { section = .start }
             live = nil
             takeover.accountChanged(model)
         }
         .task(id: model.session?.accountKey) { live = TVLiveModel.make(app: model) }
         // Only a tab that was shown and went away sends the page home; a freshly made model starts without
-        // the tab list, which must not undo a jump to Live TV.
-        .onChange(of: live?.showsTab) { was, shown in if was == true, shown != true, section == .live { section = .start } }
+        // the tab list, which must not undo a jump to Live TV. Under an open page it waits for that page to close (F-575).
+        .onChange(of: live?.showsTab) { was, shown in
+            liveTab.changed(from: was, to: shown, open: section == .live)
+            leaveClosedTab()
+        }
+        .onChange(of: paths[section.rawValue].isEmpty) { _, _ in leaveClosedTab() }
+    }
+
+    var body: some View {
+        watchedFrame
         #if DEBUG
         .task { await debugJump() }
         .task {
@@ -483,11 +496,12 @@ struct MainView: View {
             Task { await model.remoteControlEnd() }
             gemeinsam.finish()
         }
-        .onChange(of: section) { _, new in visited.insert(new) }
-        // Switched off while open, the watchlist must not stay on screen without its tab.
-        .onChange(of: model.watchlistShown) { _, shown in
-            if !shown, section == .watchlist { section = .start }
+        .onChange(of: section) { _, new in
+            visited.insert(new)
+            if new != .live { liveTab.left() }
         }
+        // Switched off while open, the watchlist must not stay on screen without its tab.
+        .onChange(of: model.watchlistShown) { _, _ in leaveClosedTab() }
         // the page stack is emptied on account switch.
         //
         // iPhone and iPad empty their `pfade` and the Mac calls `navigator.emptyAll()`; only
@@ -553,6 +567,14 @@ struct MainView: View {
     private var liveInBar: Bool {
         LiveTvTab.shows(active: live?.showsTab ?? false, account: model.session?.accountKey,
                         arriving: AccountSwitchTransition.shared.transition?.account, known: { _ in false })
+    }
+
+    /// The open section lost its tab: on to Start, once no page is open above it. The switches stand in the settings, which open
+    /// above the section one came from.
+    private func leaveClosedTab() {
+        let isRoot = paths[section.rawValue].isEmpty
+        if section == .live, liveTab.givesWay(isRoot: isRoot) { section = .start }
+        if section == .watchlist, !model.watchlistShown, isRoot { section = .start }
     }
 
     /// Every stack back to its root; a stack belongs to an account.

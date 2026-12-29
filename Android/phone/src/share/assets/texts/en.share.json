@@ -1,13 +1,13 @@
 {
  "%s hat jetzt deine Looks und Icons.": "%s now has your looks and icons.",
- "%s. Es ersetzt das Gerät, das du am %s verbunden hast.": "%s. It replaces the device you connected on %s.",
+ "%s. Zwei solche Geräte sind schon verbunden. Welches soll es ersetzen?": "%s. Two devices like this are already connected. Which one should it replace?",
  "Android-Gerät": "Android device",
  "Auf diesem Gerät gibt es keinen eigenen Kauf. Scann den Code mit dem Gerät, auf dem du gekauft hast.": "This device has no purchase of its own. Scan the code with the device you bought on.",
  "Computer": "Computer",
  "Das Gerät verliert dann seine Looks und Icons. Das kann bis zu 30 Tage dauern. Du kannst es jederzeit neu verbinden.": "The device then loses its looks and icons. That can take up to 30 days. You can connect it again anytime.",
+ "Dein Abo ist abgelaufen.": "Your subscription has ended.",
+ "Dein Abo ist abgelaufen. Verlängerst du es, geht es hier von selbst weiter.": "Your subscription has ended. Renew it and this device continues on its own.",
  "Dein Kauf ließ sich nicht bestätigen. Stell ihn wieder her und versuch es noch mal.": "Your purchase couldn’t be confirmed. Restore it and try again.",
- "Dein Monatsabo ist abgelaufen.": "Your monthly plan has ended.",
- "Dein Monatsabo ist abgelaufen. Verlängerst du es, geht es hier von selbst weiter.": "Your monthly plan has ended. Renew it and this device continues on its own.",
  "Den Code gibt es nicht. Schau noch mal aufs andere Gerät.": "That code doesn’t exist. Check the other device again.",
  "Der Code hat acht Zeichen. Schau noch mal aufs andere Gerät.": "The code has eight characters. Check the other device again.",
  "Der Code ist abgelaufen. Hol dir auf dem anderen Gerät einen neuen.": "The code has expired. Get a new one on the other device.",
@@ -29,12 +29,13 @@
  "Mit einem Testkauf geht das Verbinden nicht.": "Connecting doesn’t work with a test purchase.",
  "Noch kein Gerät verbunden": "No device connected yet",
  "Scann den Code mit dem Handy, auf dem du Unterstützer bist. Oder tipp ihn dort im Profil unter „Verbundene Geräte“ ein.": "Scan the code with the phone you’re a supporter on. Or type it in there, in your profile under “Connected devices”.",
- "So ein Gerät ist schon verbunden. Entferne es unter „Verbundene Geräte“ oder tausch es ab dem %s.": "A device like this is already connected. Remove it under “Connected devices” or swap it from %s.",
+ "Scann den Code mit dem Handy.": "Scan the code with your phone.",
  "Swiftly kommt nicht an den sicheren Speicher dieses Geräts. Starte das Gerät neu.": "Swiftly can’t reach this device’s secure storage. Restart the device.",
  "Tablet": "Tablet",
  "Tipp den Code ein, den dein anderes Gerät zeigt.": "Type in the code your other device shows.",
  "Verbinden geht gerade nicht. Prüf dein Internet und versuch es noch mal.": "Connecting isn’t possible right now. Check your internet and try again.",
  "Verbunden am %s": "Connected on %s",
  "Verbundene Geräte": "Connected devices",
- "Zu viele Versuche. Warte ein paar Minuten.": "Too many tries. Wait a few minutes."
+ "Zu viele Versuche. Warte ein paar Minuten.": "Too many tries. Wait a few minutes.",
+ "Zwei solche Geräte sind schon verbunden. Entferne eins unter „Verbundene Geräte“ oder tausch es ab dem %s.": "Two devices like this are already connected. Remove one under “Connected devices” or swap it from %s."
 }

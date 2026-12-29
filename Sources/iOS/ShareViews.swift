@@ -2,7 +2,6 @@
 #if SWIFTLY_SHARE
 import JellyfinKit
 import SwiftUI
-import SwiftlyCore
 import SwiftlyDesign
 
 // **"Verbundene Geräte" and "Gerät verbinden" on iPhone, iPad and Mac.** Another device of the supporter
@@ -14,7 +13,8 @@ import SwiftlyDesign
 struct ConnectedDevicesView: View {
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
-    @State private var chosen: SwiftlyCore.SharedDevice?
+    @Environment(\.swiftlyRowSize) private var rowSize
+    @State private var chosen: ShareCore.Connected?
     @State private var asks = false
     @State private var connecting = false
     @State private var problem: String?
@@ -23,7 +23,7 @@ struct ConnectedDevicesView: View {
     var body: some View {
         Subpage(title: ShareWords.devices, back: { back() }) {
             ZStack(alignment: .top) {
-                Theme.reason.ignoresSafeArea()
+                PageGround()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         switch run.devices {
@@ -46,10 +46,10 @@ struct ConnectedDevicesView: View {
             }
         }
         .task { await run.load() }
-        .navigationDestination(isPresented: $connecting) { ConnectDeviceView() }
+        .navigationDestination(isPresented: $connecting) { ConnectDeviceView().environment(\.swiftlyRowSize, rowSize) }
         .overlay(alignment: .topTrailing) {
             SwiftlySheet(opened: $asks, title: chosen?.name ?? "", actions: [
-                TitleAction(symbol: "trash", text: "Entfernen", cautionary: true) {
+                SwiftlySheetAction(symbol: "trash", title: Text("Entfernen"), cautionary: true) {
                     guard let chosen else { return }
                     Task { problem = await run.remove(chosen) }
                 },
@@ -60,7 +60,7 @@ struct ConnectedDevicesView: View {
         }
     }
 
-    @ViewBuilder private func list(_ devices: [SwiftlyCore.SharedDevice], _ leaving: String?) -> some View {
+    @ViewBuilder private func list(_ devices: [ShareCore.Connected], _ leaving: String?) -> some View {
         if devices.isEmpty {
             SwiftlyStatusPage(.empty, placement: .inline, symbol: "laptopcomputer",
                               verbatimTitle: ShareWords.none, verbatimText: ShareWords.noneText)
@@ -94,10 +94,14 @@ struct ConnectedDevicesView: View {
 
 struct ConnectDeviceView: View {
     @Environment(\.dismiss) private var back
+    @Environment(\.wide) private var wide
+    @Environment(\.swiftlyRowSize) private var rowSize
     /// The code of a scanned link: filled in once, as if typed.
     @State private var scanned: String?
     @State private var code = ""
     @State private var owner = 0
+    /// The id of the device that leaves for the new one. Nobody is chosen beforehand.
+    @State private var leaves: String?
     private var run: ShareRun { .shared }
 
     init(scanned: String? = nil) { _scanned = State(initialValue: scanned) }
@@ -107,8 +111,10 @@ struct ConnectDeviceView: View {
             Group {
                 switch run.step {
                 case .idle, .looking, .failed: entry
-                case let .confirm(device, name, replaces): question(device, name, replaces)
-                case let .connecting(device, name): question(device, name, nil)
+                case let .confirm(device, name, replaces):
+                    question(device, name, replaces: !replaces.isEmpty)
+                    if !replaces.isEmpty { choice(replaces) }
+                case let .connecting(device, name): question(device, name, replaces: false)
                 case let .done(device, name):
                     SwiftlyStatusPage(.empty, placement: .inline, symbol: device.symbol,
                                       verbatimTitle: String(localized: "Verbunden"),
@@ -120,8 +126,9 @@ struct ConnectDeviceView: View {
             .animation(Theme.reveal, value: run.step)
         } dock: {
             switch run.step {
-            case .confirm:
-                Button { Task { await run.confirm() } } label: { Text("Verbinden") }.buttonStyle(.primary())
+            case let .confirm(_, _, replaces):
+                Button { Task { await run.confirm(replace: leaves) } } label: { Text("Verbinden") }.buttonStyle(.primary())
+                    .disabled(!replaces.isEmpty && leaves == nil)
                 quiet("Abbrechen") { again() }
             case .connecting:
                 Button {} label: { Text("Verbinden") }.buttonStyle(.primary(loading: true)).disabled(true)
@@ -139,6 +146,7 @@ struct ConnectDeviceView: View {
         }
         // A code that cannot be used any more makes room for the next one; what was wrong stays on screen.
         .onChange(of: run.step) { _, now in
+            leaves = nil
             if case .failed(_, .newCode) = now { code = "" }
         }
         .task {
@@ -160,10 +168,28 @@ struct ConnectDeviceView: View {
         }
     }
 
-    private func question(_ device: SwiftlyCore.ShareDevice, _ name: String, _ replaces: Double?) -> some View {
+    private func question(_ device: ShareCore.Device, _ name: String, replaces: Bool) -> some View {
         SwiftlyStatusPage(.empty, placement: .inline, symbol: device.symbol,
                           verbatimTitle: String(localized: "Dieses Gerät verbinden?"),
-                          verbatimText: ShareWords.question(name, replaces))
+                          verbatimText: ShareWords.question(name, replaces: replaces))
+    }
+
+    private func choice(_ devices: [ShareCore.Connected]) -> some View {
+        SettingGroup {
+            ForEach(Array(devices.enumerated()), id: \.element.rowKey) { index, device in
+                if index > 0 { SwiftlySheetLine() }
+                SwiftlyRow(.action, symbol: device.device.symbol, title: Text(verbatim: device.name),
+                           under: Text(verbatim: ShareWords.since(device.since)),
+                           trailingSymbol: leaves == device.id ? "checkmark" : nil) { leaves = device.id }
+                    .accessibilityAddTraits(leaves == device.id ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, -groupMargin)   // the form brings the margin: as wide as the buttons
+    }
+
+    /// The margin a settings group puts around itself.
+    private var groupMargin: CGFloat {
+        rowSize == .window ? SwiftlyWindowMetric.page : wide ? Theme.margin(wide: true) : SwiftlyTokens.Spacing.page
     }
 
     private func quiet(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {

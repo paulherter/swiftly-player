@@ -16,7 +16,7 @@ use swiftly_jellyfin::ServerKind;
 use swiftly_net::Url;
 use swiftly_seerr::SeerrAccess;
 use swiftly_settings::{JsonFileStore, KeyValueStore, Value};
-use swiftly_vm::{AccountRef, Host};
+use swiftly_vm::{AccountRef, Host, SeerrStash, ViewCache};
 
 use crate::live::Core;
 
@@ -47,6 +47,9 @@ pub(crate) struct Leaving {
     /// The suffix of the server's settings.
     suffix: String,
     user_id: String,
+    /// Its token, never written down: after an unfinished sign-out nobody knows it.
+    #[serde(skip)]
+    token: String,
 }
 
 impl Leaving {
@@ -57,6 +60,7 @@ impl Leaving {
             identity: account.server_identity(),
             suffix: suffix.to_owned(),
             user_id: account.session.user_id.clone(),
+            token: account.session.access_token.clone(),
         }
     }
 
@@ -99,6 +103,48 @@ pub(crate) fn before_the_take_over(secrets: &dyn SecretStore, settings: &JsonFil
             crate::old_sign_ins::forget_account(&dir, &gone);
         }
     }
+}
+
+/// Keeps the Seerr answers of everybody who is here ([`SeerrStash::keep_only`]): of the accounts of a Swiftly Engine, and of the
+/// sessions in the settings, parked ones included. While something of that cannot be read, everything stays.
+pub(crate) fn keep_seerr_answers(
+    secrets: &dyn SecretStore,
+    settings: &JsonFileStore,
+    cache: &ViewCache,
+) {
+    SeerrStash::keep_only(cache, || {
+        let all = load_bundles(secrets);
+        let sessions = seerr_sessions(settings);
+        if all.any_unreadable() || sessions.iter().any(|key| settings.is_unreadable(key)) {
+            return None;
+        }
+        let stored: Vec<String> = sessions
+            .iter()
+            .filter_map(|key| match settings.get(key)? {
+                Value::Data(data) => String::from_utf8(data).ok(),
+                _ => None,
+            })
+            .collect();
+        Some(SeerrStash::sessions_of(&all, &stored))
+    });
+}
+
+/// What is kept for the account goes, and nothing of it is kept from now on. Unless it signed in again while the sign-out ran: a
+/// sign-in stores the account first and opens its cache then, so one of the two sees the other.
+fn close_cache(cache: &ViewCache, secrets: &dyn SecretStore, account: &AccountRef, key: &str) {
+    cache.signed_out(account, key);
+    if signed_in(&load_bundles(secrets), key) {
+        cache.signed_in(&account.base_url, &account.user_id, key);
+    }
+}
+
+/// The names of the Seerr sessions in the settings.
+fn seerr_sessions(settings: &JsonFileStore) -> Vec<String> {
+    settings
+        .keys()
+        .into_iter()
+        .filter(|key| ["seerr", "seerrParked"].contains(&key.split('|').next().unwrap_or(key)))
+        .collect()
 }
 
 /// The places an account leaves something in.
@@ -161,7 +207,7 @@ impl Traces {
                 && let Some(access) = self.session(&key)
             {
                 if let Some(cache) = &self.host.cache {
-                    swiftly_vm::SeerrStash::forget(cache, &access.address, &access.cookie);
+                    SeerrStash::forget(cache, &access.address, &access.cookie);
                 }
                 cookies.push(access.cookie);
             }
@@ -177,7 +223,7 @@ impl Traces {
         let account = AccountRef {
             base_url: leaving.server.clone(),
             user_id: leaving.user_id.clone(),
-            token: String::new(),
+            token: leaving.token.clone(),
             server_kind: ServerKind::Jellyfin,
             device_id: String::new(),
             plex_machine_id: None,
@@ -185,14 +231,8 @@ impl Traces {
             plex_is_local: None,
         };
         if let Some(cache) = &self.host.cache {
-            // Under both spellings of its key.
-            cache.drop_account(&account);
-            cache
-                .entity_cache()
-                .drop_scope(&swiftly_cache::Scope(leaving.key.clone()));
-            if all.is_empty() {
-                swiftly_vm::SeerrStash::forget_all(cache);
-            }
+            close_cache(cache, &*self.secrets, &account, &leaving.key);
+            keep_seerr_answers(&*self.secrets, &self.settings, cache);
         }
         for key in [account.key(), leaving.key.clone()] {
             swiftly_library::HomeStore::delete(&*self.host.store, &key);
@@ -218,12 +258,7 @@ impl Traces {
     ) -> bool {
         let (dir, others) = (crate::store::config_dir(), servers(all));
         let gone = leaving.gone(last, &others);
-        let sessions: Vec<String> = self
-            .settings
-            .keys()
-            .into_iter()
-            .filter(|key| ["seerr", "seerrParked"].contains(&key.split('|').next().unwrap_or(key)))
-            .collect();
+        let sessions = seerr_sessions(&self.settings);
         // Is one of the others' sessions unreadable now, nobody can say that the old one is not theirs.
         let sure = !sessions.iter().any(|key| self.settings.is_unreadable(key));
         let kept: Vec<String> = sessions
@@ -424,6 +459,40 @@ mod tests {
             clear_signed_out(&secrets, &settings, &who.account_key(), &suffix);
             assert_eq!(settings.keys(), before, "{server}");
         }
+    }
+
+    /// The sign-out still ends (it read the accounts before) while the same person signs in again: their cache stays in use.
+    #[test]
+    fn a_sign_in_during_the_end_of_a_sign_out_keeps_its_cache() {
+        let cache = swiftly_cache::EntityCache::in_memory(swiftly_cache::CacheConfig::default())
+            .map(ViewCache::new)
+            .expect("cache");
+        let who = account("anna", "https://back.example.de");
+        let (session, key) = (&who.session, who.account_key());
+        let reference = AccountRef {
+            base_url: session.server_url.clone(),
+            user_id: session.user_id.clone(),
+            token: session.access_token.clone(),
+            server_kind: ServerKind::Jellyfin,
+            device_id: String::new(),
+            plex_machine_id: None,
+            plex_account_token: None,
+            plex_is_local: None,
+        };
+        let stores = || {
+            let (entities, scope) = (cache.entity_cache(), ViewCache::scope(&reference));
+            let row = ("film".to_owned(), b"{}".to_vec());
+            let _ = entities.put_entities(&entities.ticket(&scope), "tile", &[row]);
+            entities.get_entity(&scope, "tile", "film").is_some()
+        };
+        let secrets = MemorySecretStore::new();
+        close_cache(&cache, &secrets, &reference, &key);
+        assert!(!stores(), "signed out");
+        let mut all = ServerBundles::new(Vec::new(), ServerKind::Jellyfin);
+        add_account(&mut all, who.clone());
+        save_bundles(&secrets, &all);
+        close_cache(&cache, &secrets, &reference, &key);
+        assert!(stores(), "signed in again");
     }
 
     /// Signed out while the sync is on its way: the session it brought goes again, the address only with the last account.

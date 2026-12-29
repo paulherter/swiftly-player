@@ -303,6 +303,18 @@ fn only_the_admin_is_asked_for_the_address_and_only_once() {
             entry: AddressEntry::Ask
         }
     );
+    // Connected, anybody may name a Seerr of their own next to what answers now.
+    let access = SeerrAccess::new(ADDRESS, "connect.sid=a", &[]);
+    let connected = S::Connected {
+        access,
+        entry: AddressEntry::NotSetUp,
+    };
+    assert_eq!(
+        connected.transition(E::EditAddress).unwrap(),
+        S::NotConnected {
+            entry: AddressEntry::Ask
+        }
+    );
 }
 
 #[test]

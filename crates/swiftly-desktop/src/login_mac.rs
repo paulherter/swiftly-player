@@ -2299,37 +2299,61 @@ fn plex_servers(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Vec<Node> {
     vec![Node::vstack(Align::Start, Some(12.0), under).padding(ins(22.0, 0.0, 0.0, 0.0))]
 }
 
+/// What the empty code field shows (`QuickConnectView`'s prompt).
+const SHARE_HINT: &str = "000000";
+/// `radius.field`.
+const FIELD_CORNER: f32 = 12.0;
+
+/// The type of the code field: 30 bold with digits of one width.
+pub(crate) fn share_style() -> swiftly_text::TextStyle {
+    swiftly_text::TextStyle::new(30.0, 700).with_tabular()
+}
+
 /// `QuickConnectView`: the rows of the page that approves the code another device shows.
 pub(crate) fn share_rows(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Vec<Node> {
     let m = &p.mac;
-    let digits = tabular_text(
-        cx,
-        if m.share_code.is_empty() && p.field != Field::Share {
-            "000000"
-        } else {
-            ""
-        },
-        st(30.0, 700),
-        color::TEXT_TERTIARY,
-        Some(1),
-        swiftly_text::Align::Center,
-    );
-    let shown = if m.share_code.is_empty() {
-        digits
+    let typing = p.field == Field::Share;
+    let shown = if let (true, Some(d)) = (typing, p.edit.as_ref()) {
+        // The shared field, so the code has a caret and can be marked and corrected like any other text.
+        let look = swiftly_ui::field::FieldLook {
+            style: share_style(),
+            text: color(color::TEXT_PRIMARY),
+            placeholder: color(color::TEXT_TERTIARY),
+            caret: color(crate::look_glow::accent()),
+            selection: rgba(crate::look_glow::accent(), 0.35),
+            caret_height: None,
+        };
+        let view = swiftly_ui::field::FieldView {
+            display: d.clone(),
+            placeholder: SHARE_HINT.to_owned(),
+            focused: true,
+            caret_on: true,
+            touch: false,
+            loupe: None,
+        };
+        swiftly_ui::field::field_content(cx, &view, &look)
     } else {
+        let empty = m.share_code.is_empty();
+        let typed = p.shown(Field::Share);
         tabular_text(
             cx,
-            &p.shown(Field::Share),
+            if empty { SHARE_HINT } else { &typed },
             st(30.0, 700),
-            color::TEXT_PRIMARY,
+            if empty {
+                color::TEXT_TERTIARY
+            } else {
+                color::TEXT_PRIMARY
+            },
             Some(1),
             swiftly_text::Align::Center,
         )
     };
-    let field = wide(shown.padding(ins(16.0, 0.0, 16.0, 0.0)), Alignment::CENTER).background(
-        Node::rect(color(color::SURFACE_CONTROL), 12.0),
-        Alignment::CENTER,
-    );
+    let field = wide(shown.padding(ins(16.0, 0.0, 16.0, 0.0)), Alignment::CENTER)
+        .background(
+            Node::rect(color(color::SURFACE_CONTROL), FIELD_CORNER),
+            Alignment::CENTER,
+        )
+        .overlay(forms::focus_line(FIELD_CORNER, typing), Alignment::CENTER);
     let mut b = vec![
         left(t(
             cx,
@@ -2341,7 +2365,7 @@ pub(crate) fn share_rows(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Vec<Node>
             swiftly_text::Align::Start,
         ))
         .padding(ins(14.0, 0.0, 0.0, 0.0)),
-        forms::tappable(field, f, "field:share", 12.0).padding(ins(26.0, 0.0, 0.0, 0.0)),
+        forms::tappable(field, f, "field:share", FIELD_CORNER).padding(ins(26.0, 0.0, 0.0, 0.0)),
     ];
     match &m.share {
         ShareState::Done => b.push(

@@ -59,7 +59,11 @@ import de.paulherter.swiftly.rustcore.SeerrTitleScreen
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Season(val id: String, val name: String, val number: Int? = null)
+data class Season(val id: String, /** The server's own name; pages show [name]. */ val serverName: String, val number: Int? = null) {
+    /** "Staffel 6" for every numbered season, on every page: a server also passes TMDB's titles ("Only Murders in London"), which read
+     *  as another show. Specials and seasons without a number keep the server's name (the core's `season_name`). */
+    val name: String get() = number?.takeIf { it > 0 }?.let { translated("Staffel %d", it) } ?: seasonLabel(serverName)
+}
 
 /**
  * A season's name as the page shows it: the server's name read through the core's catalogue, as iOS hands it to its tab and list as a
@@ -112,7 +116,14 @@ data class Series(
     val shareLink: String? = null,
     /** The BlurHash of the head picture (the core's `kopfbildUnschaerfe`): its stand-in, and the page's colour, in frame 1. */
     val headerBlur: String? = null,
+    /** The core's list for the player, with seasons that hold no episode (`staffelnPlayer`): the iPhone's player offers them too. */
+    val allSeasons: List<Season> = emptyList(),
+    /** The server gave no season list this time (`staffelnFehlen`). */
+    val seasonsMissing: Boolean = false,
 ) {
+    /** What the player's season button offers; the page itself shows [seasons]. */
+    val playerSeasons: List<Season> get() = allSeasons.ifEmpty { seasons }
+
     /** The proof chip has an answer to show: the fresh plan's, or the stored one of an earlier visit. */
     val proofShown: Boolean get() = planPresent || proofStored
 
@@ -141,14 +152,36 @@ internal fun seriesRead(json: String): Series = JSONObject(json).let { o ->
                           if (s.isNull("staffel")) null else s.getInt("staffel"), if (s.isNull("folge")) null else s.getInt("folge"), s.fieldNumber("ab"), s.optJSONObject("kopf")?.toString())
           },
           o.optString("knopftext"),
-          o.fieldList("staffeln") { Season(it.getString("id"), it.getString("name"), if (it.isNull("nummer") || !it.has("nummer")) null else it.getInt("nummer")) },
+          o.fieldList("staffeln", ::seasonRead),
           o.fieldText("gewaehlt"),
           o.fieldList("darsteller") { WithAct(it.getString("id"), it.getString("name"), it.fieldText("rolle"), it.fieldText("bild"), it.optString("row_key").ifEmpty { it.getString("id") }) },
           if (o.has("kulisse")) o.fieldText("kulisse") else null, o.fieldText("logo"),
           o.optBoolean("vorab"), o.fieldText("kachelbild"), if (o.has("tmdb") && !o.isNull("tmdb")) o.getLong("tmdb") else null,
           o.has("beleg"), o.optBoolean("staffelpfeil", true), o.fieldText("teilenLink"),
-          o.fieldText("kopfbildUnschaerfe"))
+          o.fieldText("kopfbildUnschaerfe"), if (o.has("staffelnPlayer")) o.fieldList("staffelnPlayer", ::seasonRead) else emptyList(),
+          o.optBoolean("staffelnFehlen"))
 }
+
+private fun seasonRead(o: JSONObject) =
+    Season(o.getString("id"), o.getString("name"), if (o.isNull("nummer") || !o.has("nummer")) null else o.getInt("nummer"))
+
+/**
+ * **A season list that did not come takes nothing away.** The core answers a series also when the server refused its seasons (429,
+ * a time-out); the list is then empty, and the season button vanished from the player's Folgen and from the page. What [known] shows stays.
+ */
+internal fun Series.keepingSeasons(known: Series?): Series =
+    if ((seasons.isNotEmpty() && !seasonsMissing) || known == null || known.id != id || known.seasons.isEmpty()) this
+    else copy(seasons = known.seasons, allSeasons = known.allSeasons, seasonCount = known.seasonCount ?: seasonCount, selected = selected ?: known.selected)
+
+/** The series for the player's Folgen, kept for the page too; without a season list the known or the stored one stands in. */
+internal suspend fun seriesForPlayer(app: SwiftlyApplication, id: String): Series {
+    val read = seriesRead(withContext(Dispatchers.IO) { app.rk.series(id).await() })
+    val known = if (read.seasons.isEmpty() || read.seasonsMissing) app.seriesCache[id]?.takeIf { it.seasons.isNotEmpty() } ?: seriesSeed(app, id) else null
+    return read.keepingSeasons(known).also { app.seriesCache[id] = it }
+}
+
+/** How long the open Folgen wait before they ask again for a season list that did not come. */
+internal val seasonsAskedAgain = listOf(2_000L, 5_000L, 10_000L)
 
 /** Each episode once: the TV strip keys its cells by the id, and a key used twice closes the app (#62). */
 internal fun episodesRead(json: String): List<Episode> = JSONArray(json).let { a ->
@@ -204,13 +237,15 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
     val section = rememberCoroutineScope()
     val context = LocalContext.current
     val jerk = rememberJerk()
+    val presses = remember(target.id) { PressedMarks() }
 
     suspend fun episodesLoad(seriesIdentifier: String, seasonIdentifier: String) {
+        val begun = presses.loadBegins()
         episodesLoads = true
         try {
             val new = episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(seriesIdentifier, seasonIdentifier).await() })
-            app.episodesCache[seasonIdentifier] = new
-            if (season == seasonIdentifier) episodes = new
+            app.episodesCache[seasonIdentifier] = new // the answer as it came: after a press that was taken the season is asked again
+            if (season == seasonIdentifier) episodes = presses.over(new, begun)
             episodesDisturbed = false
             episodesCause = null
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -231,6 +266,7 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
     var running by remember(target.id) { mutableIntStateOf(0) }
     /** **One load for everything**, also after "Mark season watched"; a separate refresh once forgot the schedule on iOS. */
     suspend fun load() {
+        val begun = presses.loadBegins()
         section.launch { watchers = watchersLoad(app, target.id) }
         running++
         try {
@@ -246,15 +282,17 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
             }
             // Keep the already known schedule until the new one arrives, or the badge row flickers.
             val alt = series
-            val new = if (alt != null && alt.state?.id == hasRead.state?.id)
-                hasRead.copy(planPresent = alt.planPresent, lossless = alt.lossless, method = alt.method, proofStored = alt.proofStored) else hasRead
-            val choice = if (!selfSelected || season == null) new.selected else season
+            val read = if (alt != null && alt.state?.id == hasRead.state?.id)
+                hasRead.keepingSeasons(alt).copy(planPresent = alt.planPresent, lossless = alt.lossless, method = alt.method, proofStored = alt.proofStored) else hasRead.keepingSeasons(alt)
+            val choice = if (!selfSelected || season == null) read.selected else season
             // **One fade-in, not two.** If no episode is there yet, series and episodes arrive in the same
             // frame; before, the series showed first with placeholders and the list then shrank to the
             // episodes. If the prefetch fails, `episodesLoad` loads afterwards as before.
             val preOff = if (episodes.isEmpty() && choice != null && app.episodesCache[choice] == null) try {
-                episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(new.id, choice).await() })
+                episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(read.id, choice).await() })
             } catch (e: CancellationException) { throw e } catch (_: Exception) { null } else null
+            // Only now: a press may have come while the episodes were on their way.
+            val new = presses.over(read, begun)
             series = new
             app.seriesCache[target.id] = new
             // Fetch the schedule only now: `planLoad` writes into `series`. Started earlier, `series` was still
@@ -269,7 +307,7 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
             if (!selfSelected || season == null) season = choice
             if (preOff != null && choice != null && season == choice) {
                 app.episodesCache[choice] = preOff
-                episodes = preOff
+                episodes = presses.over(preOff, begun)
                 episodesDisturbed = false
                 episodesCause = null
                 episodesLoads = false
@@ -285,13 +323,16 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
     fun episodeToggle(f: Episode) {
         val an = !f.watched
         jerk(Jerk.Lightweight)
-        episodes = episodes.map { if (it.id == f.id) it.copy(watched = an, progress = if (an) null else it.progress) else it }
+        episodes = episodes.map { if (it.id == f.id) it.marked(an) else it }
+        val press = presses.pressed(PageMark.Watched, an, f.id)
         section.launch {
             val reason = withContext(Dispatchers.IO) { app.rk.watched(f.id, an).await() }
             if (reason.isNotEmpty()) {
+                val now = presses.refused(press)
                 message = errorString(reason)
-                episodes = episodes.map { if (it.id == f.id) f else it }
-            } else load()
+                // Back to the episode as it was, with its bar; a newer press on it stays.
+                episodes = episodes.map { if (it.id != f.id) it else if (now == f.watched) f else it.marked(now) }
+            } else { presses.saved(press); load() }
         }
     }
 
@@ -336,14 +377,21 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
     val name = s?.name ?: target.name
     val marked = watchlistMark(s != null, s?.seed == true, away, remembered)
 
-    fun toggle(an: Boolean, setDown: (Boolean) -> Unit, question: suspend (String, Boolean) -> String) {
+    fun toggle(mark: PageMark, an: Boolean, setDown: (Boolean) -> Unit, question: suspend (String, Boolean) -> String) {
         val id = s?.id ?: return
         jerk(Jerk.Lightweight)
-        setDown(an)
+        // The series carries it too: the schedule arrives later and stores the series again (`planLoad`).
+        fun show(on: Boolean) { setDown(on); series = series?.marked(mark, on) }
+        show(an)
+        val press = presses.pressed(mark, an)
         section.launch {
             val reason = withContext(Dispatchers.IO) { question(id, an) }
-            if (reason.isNotEmpty()) { setDown(!an); message = errorString(reason) }
-            else app.seriesCache.remove(target.id)
+            if (reason.isNotEmpty()) {
+                val now = presses.refused(press)
+                show(now); message = errorString(reason)
+                // A load that came in meanwhile stored the press.
+                app.seriesCache[target.id]?.let { app.seriesCache[target.id] = it.marked(mark, now) }
+            } else { show(presses.saved(press)); app.seriesCache.remove(target.id) }
         }
     }
 
@@ -404,15 +452,14 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
                 // The package's action row (`titleActionRow` on iOS): Merken, Gesehen, Laden, Mehr. Download sits in the row, always
                 // via the load selection, also for a season: single episodes must always be selectable. The trailer is never in the row
                 // (iOS `SeriesView.moreActions`): the Mehr menu lists it.
-                val reportWords by produceState<String?>(null, app.seerrStored()) { value = seerrReportEntry(app) }
-                val deleteWords by produceState<String?>(null, app.seerrStored(), app.settings.coreSwitchesTaken()) { value = seerrDeleteEntry(app) }
+                val seerrWords by produceState(SeerrMenuWords(), app.seerrAccess(), app.settings.coreSwitchesTaken()) { seerrMenuFollow(app) { value = it } }
                 TitleActionRow(listOfNotNull(
                     if (app.settings.watchlist) actionField(if (marked == true) Glyph.BookmarkFilled else Glyph.Bookmark, translated("Merkliste"),
                         translated(if (marked == true) "Gemerkt (Aktionszeile)" else "Merken (Aktionszeile)"), marked == true) { // caption keys of TitleActionRow.swift:35
-                        watchlistPress(marked)?.let { want -> toggle(want, { remembered = it }) { id, an -> app.rk.remember(id, an).await() } }
+                        watchlistPress(marked)?.let { want -> toggle(PageMark.Watchlist, want, { remembered = it }) { id, an -> app.rk.remember(id, an).await() } }
                     } else null,
                     actionField(if (watched) Glyph.CheckmarkCircleFilled else Glyph.CheckmarkCircle, translated("Gesehen"), translated("Gesehen"), watched) {
-                        toggle(!watched, { watched = it }) { id, an -> app.rk.watched(id, an).await() }
+                        toggle(PageMark.Watched, !watched, { watched = it }) { id, an -> app.rk.watched(id, an).await() }
                     },
                     if (app.settings.downloadButtonShow) actionField(Glyph.TrayArrowDown, translated("Laden"), translated("Laden"), false) { // the film page's tray (iOS `DownloadGlyph` without entries)
                         s?.let { loadSelectionShow(app, it.id, it.name, it.seasons) }
@@ -425,7 +472,7 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
                         // Translated: German "F" for Folge, English "E" for episode. This was hard-coded as "E",
                         // also in German.
                         val abbreviation = s?.state?.let { st -> if (st.season != null && st.episode != null) " · " + translated("S%d F%d", st.season, st.episode) else "" }.orEmpty()
-                        app.sheet.value = SheetRequest(name + abbreviation, more.choices + listOfNotNull(reportWords?.let { Choice(MORE_REPORT, it) }, deleteWords?.let { Choice(MORE_DELETE, it) }), null,
+                        app.sheet.value = SheetRequest(name + abbreviation, more.choices + listOfNotNull(seerrWords.report?.let { Choice(MORE_REPORT, it) }, seerrWords.delete?.let { Choice(MORE_DELETE, it) }), null,
                                 more.icons + (MORE_REPORT to Glyph.ReportBubble) + (MORE_DELETE to Glyph.Papierkorb),
                                 cautionary = setOf(MORE_DELETE)) { choice ->
                             if (s?.state?.let { st -> app.playOnChosen(choice, st.id) } == true) return@SheetRequest
@@ -492,7 +539,7 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
                 if (seasons.isEmpty() && picker.isEmpty()) return
                 val screen = seerrScreen
                 if (picker.isEmpty() || screen == null) {
-                    app.sheet.value = SheetRequest(translated("Staffel wählen"), seasons.map { Choice(it.id, seasonLabel(it.name)) }, season) { new -> pick(new) }
+                    app.sheet.value = SheetRequest(translated("Staffel wählen"), seasons.map { Choice(it.id, it.name) }, season) { new -> pick(new) }
                     return
                 }
                 // The core's rows: seasons the server has switch the page, the others ask for a request (grey, with their state).
@@ -509,7 +556,7 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
                 }) {}
             }
             PageTab(listOfNotNull(translated("Folgen"), translated("Besetzung"), translated("Ähnliches"), if (extras.isNotEmpty()) translated("Extras") else null), tab,
-                firstLabel = if (seasons.isEmpty()) null else (seasons.firstOrNull { it.id == season }?.name?.let { seasonLabel(it) } ?: translated("Staffel")),
+                firstLabel = if (seasons.isEmpty()) null else (seasons.firstOrNull { it.id == season }?.name ?: translated("Staffel")),
                 firstChevron = s?.seasonChevron ?: true, chevronOpen = app.sheet.value?.title == translated("Staffel wählen"),
                 onReselect = { seasonSheet() }) { tab = it }
 
@@ -559,7 +606,7 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
                                            translated(if (f.watched) "Ungesehen" else "Gesehen"), perform = { episodeToggle(f) }) {
                                     // **Long press: the tile menu**, as on every other episode (`TileMenu`): play,
                                     // watched/unwatched, download, watch together.
-                                    val menu = tilePressMenu(TileMenuRequest(f.id, f.title, "Episode", f.image, landscape = true, f.subline,
+                                    val menu = tilePressMenu(TileMenuRequest(f.id, f.title, "Episode", f.image, landscape = true, f.subline, resumeSeconds = f.since,
                                                                              afterwards = { section.launch { load() } }))
                                     EpisodesRow(f, menu = menu, loaded = loaded) { playDefault(app, f.id, f.since, f.head) }
                                 }
@@ -694,7 +741,7 @@ internal fun EpisodesRow(f: Episode, end: (@Composable () -> Unit)? = null, menu
             if (f.watched) WatchedCheckmark()
             // As the row's state, not a description: TalkBack reads "geladen" after the title (iOS `EpisodesRow.accessibilityValue`).
             if (loaded) Symbol(Glyph.LoadCircleFilled, 16.dp, Modifier.align(Alignment.BottomEnd).padding(6.dp)
-                .semantics { stateDescription = translated("geladen") }, color = Color.White)
+                .semantics { stateDescription = translated("geladen") }, color = SwiftlyTokens.Colors.baseWhite.color)
         }
     }
 }

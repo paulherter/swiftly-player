@@ -87,6 +87,31 @@ public struct SwiftlyTimeSliderShape {
     public var gap: CGFloat = SwiftlyProgressTheme.notchWidth
 }
 
+/// Cuts the section marks out of the slider's shape. They are gaps in the mask, not paint on the bar: the picture behind
+/// shows through track, buffered, played and marked part alike.
+struct SwiftlyNotchGaps: ViewModifier {
+    let notches: [CGFloat]
+    let width: CGFloat
+    let size: CGFloat
+
+    func body(content: Content) -> some View {
+        if notches.isEmpty {
+            content
+        } else {
+            content
+                .overlay(alignment: .leading) {
+                    ZStack(alignment: .leading) {
+                        ForEach(notches, id: \.self) { spot in
+                            Rectangle().frame(width: size).offset(x: width * spot - size / 2)
+                        }
+                    }
+                    .blendMode(.destinationOut)
+                }
+                .compositingGroup()
+        }
+    }
+}
+
 /// Where the slider is used.
 public enum SwiftlyTimeSliderMode: Sendable {
     /// Finger: a 44 pt hit area that may reach upward, a drag is only taken over when it is mostly horizontal, a tap
@@ -122,6 +147,7 @@ public struct SwiftlyTimeSlider<Mask: View, Preview: View>: View {
     private let height: CGFloat
     private let hitTop: CGFloat
     private let accent: Color?
+    private let hoverInk: Color?
     private let label: Text
     private let spokenValue: String
     private let mask: (SwiftlyTimeSliderShape) -> Mask
@@ -148,9 +174,10 @@ public struct SwiftlyTimeSlider<Mask: View, Preview: View>: View {
 
     /// - `notches`: section boundaries as a fraction (without those at the two edges).
     /// - `snap`: raw seconds and the width in, the snapped seconds out (`nil`: no mark is near).
+    /// - `hoverInk`: the played part takes this colour while the pointer is on the slider (Swiftly Music); `nil`: it stays white.
     /// - `hitTop`: how far the hit area reaches above the slider (never below: the home indicator is there).
     public init(position: Double, duration: Double, mode: SwiftlyTimeSliderMode, notches: [CGFloat] = [],
-                height: CGFloat? = nil, hitTop: CGFloat = 0, accent: Color? = nil, label: Text, spokenValue: String,
+                height: CGFloat? = nil, hitTop: CGFloat = 0, accent: Color? = nil, hoverInk: Color? = nil, label: Text, spokenValue: String,
                 mask: @escaping (SwiftlyTimeSliderShape) -> Mask,
                 snap: @escaping (Double, CGFloat) -> Double? = { _, _ in nil },
                 onSnap: @escaping () -> Void = {}, onActive: @escaping (Bool) -> Void = { _ in },
@@ -163,6 +190,7 @@ public struct SwiftlyTimeSlider<Mask: View, Preview: View>: View {
         self.height = height ?? SwiftlyPartsTheme.minTarget
         self.hitTop = hitTop
         self.accent = accent
+        self.hoverInk = hoverInk
         self.label = label
         self.spokenValue = spokenValue
         self.mask = mask
@@ -202,6 +230,8 @@ public struct SwiftlyTimeSlider<Mask: View, Preview: View>: View {
     private var held: Bool { isRemote ? remoteState.marker != nil : dragShare != nil }
     /// Raised: held, or on the remote also while focused.
     private var lifted: Bool { held || (isRemote && remoteState.focused) }
+    /// The pointer is on the slider or drags it.
+    private var pointed: Bool { mode == .pointer && (hoverShare != nil || dragShare != nil) }
     private var growth: Animation? {
         switch mode {
         case .touch: SwiftlyMotion.resolve(SwiftlyMotion.toggle, reduceMotion: reduceMotion)
@@ -210,7 +240,7 @@ public struct SwiftlyTimeSlider<Mask: View, Preview: View>: View {
         }
     }
 
-    /// Track, bar and notches at full height, without shape: the corners, the gaps and the thickness come from the mask.
+    /// Track and bar at full height, without shape: the corners, the gaps and the thickness come from the mask.
     private var track: some View {
         // The base fills whatever width the slider is given; everything sized from the measured `width` hangs in an overlay,
         // so it never adds to the slider's own minimum width (a fill of `width * share` read back from `width` held the
@@ -224,19 +254,13 @@ public struct SwiftlyTimeSlider<Mask: View, Preview: View>: View {
                             .frame(width: width * fraction(buffered))
                     }
                     // At the thickness of the slider, not of the mask: otherwise the end of the bar at rest would be a flat arc.
-                    Capsule().fill(SwiftlyPartsTheme.buttonFill)
+                    Capsule().fill(pointed ? hoverInk ?? SwiftlyPartsTheme.buttonFill : SwiftlyPartsTheme.buttonFill)
                         .frame(width: width * (isRemote ? min(restShare, share) : share), height: lifted ? thick : thin)
                     // On the remote: the stretch between where the film is and where the marker points.
                     if isRemote, held {
                         Capsule().fill(SwiftlyPartsTheme.buttonFill.opacity(SwiftlyTokens.State.playerStretchOpacity))
                             .frame(width: width * abs(share - restShare), height: thick)
                             .offset(x: width * min(share, restShare))
-                    }
-                    // Dark, so they show on the light track and on the white bar alike.
-                    ForEach(notches, id: \.self) { spot in
-                        Rectangle().fill(SwiftlyTokens.Colors.surfaceBase.color)
-                            .frame(width: notchSize)
-                            .offset(x: width * spot - notchSize / 2)
                     }
                 }
             }
@@ -249,6 +273,7 @@ public struct SwiftlyTimeSlider<Mask: View, Preview: View>: View {
             track.mask(alignment: .leading) {
                 mask(SwiftlyTimeSliderShape(width: width, share: share, raised: lifted, animation: growth,
                                             thin: thin, thick: thick, gap: notchSize))
+                    .modifier(SwiftlyNotchGaps(notches: notches, width: width, size: notchSize))
             }
             // Finger: no handle; the bar itself grows under the finger (4 to 8 pt).
             if mode == .remote || (mode == .pointer && held) {

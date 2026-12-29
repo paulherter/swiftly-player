@@ -81,6 +81,8 @@ struct RootView: View {
                     .padding(.top, Theme.barBottom + 20)
             }
         }
+        // "What's new" and the gift wait until somebody is chosen (`GiftFlow`).
+        .onChange(of: pickerOpen, initial: true) { _, open in GiftFlow.shared.picker(open: open) }
         // The press in the picker: the still image lies on top by now, the picker goes
         // away underneath it.
         .onChange(of: AccountSwitchTransition.shared.back) { _, _ in closePicker() }
@@ -157,13 +159,13 @@ struct InputField: View {  // lint-components: allow tv composer with own look, 
 
     var body: some View {
         ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                .fill(focus ? Color.white : Theme.raised)
+            RoundedRectangle(cornerRadius: SwiftlyTVLook.button, style: .continuous)
+                .fill(focus ? Theme.focusWhite : Theme.raised)
 
 
             HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
-                if let icon { Image(icon: icon).font(.app(size: 34, weight: .medium)).foregroundStyle(focus ? Theme.reason.opacity(0.55) : Theme.fontVeryQuiet) }  // lint-components: allow tv type role pending (Design)
-                label.font(big ? .app(size: 30, weight: .semibold) : Theme.body).lineLimit(1)
+                if let icon { Image(icon: icon).font(.app(size: SwiftlyTokens.TV.Metrics.catFont, weight: .medium)).foregroundStyle(focus ? Theme.reason.opacity(0.55) : Theme.fontVeryQuiet) }  // lint-components: allow tv type role pending (Design)
+                label.font(big ? .app(size: SwiftlyTokens.TV.Metrics.body, weight: .semibold) : Theme.body).lineLimit(1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, SwiftlyTokens.TV.Spacing.lg)

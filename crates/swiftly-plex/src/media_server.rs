@@ -18,7 +18,7 @@ use swiftly_library::{
     CollectionDirectory, ItemCollection, LibraryShare, PlaylistDirectory, ShelfSource, TitleFilter,
     VideoPlaylist,
 };
-use swiftly_model::{Item, ItemsResponse, PublicSystemInfo, parse_timestamp};
+use swiftly_model::{Item, ItemsResponse, PublicSystemInfo};
 use swiftly_net::{ErrorKind, HttpTransport, Method};
 use swiftly_playback::device_profile::DeviceProfile;
 use swiftly_playback::media_server::{MediaServer, ServerCapability};
@@ -195,7 +195,8 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
             return Ok(ItemsResponse::new(
                 self.items_of(&answer),
                 answer.total_size.unwrap_or(answer.size),
-            ));
+            )
+            .of_delivered(answer.metadata.len()));
         }
         // Count every library first (no items), then fetch only the part of each sorted run
         // that can reach the page.
@@ -245,7 +246,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
             page.iter().map(|m| self.mapper.item(m)).collect(),
         );
         self.mark_known_hearts(&mut items);
-        Ok(ItemsResponse::new(items, totals.iter().sum()))
+        Ok(ItemsResponse::new(items, totals.iter().sum()).of_delivered(page.len()))
     }
 
     /// The query for one library, or `None` if nothing asked for can be in it (films in a
@@ -552,7 +553,8 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
                 .filter_map(|i| by_id.get(&i.id).cloned())
                 .collect(),
             list.len() as i64,
-        ))
+        )
+        .of_delivered(slice.len()))
     }
 }
 
@@ -1151,13 +1153,8 @@ impl<T: HttpTransport + 'static> MediaServer for PlexClient<T> {
         for report in opened {
             match self.detail(&report.item_id).await {
                 Ok(detail) => {
-                    let last = detail
-                        .item
-                        .user_data
-                        .as_ref()
-                        .and_then(|u| u.last_played_date.as_deref())
-                        .and_then(parse_timestamp);
-                    let sent = if PostReportRules::dispatch(report, last) {
+                    let state = detail.item.user_data.as_ref();
+                    let sent = if state.is_none_or(|u| PostReportRules::applies(report, u)) {
                         self.report_timeline(
                             &report.item_id,
                             TimelineState::Stopped,

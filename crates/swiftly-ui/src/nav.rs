@@ -61,6 +61,8 @@ pub enum NavStyle {
     Desktop,
     /// Android phones and tablets: spring, interactive edge-swipe back.
     Touch,
+    /// A window over the app: it comes with the menu's spring and leaves with the quick one; its owner draws how.
+    Window,
 }
 
 impl NavStyle {
@@ -74,14 +76,14 @@ impl NavStyle {
 
     fn below_shift(self) -> f64 {
         match self {
-            NavStyle::Desktop => tuning::DESKTOP_BELOW_SHIFT,
+            NavStyle::Desktop | NavStyle::Window => tuning::DESKTOP_BELOW_SHIFT,
             NavStyle::Touch => tuning::TOUCH_BELOW_SHIFT,
         }
     }
 
     fn dim(self) -> f64 {
         match self {
-            NavStyle::Desktop => tuning::DESKTOP_DIM,
+            NavStyle::Desktop | NavStyle::Window => tuning::DESKTOP_DIM,
             NavStyle::Touch => tuning::TOUCH_DIM,
         }
     }
@@ -237,8 +239,12 @@ impl<R> Nav<R> {
             // keeps running and the new step is added to it (`swiftly_motion::Blend`).
             let curve = if self.reduce_motion {
                 Id::Reduced.curve()
-            } else {
+            } else if self.style != NavStyle::Window {
                 Id::PagesPush.curve()
+            } else if to > self.pos {
+                Id::Menu.curve()
+            } else {
+                Id::Float.curve()
             };
             let mut blend = match self.drive {
                 Drive::Blend { blend } => blend,
@@ -556,7 +562,7 @@ pub fn stack_view_driven(
     let count = pages.len();
     let top = drive.layers().top;
     let dim_colour = match style {
-        NavStyle::Desktop => {
+        NavStyle::Desktop | NavStyle::Window => {
             crate::components::color(swiftly_design::tokens_generated::color::SURFACE_BASE)
         }
         NavStyle::Touch => Color::new(0.0, 0.0, 0.0, 1.0),
@@ -615,7 +621,7 @@ pub fn stack_view_driven(
             wrapper
         })
         .collect();
-    if style == NavStyle::Desktop {
+    if style != NavStyle::Touch {
         let clear = Color::new(dim_colour.r, dim_colour.g, dim_colour.b, 0.0);
         let edge = Color::new(
             dim_colour.r,

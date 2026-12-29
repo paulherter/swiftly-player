@@ -27,7 +27,8 @@ pub struct SettingsSyncState {
     pub local: Vec<SyncSetting>,
     /// When the local values last changed (`None` = never synced).
     pub local_changed: Option<f64>,
-    /// The change time of the server's copy that was last seen here.
+    /// The change time of the server's copy that was last seen here. Below zero: since then a sign-out took where Seerr is
+    /// and how it is looked for off this device; the run brings them back and sends nothing the device found by itself.
     pub remote_seen: Option<f64>,
     /// The last sync was for another account.
     pub other_account: bool,
@@ -400,7 +401,8 @@ impl SettingsSyncModel {
                 let Some(post) = self.request(Method::Post, Some(body)) else {
                     return SettingsSyncOutcome::Unreachable;
                 };
-                match self.transport.send(post).await {
+                let answer = self.transport.send(post).await;
+                match answer.and_then(|a| a.of_server(Method::Post, &[])) {
                     Ok(a) if a.is_success() => SettingsSyncOutcome::Pushed { changed },
                     _ => SettingsSyncOutcome::Unreachable,
                 }
@@ -416,17 +418,10 @@ impl SettingsSyncModel {
         let shared = Arc::new(transport.clone());
         let core = swiftly_vm::SettingsSyncCore::new(&shared, host, account)?;
         let client = swiftly_vm::account_client(&shared, host, account)?;
-        let mut headers: Vec<(String, String)> = Url::parse(&account.base_url)
-            .ok()
-            .map(|u| {
-                OwnHeaders::of(&u)
-                    .into_iter()
-                    .map(|h| (h.name, h.value))
-                    .collect()
-            })
-            .unwrap_or_default();
-        headers.push(("Authorization".into(), client.authorization_header()));
-        headers.push(("Accept".into(), "application/json".into()));
+        let headers = vec![
+            ("Authorization".into(), client.authorization_header()),
+            ("Accept".into(), "application/json".into()),
+        ];
         Ok(Arc::new(Self {
             core,
             transport,
@@ -449,6 +444,7 @@ impl SettingsSyncModel {
         for (n, v) in &self.headers {
             req.set_header(n, v);
         }
+        OwnHeaders::apply(&mut req);
         if let Some(b) = body {
             req.set_header("Content-Type", "application/json");
             req.body = Some(b);
@@ -1070,6 +1066,45 @@ mod tests {
         assert_eq!(r.settings, SettingsSyncOutcome::Nothing);
         assert!((r.remote_changed - 5000.0).abs() < 1e-9);
         assert!(server.posts.lock().unwrap().is_empty());
+    }
+
+    /// F-577, the way of the Apple apps. Red: `cargo test -p swiftly-uniffi the_device_keeps_its_session` after
+    /// `perl -pi -e 's/\.map\(\|a\| a\.keeping_session_of.*//' crates/swiftly-vm/src/settings_sync_run.rs`.
+    #[tokio::test]
+    async fn the_device_keeps_its_session_when_another_one_signed_in() {
+        for (theirs, headers, cookie) in [
+            ("https://seerr.example", "", "connect.sid=abc"),
+            (
+                "https://seerr.example",
+                r#",\"koepfe\":[{\"name\":\"X-Gate\",\"wert\":\"made-up\"}]"#,
+                "connect.sid=abc",
+            ),
+            ("https://other.example", "", ""),
+        ] {
+            let doc = format!(
+                r#"{{"CustomPrefs":{{"swiftly.seerr":"{{\"adresse\":\"{theirs}\",\"keks\":\"\"{headers}}}","swiftly.seerrChanged":"9000000"}}}}"#
+            );
+            let (m, _) = model(&doc);
+            let r = m
+                .run_with_seerr(SettingsSyncState {
+                    local: Vec::new(),
+                    local_changed: None,
+                    remote_seen: Some(5000.0),
+                    other_account: false,
+                    now: 9999.0,
+                    seerr: Some(ACCESS.into()),
+                    seerr_changed: Some(1000.0),
+                })
+                .await
+                .unwrap();
+            let SeerrSyncOutcome::Adopt { access, .. } = r.seerr else {
+                panic!("{:?}", r.seerr);
+            };
+            let got: swiftly_seerr::SeerrAccess = serde_json::from_str(&access).unwrap();
+            assert_eq!(got.address, theirs);
+            assert_eq!(got.cookie, cookie, "{theirs}");
+            assert_eq!(got.headers.len(), usize::from(!headers.is_empty()));
+        }
     }
 
     #[tokio::test]

@@ -21,8 +21,11 @@ public enum SwiftlyPending {
     /// "Wer schaut?" (stage): how far the picked picture settles toward the centre before the page behind comes up
     /// (wish: `motion.pick-settle-travel` 16).
     public static let pickSettleTravel = CGFloat(16)
-    /// Header buttons on a glass disc: the back chevron moves this far left so it looks centred in the circle (reason: a chevron's weight sits right of its box; wish: `size.chevron-optical` 1.5).
-    public static let chevronOptical = CGFloat(1.5)
+    /// Header buttons on a glass disc: how far the back chevron stands left of its disc's middle. 0: the glyph's own middle is the disc's (measured; wish: `size.chevron-optical` 0).
+    public static let chevronOptical = CGFloat(0)
+    /// The Mac under the pointer and under a click, as a change of brightness (wish: `state.mac-hover`, `state.mac-press`).
+    public static let macHovered = 0.05
+    public static let macPressed = -0.08
     /// Header share on a glass disc: the glyph moves this far up so it looks centred (reason: the open box under the arrow carries the weight; wish: `size.share-optical`).
     public static let shareOptical = CGFloat(1.5)
     /// Video player head: the gap between the title and its small line under it, one block like the Apple TV app (reason: the 4 pt gap plus the centred 26 pt row read as a big hole; wish: `space.player-title-gap` 2).
@@ -112,7 +115,10 @@ extension SwiftlyPending {
     public static let scrimBandHold = 0.45
     public static let scrimBandKnee = 0.55
     /// A chosen language chip on the picture ground (wish: `color.chip-selected-on-picture`).
-    public static let chipSelectedOnPicture = ColorToken(light: SwiftlyTokens.Colors.surfaceSelected.light, dark: SwiftlyTokens.Colors.surfaceSelected.dark, alpha: 0.18)
+    public static let chipSelectedOnPicture = ColorToken(light: SwiftlyTokens.Colors.surfaceSelected.light, dark: SwiftlyTokens.Colors.surfaceSelected.dark, alpha: 0.24)
+    /// The chosen part and the pointer's light on the mini player's glass (wish: `color.glass-mini-chosen`, `color.glass-mini-hover`).
+    public static let miniGlassChosen = ColorToken(light: SwiftlyTokens.Colors.baseWhite.light, dark: SwiftlyTokens.Colors.baseWhite.dark, alpha: 0.09)
+    public static let miniGlassHover = ColorToken(light: SwiftlyTokens.Colors.baseWhite.light, dark: SwiftlyTokens.Colors.baseWhite.dark, alpha: 0.05)
     /// A layer's choice column: narrow for the short choices, on iPhone and iPad (wish: `size.layer-column`).
     public static let layerColumn = CGFloat(210)
     public static let layerColumnPad = CGFloat(260)
@@ -235,19 +241,19 @@ extension SwiftlyPending {
     public static let tvChannelName = TypeToken(size: 9 * Double(sheetTV), weight: .semibold, tracking: 0, lineHeight: 11 * Double(sheetTV))
     public static let tvSkipLabel = TypeToken(size: 14 * Double(sheetTV), weight: .semibold, tracking: 0, lineHeight: 17 * Double(sheetTV))
     /// White on the glass sheet: the quiet fill of a segment track and the close button, the chosen segment, the caption, the dim value (v2 `--fill-quiet`, `--fill-sel`, `.lab`, `--t-dim`, `.seg span`).
-    public static let playerSheetFillQuiet = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 0.10)
-    public static let playerSheetFillSelected = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 0.18)
-    public static let playerSheetCaption = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 0.55)
-    public static let playerSheetDim = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 0.60)
+    public static let playerSheetFillQuiet = SwiftlyTokens.Colors.playerSheetFillQuiet
+    public static let playerSheetFillSelected = SwiftlyTokens.Colors.playerSheetFillSelected
+    public static let playerSheetCaption = SwiftlyTokens.Colors.playerSheetCaption
+    public static let playerSheetDim = SwiftlyTokens.Colors.playerSheetDim
     /// The line under the player title ("S1 · F3 · Name"): 13 on 16, white at 72 % (v2 `.head .s`).
-    public static let playerTitleSub = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 0.72)
-    public static let playerSheetSegmentInk = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 0.78)
+    public static let playerTitleSub = SwiftlyTokens.Colors.playerTitleSub
+    public static let playerSheetSegmentInk = SwiftlyTokens.Colors.playerSheetSegmentInk
     /// The tile of the sheet's strip (episode, chapter): 162 x 91, corners 12, 12 between tiles, the picture's ground, the name and the "Läuft" mark (v2 `.ep`).
     public static let playerTileWidth = CGFloat(162)
     public static let playerTileHeight = CGFloat(91)
     public static let playerTileRadius = CGFloat(12)
     public static let playerTileGap = CGFloat(12)
-    public static let playerTileGround = ColorToken(light: 0x222222, dark: 0x222222, alpha: 1)
+    public static let playerTileGround = SwiftlyTokens.Colors.playerTileGround
     public static let playerTileName = TypeToken(size: 13, weight: .semibold, tracking: 0, lineHeight: 16)
     public static let playerTileNow = TypeToken(size: 11, weight: .bold, tracking: 0, lineHeight: 16)
     /// The next-episode card (v2 `.nx`): glass 340 wide, corners 24, 12 inside; the still 96 x 54 with corners 12; two lines beside it,
@@ -262,9 +268,9 @@ extension SwiftlyPending {
     public static let playerNextTitle = TypeToken(size: 15, weight: .semibold, tracking: 0, lineHeight: 20)
     public static let playerNextPill = TypeToken(size: 15, weight: .semibold, tracking: 0, lineHeight: 20)
     /// The filled pill before it has run (v2 `.pill.fill`): white at 62 %, dark text; the run fills it white.
-    public static let playerNextPillFill = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 0.62)
+    public static let playerNextPillFill = SwiftlyTokens.Colors.playerNextPillFill
     /// The lit copy of the skip pill (v2 `.pill.sk .lit`): white at 92 %, ink `playerNextPillInk`, swept in from the left over the display time.
-    public static let playerSkipLit = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 0.92)
+    public static let playerSkipLit = SwiftlyTokens.Colors.playerSkipLit
     /// The slot's parts (skip pill, card) rise 8 pt in 0.25 s and leave in 0.18 s; an episode change takes 0.45 s, the old picture
     /// to 94 % and half bright, the new one in from a 4 pt blur, the head shows the episode for 3 s (v2 "Bewegung").
     public static let playerSlotRise = CGFloat(8)
@@ -275,11 +281,11 @@ extension SwiftlyPending {
     public static let playerChangeDim = 0.5
     public static let playerChangeBlur = CGFloat(4)
     public static let playerChangeHead = 3.0
-    public static let playerNextPillInk = ColorToken(light: 0x111111, dark: 0x111111, alpha: 1)
-    public static let playerTileNowInk = ColorToken(light: 0x111111, dark: 0x111111, alpha: 1)
+    public static let playerNextPillInk = SwiftlyTokens.Colors.playerInkOnWhite
+    public static let playerTileNowInk = SwiftlyTokens.Colors.playerInkOnWhite
     /// White of the ring, the "Läuft" mark and the progress line, and the line's track (v2 `.ep .im`).
-    public static let playerTileWhite = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 1)
-    public static let playerTileTrack = ColorToken(light: 0xFFFFFF, dark: 0xFFFFFF, alpha: 0.35)
+    public static let playerTileWhite = SwiftlyTokens.Colors.baseWhite
+    public static let playerTileTrack = SwiftlyTokens.Colors.playerTileTrack
 }
 
 // Film and series header picture (parallax like Apple TV).
@@ -318,8 +324,8 @@ extension SwiftlyPending {
     public static let playerSheetLineGap = CGFloat(6)
     /// Launch with nothing stored: the three colour fields beside the accent under the blur, and the picked circle's
     /// flight, SwiftUI's default spring 0.5 / 0.825 (wish: `color.launch-field-1..3`, `motion.launch-flight`).
-    public static let launchField1 = ColorToken(light: 0x404CB3, dark: 0x404CB3, alpha: 1)
-    public static let launchField2 = ColorToken(light: 0x8C388C, dark: 0x8C388C, alpha: 1)
-    public static let launchField3 = ColorToken(light: 0x26808C, dark: 0x26808C, alpha: 1)
+    public static let launchField1 = SwiftlyTokens.Colors.launchField1
+    public static let launchField2 = SwiftlyTokens.Colors.launchField2
+    public static let launchField3 = SwiftlyTokens.Colors.launchField3
     public static let launchFlight = Animation.spring(response: 0.5, dampingFraction: 0.825)
 }

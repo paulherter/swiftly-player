@@ -171,7 +171,10 @@ impl<T: HttpTransport> EngineClient<T> {
 
     /// Sends and maps a non-2xx answer to the error; a 2xx answer comes back as is.
     async fn send_ok(&self, req: HttpRequest) -> Result<swiftly_net::HttpResponse, EngineError> {
-        let response = self.transport.send(req).await?;
+        let method = req.method;
+        let answer = self.transport.send(req).await;
+        swiftly_net::note_start(&self.base, &answer);
+        let response = answer?.of_server(method, &[401])?;
         if !response.is_success() {
             return Err(match serde_json::from_slice::<ErrorBody>(&response.body) {
                 Ok(body) => EngineError::Api {

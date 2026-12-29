@@ -1009,7 +1009,7 @@ fn series_card(cx: &Cx, icons: &Icons, f: &Fm, s: &SeasonSheet) -> Node {
 }
 
 /// `Theme.cornerCard`.
-const CARD_RADIUS: f32 = touch::RADIUS_CARD;
+const CARD_RADIUS: f32 = swiftly_ui::corner::CARD;
 
 fn cardify(rows: Vec<Node>) -> Node {
     wide(

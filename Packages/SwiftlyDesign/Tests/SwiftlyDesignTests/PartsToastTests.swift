@@ -21,6 +21,11 @@ final class PartsToastTests: XCTestCase {
     func testDurationRuleUnchanged() {
         XCTAssertEqual(SwiftlyToastRules.seconds(for: "a", device: .phone), SwiftlyPartsTheme.toastMin)
         XCTAssertEqual(SwiftlyToastRules.seconds(for: "a", device: .tv), SwiftlyPartsTheme.toastMax)
+        // "Undo" stays long enough to be reached; without a button nothing changes.
+        XCTAssertEqual(SwiftlyToastRules.seconds(for: "a", device: .phone, hasAction: true), 5)
+        XCTAssertEqual(SwiftlyToastRules.seconds(for: "a", device: .phone, hasAction: false), SwiftlyPartsTheme.toastMin)
+        XCTAssertEqual(SwiftlyToastRules.seconds(for: "a", device: .phone, hasAction: true, spoken: true), 20)
+        XCTAssertEqual(SwiftlyToastRules.seconds(for: "a", device: .phone, hasAction: false, spoken: true), SwiftlyPartsTheme.toastMin)
     }
 
     /// F-367: a toast whose text is set anew in the moment it closes must not stand for good.

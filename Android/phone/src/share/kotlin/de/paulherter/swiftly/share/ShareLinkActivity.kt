@@ -21,7 +21,7 @@ class ShareLinkActivity : Activity() {
         // This activity has a task of its own, and so has a player in the small window: neither is the app.
         val apart = setOf(javaClass.name, PlayerActivity::class.java.name)
         val running = getSystemService(ActivityManager::class.java).appTasks
-            .firstOrNull { task -> runCatching { task.taskInfo.baseActivity?.className }.getOrNull().let { it != null && it !in apart } }
+            .firstOrNull { task -> runCatching { task.taskInfo?.baseActivity?.className }.getOrNull().let { it != null && it !in apart } }
         if (runCatching { running?.moveToFront() }.getOrNull() == null)
             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         finish()

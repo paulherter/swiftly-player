@@ -712,6 +712,15 @@ pub(crate) fn send_all(text: &str) -> usize {
         .count()
 }
 
+/// Closes every socket of every device; how many there were.
+pub(crate) fn close_all() -> usize {
+    world()
+        .sockets
+        .iter()
+        .filter(|(_, _, tx)| tx.send(Out::Close).is_ok())
+        .count()
+}
+
 /// A play order for the device's socket, as the server forwards `POST /Sessions/{id}/Playing` (`Play` message).
 /// `false` when the device holds no socket.
 pub(crate) fn send_play(device: &str, item_ids: &str, ticks: i64) -> bool {

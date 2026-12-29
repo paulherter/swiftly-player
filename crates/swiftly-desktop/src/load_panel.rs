@@ -105,7 +105,7 @@ fn line_with(
         color::TEXT_PRIMARY
     };
     let t = |w: u16| TextStyle {
-        size: 15.0,
+        size: swiftly_design::tokens_generated::desktop::TEXT_BODY_DEFAULT.size,
         weight: w,
         tracking: 0.0,
         uppercase: false,
@@ -155,7 +155,7 @@ fn hint(cx: &Cx, s: &str) -> Node {
             cx,
             s,
             TextStyle {
-                size: 13.0,
+                size: space::TEXT_CAPTION_DEFAULT.size,
                 weight: 400,
                 tracking: 0.0,
                 uppercase: false,
@@ -192,7 +192,7 @@ pub fn load_sheet(cx: &Cx, icons: &Icons, env: &Env, spec: &LoadSpec) -> Node {
                 cx,
                 s,
                 TextStyle {
-                    size: 17.0,
+                    size: swiftly_design::tokens_generated::desktop::TEXT_HEADING_CATEGORY.size,
                     weight: 600,
                     tracking: 0.0,
                     uppercase: false,
@@ -542,7 +542,7 @@ fn mac_hint(cx: &Cx, s: &str) -> Node {
             cx,
             s,
             TextStyle {
-                size: 13.0,
+                size: space::TEXT_CAPTION_DEFAULT.size,
                 weight: 400,
                 tracking: 0.0,
                 uppercase: false,
@@ -585,7 +585,7 @@ fn sheet_title_zoomed(cx: &Cx, s: &str, lines: usize, zoom: f32) -> Node {
 }
 
 /// `Radius.card` of the sheets' box.
-const BOX_RADIUS: f32 = space::RADIUS_CARD;
+const BOX_RADIUS: f32 = swiftly_ui::corner::CARD;
 
 /// The box of the sheets (`MenuAtPointer`): the control surface, corner `radius.card` 26, a hairline `borderEdge` inside
 /// its edge and the popover shadow; `w` wide.
@@ -1271,7 +1271,7 @@ impl ClickSheet {
     /// The name of the title the sheet is about (15 semibold), at most `lines` lines.
     pub(crate) fn name(&mut self, cx: &Cx, s: &str, lines: usize) {
         let style = TextStyle {
-            size: 15.0,
+            size: swiftly_design::tokens_generated::desktop::TEXT_LABEL_ROW_TITLE.size,
             weight: 600,
             tracking: 0.0,
             uppercase: false,
@@ -1282,7 +1282,7 @@ impl ClickSheet {
     /// The quiet text under the title or over a field (`Theme.small` in `Theme.fontQuiet`).
     pub(crate) fn note(&mut self, cx: &Cx, s: &str, bottom: f32) {
         let style = TextStyle {
-            size: 13.0,
+            size: space::TEXT_CAPTION_DEFAULT.size,
             weight: 400,
             tracking: 0.0,
             uppercase: false,
@@ -1341,7 +1341,7 @@ impl ClickSheet {
         h: f32,
     ) {
         let style = TextStyle {
-            size: 15.0,
+            size: swiftly_design::tokens_generated::desktop::TEXT_LABEL_ROW_TITLE.size,
             weight: 600,
             tracking: 0.0,
             uppercase: false,
@@ -1455,6 +1455,8 @@ pub(crate) fn action_sheet(
 ) -> Node {
     let f: Fm = forms::fm(env);
     let mut sheet = ClickSheet::new(cx, title).closing(close);
+    // Every one of these is a question: it is read in full, a longer one wraps.
+    sheet.col[0] = sheet_title_zoomed(cx, title, 4, 1.0);
     if let Some(note) = note {
         // A point smaller than the note of a question.
         let style = forms::mac::style(forms::mac::SHEET_NOTE);

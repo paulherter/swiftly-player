@@ -97,7 +97,7 @@ private struct SheetRow: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             case let .value(id, label, value, enabled, _):
                 Button { act(.select(id)) } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: SwiftlyTokens.Spacing.xs) {
                         Text(verbatim: label).partFont(SwiftlyPending.playerSheetRowText).lineLimit(1).layoutPriority(1)
                         Spacer(minLength: SwiftlyPending.playerControlGap)
                         if let value, !value.isEmpty {
@@ -407,7 +407,7 @@ struct SwiftlySheetLayoutView: View {
             // Every group and the rows beneath are at most a column wide ("Einstellungen … einfach nur
             // langgezogen"): two groups side by side where they fit, one under the other otherwise.
             ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                     groupStack(groups)
                     if !buttons.isEmpty {
                         // Proper buttons (Gemeinsam schauen): the player's glass pills, side by side, left-aligned.
@@ -602,7 +602,7 @@ struct SheetRowTVStyle: ButtonStyle {
             configuration.label
                 .colorMultiply(focused ? Color.swiftlyGrey(SwiftlyTokens.State.focusInkGrey) : .white)
                 .background {
-                    RoundedRectangle(cornerRadius: radius, style: .continuous).fill(SwiftlyTokens.Colors.baseWhite.color)
+                    RoundedRectangle(cornerRadius: radius, style: .continuous).fill(SwiftlyPartsTheme.tvFocusWhite)
                         .opacity(focused ? 1 : 0)
                 }
                 // Focus lands at once, words and surface together: an inherited focus animation let the words' colour arrive

@@ -24,8 +24,8 @@ public enum SwiftlyPressMenuShape: Sendable {
     var radius: CGFloat {
         switch self {
         case .tile: SwiftlyTokens.Radius.tile
-        case .wide: SwiftlyTokens.Radius.tileWide
-        case .small, .round: SwiftlyTokens.Radius.tileSmall
+        case .wide: SwiftlyCorner.tileWide
+        case .small, .round: SwiftlyCorner.tileSmall
         }
     }
 
@@ -86,18 +86,7 @@ extension View {
     @ViewBuilder
     public func swiftlyPressMenu(shape: SwiftlyPressMenuShape = .tile, rows: @escaping () -> [SwiftlyMenuRowSpec],
                                  run: @escaping (String) -> Void) -> some View {
-        swiftlyPressMenu(shape: shape) {
-            ForEach(rows(), id: \.id) { row in
-                switch row {
-                case let .action(id, label, symbol, destructive):
-                    SwiftlyMenuEntry(Text(verbatim: label), symbol: symbol, destructive: destructive) { run(id) }
-                case .divider:
-                    Divider()
-                default:
-                    EmptyView()
-                }
-            }
-        }
+        swiftlyPressMenu(shape: shape) { SwiftlyPressRows(rows: rows, run: run) }
     }
 
     #if os(iOS)
@@ -109,4 +98,24 @@ extension View {
         modifier(SwiftlyPressMenu(entries: entries, preview: preview, shape: shape))
     }
     #endif
+}
+
+/// The rows of a rows-mode menu, asked for in a body of their own: that runs when the menu opens, not with every body of the
+/// tile that carries it (a grid of covers builds eight tiles in one frame while it scrolls).
+private struct SwiftlyPressRows: View {
+    let rows: () -> [SwiftlyMenuRowSpec]
+    let run: (String) -> Void
+
+    var body: some View {
+        ForEach(rows(), id: \.id) { row in
+            switch row {
+            case let .action(id, label, symbol, destructive):
+                SwiftlyMenuEntry(Text(verbatim: label), symbol: symbol, destructive: destructive) { run(id) }
+            case .divider:
+                Divider()
+            default:
+                EmptyView()
+            }
+        }
+    }
 }

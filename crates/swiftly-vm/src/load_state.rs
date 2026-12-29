@@ -182,6 +182,33 @@ impl LoadFailure {
         )
     }
 
+    /// [`Self::copy`] of a page that knows the whole address of its server (`address`, `None`: not known): a server that says it
+    /// is starting has words of its own.
+    #[must_use]
+    pub fn copy_at(self, server: &str, address: Option<&str>) -> (&'static str, String) {
+        match address.and_then(|a| self.start_words(a)) {
+            Some((title, text)) => (title, text.to_owned()),
+            None => self.copy(server),
+        }
+    }
+
+    /// Heading and sentence while the server at this address says it is starting (`swiftly_net::server_starting`); they stand in
+    /// the place of "Server ist abgetaucht". `None` for every other cause and server. The name alone does not do: another
+    /// server on the same machine has the same one.
+    #[must_use]
+    pub fn start_words(self, address: &str) -> Option<(&'static str, &'static str)> {
+        (matches!(self, Self::Offline | Self::Failed(FailKind::Server))
+            && swiftly_net::server_starting(address))
+        .then(|| {
+            (
+                swiftly_l10n::tr("Der Server startet gerade"),
+                swiftly_l10n::tr(
+                    "Nach einem Update dauert das etwas länger. Sobald er da ist, gehts hier von selbst weiter.",
+                ),
+            )
+        })
+    }
+
     /// What a failed request means for the page's own error text: the network could not be
     /// reached, the account was refused, the server errored, or the answer was unreadable.
     #[must_use]
@@ -201,6 +228,15 @@ impl LoadFailure {
             ErrorTopic::Decode => Self::Failed(FailKind::Unreadable),
         }
     }
+}
+
+/// Seconds a page without a server waits before it asks again by itself, after `tries` tries in a row that found none: the
+/// wait the server at `address` asked for while it starts, else the schedule of `swiftly_rules::server_back`. `None`: the page
+/// does not know the address.
+#[must_use]
+pub fn server_retry_after(tries: u32, address: Option<&str>) -> f64 {
+    let asked = address.and_then(swiftly_net::starting_wait);
+    asked.unwrap_or_else(|| swiftly_rules::server_back::retry_after(tries))
 }
 
 /// The server did not answer at all: unreachable, or only the gateway in front of it spoke (502, 503, 504, a server that

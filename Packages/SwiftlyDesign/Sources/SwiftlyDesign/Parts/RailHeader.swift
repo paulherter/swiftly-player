@@ -10,6 +10,7 @@ public struct SwiftlyRailHeader: View {
     private let linkLabel: Text?
     private let titleColor: Color
     private let linkColor: Color
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(title: Text, link: Text? = nil, linkLabel: Text? = nil, titleColor: Color, linkColor: Color) {
         self.title = title
@@ -57,6 +58,8 @@ public struct SwiftlyRailHeader: View {
             title
                 .partText(Self.titleToken)
                 .lineLimit(1)
+                // Large type: the row keeps its height, so a heading that no longer fits gets a little smaller before it is cut off.
+                .minimumScaleFactor(typeSize > .xxLarge ? 0.8 : 1)
                 .truncationMode(.tail)
                 .foregroundStyle(titleColor)
             if let link {

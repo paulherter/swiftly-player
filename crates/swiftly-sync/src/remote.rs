@@ -154,6 +154,10 @@ pub const KEEP_ALIVE_FLOOR: f64 = 5.0;
 pub const PING_AFTER: f64 = 15.0;
 /// How long the answer (any frame, normally the Pong) may take before the link counts as dead, in seconds.
 pub const PONG_WITHIN: f64 = 10.0;
+/// A link that was down for less than this many seconds was not down long enough to have missed an event worth a refresh.
+pub const REFRESH_AFTER_OUTAGE: f64 = 5.0;
+/// A send that has not finished after this many seconds means the link is stuck.
+pub const SEND_LIMIT: f64 = 20.0;
 
 /// What a socket owner does next ([`LinkPulse::step`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,6 +225,51 @@ impl LinkPulse {
                 PulseStep::SendPing
             }
             None => PulseStep::Wait,
+        }
+    }
+}
+
+/// How long a control link was gone, and whether events may have been missed so that the lists must load again: the rule of
+/// `RemoteChannel::outage` (Android) for a host that owns its socket. Pure: the caller passes both clocks in seconds, `awake`
+/// (monotonic, may stand still while the device sleeps) and `wall` (counts the sleep).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LinkAbsence {
+    /// The first loss of a series of failed reconnects, on the awake clock.
+    lost_since: Option<f64>,
+    /// When the link was last known to be alive, on the wall clock.
+    alive_at: Option<f64>,
+}
+
+impl LinkAbsence {
+    /// The link ended, or a reconnect failed.
+    pub fn lost(&mut self, awake: f64) {
+        self.lost_since.get_or_insert(awake);
+    }
+
+    /// A keep-alive of ours went out. It counts only when it was on time; after a longer gap the device slept and the send may
+    /// have gone into a dead socket.
+    pub fn kept_up(&mut self, wall: f64) {
+        if self
+            .alive_at
+            .is_some_and(|before| wall - before <= KEEP_ALIVE_INTERVAL + SEND_LIMIT)
+        {
+            self.alive_at = Some(wall);
+        }
+    }
+
+    /// A frame came in; `again` says it is the first one after a loss. `true`: the link was gone for
+    /// [`REFRESH_AFTER_OUTAGE`] or longer, or nobody knows how long. The longer of two measures counts: the time since the loss
+    /// was noticed, and the silence before this frame less one keep-alive interval, which a quiet link spends without any.
+    pub fn received(&mut self, awake: f64, wall: f64, again: bool) -> bool {
+        let before = self.alive_at.replace(wall);
+        if !again {
+            return false;
+        }
+        let noticed = self.lost_since.take().map(|since| awake - since);
+        let silent = before.map(|at| wall - at - KEEP_ALIVE_INTERVAL);
+        match (noticed, silent) {
+            (None, None) => true,
+            (a, b) => a.unwrap_or(0.0).max(b.unwrap_or(0.0)) >= REFRESH_AFTER_OUTAGE,
         }
     }
 }

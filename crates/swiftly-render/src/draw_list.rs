@@ -83,6 +83,9 @@ pub struct DrawQuad {
     /// Rounded clip as `(x0, y0, x1, y1, radius)`: the picture of the quad is cut to this rounded rectangle, with an
     /// anti-aliased edge (a card that clips its children, SwiftUI `clipShape(RoundedRectangle)`). Radius 0 = none.
     pub round_clip: [f32; 5],
+    /// Runs out to the right per pixel: `(x, depth)`, gone at `x`, whole from `depth` points before it on
+    /// ([`DrawList::run_out_right`]). Depth 0 = none.
+    pub run_out: [f32; 2],
     /// Fill, gradient start, image tint, glyph colour, shadow colour or glass tint.
     pub color: Color,
     /// Gradient end colour.
@@ -116,6 +119,11 @@ pub struct DrawQuad {
     /// Only with `corner_fade`: how much of the quad the layers of its stack over it hide (0 nothing, 1 all). The mask counts
     /// once for the whole stack then ([`DrawList::settle_corner_fades`]).
     pub covered: f32,
+    /// Belongs to a layer over the whole window (an open menu, a sheet, a tooltip): what the window draws over its pages goes
+    /// below it ([`DrawList::insert_below_front`]). Only the order of the list knows it, the renderers do not.
+    pub front: bool,
+    /// Turn about the centre of `rect` in radians, clockwise ([`DrawList::turn_from`]). A backdrop blur does not turn.
+    pub turn: f32,
 }
 
 impl DrawQuad {
@@ -165,6 +173,7 @@ impl DrawQuad {
             rect,
             clip: [clip.x, clip.y, clip.max_x(), clip.max_y()],
             round_clip: [0.0; 5],
+            run_out: [0.0; 2],
             color: Color::CLEAR,
             color2: Color::CLEAR,
             border_color: Color::CLEAR,
@@ -180,16 +189,37 @@ impl DrawQuad {
             dither: false,
             corner_fade: false,
             covered: 0.0,
+            front: false,
+            turn: 0.0,
         }
+    }
+
+    /// The rectangle the turned quad covers (`rect` itself without a turn).
+    pub fn turned_bounds(&self) -> Rect {
+        if self.turn == 0.0 {
+            return self.rect;
+        }
+        let r = &self.rect;
+        let (n, c) = (self.turn.sin().abs(), self.turn.cos().abs());
+        let (w, h) = (r.w * c + r.h * n, r.w * n + r.h * c);
+        Rect::new(r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, w, h)
     }
 
     /// Appends the 176-byte little-endian instance: rect, clip, colour, colour2, border colour, radii, uv,
     /// `(border_width, blur, opacity, kind + 16 * flags)`, gradient, rounded clip rectangle, `(radius, blur share of a backdrop
-    /// blur, covered share under a corner fade, 0)`.
+    /// blur, covered share under a corner fade, turn)`. A quad that is neither a blur nor under a corner fade has the two free
+    /// middle ones for its `run_out`.
     pub fn write_bytes(&self, out: &mut Vec<u8>) {
         let r = &self.rect;
         let flags =
             u32::from(self.grouped) + 2 * u32::from(self.dither) + 4 * u32::from(self.corner_fade);
+        let (second, third) = if self.kind == QuadKind::BackdropBlur {
+            (self.blur_share, self.covered)
+        } else if self.corner_fade {
+            (0.0, self.covered)
+        } else {
+            (self.run_out[0], self.run_out[1])
+        };
         let floats: [f32; 44] = {
             let (c, c2, bc, ra) = (self.color, self.color2, self.border_color, self.radii);
             [
@@ -234,13 +264,9 @@ impl DrawQuad {
                 self.round_clip[2],
                 self.round_clip[3],
                 self.round_clip[4],
-                if self.kind == QuadKind::BackdropBlur {
-                    self.blur_share
-                } else {
-                    0.0
-                },
-                self.covered,
-                0.0,
+                second,
+                third,
+                self.turn,
             ]
         };
         for f in floats {
@@ -261,6 +287,8 @@ pub struct DrawList {
     scale: f32,
     clips: Vec<Clip>,
     opacities: Vec<f32>,
+    front: bool,
+    held: bool,
 }
 
 /// One entry of the clip stack: the rectangle and the innermost rounded clip in force (`(x0, y0, x1, y1, radius)`).
@@ -284,6 +312,8 @@ impl DrawList {
                 round: [0.0; 5],
             }],
             opacities: Vec::new(),
+            front: false,
+            held: false,
         }
     }
 
@@ -359,6 +389,22 @@ impl DrawList {
         }
     }
 
+    /// The quads from `first` on run out to the right: gone at `x`, whole from `depth` points before it on, pixel by pixel. For a
+    /// rail over a ground that changes, where no ramp in one colour can lie over it. A glass quad has no ramp of its own and takes
+    /// the share at its middle.
+    pub fn run_out_right(&mut self, first: usize, x: f32, depth: f32) {
+        if depth <= 0.0 {
+            return;
+        }
+        for q in self.quads.iter_mut().skip(first) {
+            if q.kind == QuadKind::BackdropBlur {
+                q.fade(((x - q.rect.x - q.rect.w / 2.0) / depth).clamp(0.0, 1.0));
+            } else if q.run_out[1] <= 0.0 && q.clip[2] > x - depth {
+                q.run_out = [x, depth];
+            }
+        }
+    }
+
     /// The quads for in-place edits (the image hub blanks stale picture rectangles).
     pub fn quads_mut(&mut self) -> &mut [DrawQuad] {
         &mut self.quads
@@ -397,8 +443,11 @@ impl DrawList {
     }
 
     /// Appends the quads of `other` moved right by `dx` points and clipped to this canvas (a page of a navigation
-    /// stack drawn by another UI).
+    /// stack drawn by another UI). The way is a whole number of pixels: glyphs and icons already stand on the pixel grid, and
+    /// 193.6 pixels (the sidebar at 0.88) put every letter of the page between two of them.
     pub fn append_shifted(&mut self, other: &DrawList, dx: f32) {
+        let dx = (dx * self.scale).round() / self.scale;
+        self.held |= other.held;
         for q in other.quads() {
             let mut q = *q;
             q.rect.x += dx;
@@ -406,10 +455,73 @@ impl DrawList {
             q.clip[2] = (q.clip[2] + dx).min(self.width);
             q.round_clip[0] += dx;
             q.round_clip[2] += dx;
+            q.run_out[0] += dx;
             if q.clip[2] > q.clip[0] {
                 self.quads.push(q);
             }
         }
+    }
+
+    /// Appends the quads of `other` (a page drawn by another UI) with its corner at `(at.x, at.y)`, cut to `at`. A quad without a
+    /// rounded clip of its own is cut to the rounded rectangle `window` with corner `radius` as well: the page stands in a window
+    /// whose corners it must not leave.
+    pub fn append_into(&mut self, other: &DrawList, at: Rect, window: Rect, radius: f32) {
+        let clip = [
+            at.x.max(0.0),
+            at.y.max(0.0),
+            at.max_x().min(self.width),
+            at.max_y().min(self.height),
+        ];
+        self.held |= other.held;
+        for q in other.quads() {
+            let mut q = *q;
+            q.rect.x += at.x;
+            q.run_out[0] += at.x;
+            q.rect.y += at.y;
+            for (i, d) in [at.x, at.y, at.x, at.y].into_iter().enumerate() {
+                q.clip[i] += d;
+                q.round_clip[i] += d;
+            }
+            q.clip[0] = q.clip[0].max(clip[0]);
+            q.clip[1] = q.clip[1].max(clip[1]);
+            q.clip[2] = q.clip[2].min(clip[2]);
+            q.clip[3] = q.clip[3].min(clip[3]);
+            if q.round_clip[4] <= 0.0 {
+                q.round_clip = [window.x, window.y, window.max_x(), window.max_y(), radius];
+            }
+            if q.clip[2] > q.clip[0] && q.clip[3] > q.clip[1] {
+                self.quads.push(q);
+            }
+        }
+    }
+
+    /// From here on quads belong to a layer over the window (or no longer). Returns what was set before.
+    pub fn set_front(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.front, on)
+    }
+
+    /// An open menu or sheet holds the window: a click goes to it wherever it lands.
+    pub fn hold_window(&mut self) {
+        self.held = true;
+    }
+
+    /// Whether a layer of this list holds the window ([`Self::hold_window`]).
+    pub fn holds_window(&self) -> bool {
+        self.held
+    }
+
+    /// Puts `other` over the pages and below the first layer over the window. Returns where its quads stand now.
+    pub fn insert_below_front(&mut self, other: &DrawList) -> std::ops::Range<usize> {
+        let at = self
+            .quads
+            .iter()
+            .position(|q| q.front)
+            .unwrap_or(self.quads.len());
+        let above = self.quads.split_off(at);
+        self.append_shifted(other, 0.0);
+        let end = self.quads.len();
+        self.quads.extend(above);
+        at..end
     }
 
     /// Moves every quad (and its clip) right by `dx` points, clipped to the canvas: the page below a pushed page that
@@ -422,6 +534,7 @@ impl DrawList {
             q.clip[2] = (q.clip[2] + dx).min(width);
             q.round_clip[0] += dx;
             q.round_clip[2] += dx;
+            q.run_out[0] += dx;
             q.clip[2] > q.clip[0]
         });
     }
@@ -450,12 +563,33 @@ impl DrawList {
             resize(&mut q.rect);
             q.clip = q.clip.map(|v| v * k);
             q.round_clip = q.round_clip.map(|v| v * k);
+            q.run_out = q.run_out.map(|v| v * k);
             q.radii.tl *= k;
             q.radii.tr *= k;
             q.radii.bl *= k;
             q.radii.br *= k;
             q.border_width *= k;
             q.blur *= k;
+        }
+    }
+
+    /// Draws everything `k` times as large around the middle of the canvas (a window that grows into its place).
+    pub fn zoom(&mut self, k: f32) {
+        if k <= 0.0 || !k.is_finite() || k == 1.0 {
+            return;
+        }
+        let (scale, w, h) = (self.scale, self.width, self.height);
+        self.rebase_scale(scale / k);
+        (self.scale, self.width, self.height) = (scale, w, h);
+        let (dx, dy) = (w * (1.0 - k) / 2.0, h * (1.0 - k) / 2.0);
+        for q in &mut self.quads {
+            q.rect.x += dx;
+            q.rect.y += dy;
+            q.run_out[0] += dx;
+            for (i, d) in [dx, dy, dx, dy].into_iter().enumerate() {
+                q.clip[i] += d;
+                q.round_clip[i] += d;
+            }
         }
     }
 
@@ -570,6 +704,7 @@ impl DrawList {
     fn quad(&self, rect: Rect, kind: QuadKind) -> DrawQuad {
         let mut q = DrawQuad::base(rect, self.clip(), kind);
         q.round_clip = self.round();
+        q.front = self.front;
         q
     }
 
@@ -854,6 +989,21 @@ impl DrawList {
         self.push(q);
     }
 
+    /// Turns everything drawn since `from` (the number of [`quads`](Self::quads) before) by `radians` clockwise about `pivot`, as one
+    /// picture. Clips stay upright.
+    pub fn turn_from(&mut self, from: usize, radians: f32, pivot: [f32; 2]) {
+        let (n, c) = radians.sin_cos();
+        for q in self.quads.iter_mut().skip(from) {
+            let (x, y) = (
+                q.rect.x + q.rect.w / 2.0 - pivot[0],
+                q.rect.y + q.rect.h / 2.0 - pivot[1],
+            );
+            q.rect.x += x * c - y * n - x;
+            q.rect.y += x * n + y * c - y;
+            q.turn += radians;
+        }
+    }
+
     /// Like [`image`](Self::image), with one level of noise added so a pre-computed slow ramp (a faded backdrop) does not
     /// band in 8 bits.
     pub fn image_dithered(
@@ -1108,6 +1258,25 @@ mod tests {
         assert_eq!(q.border_color, Color::WHITE);
     }
 
+    /// F-667: a page beside the sidebar kept its letters between two pixels wherever 220 points were no whole pixels.
+    #[test]
+    fn a_page_beside_the_sidebar_stays_on_the_pixel_grid() {
+        for os in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let scale = os * 0.88;
+            let mut page = DrawList::new(400., 100., scale);
+            page.fill(
+                Rect::new(10. / scale, 0., 20. / scale, 5.),
+                Color::BLACK,
+                0.,
+            );
+            let mut window = DrawList::new(800., 100., scale);
+            window.append_shifted(&page, 220.);
+            let left = window.quads()[0].rect.x * scale;
+            assert!((left - left.round()).abs() < 1e-2, "{os}: {left}");
+            assert!((left - (220. * scale + 10.)).abs() <= 0.51);
+        }
+    }
+
     #[test]
     fn profile_layer_rebases_without_resizing_the_window_or_its_textures() {
         let mut layer = DrawList::new(1100., 660., 1.5);
@@ -1321,6 +1490,26 @@ mod tests {
         );
         assert!((o[2] - 0.5).abs() < 1e-3, "half way in: {}", o[2]);
         assert_eq!((o[3], o[4]), (1.0, 1.0), "whole inside, a clean end below");
+    }
+
+    #[test]
+    fn a_rail_runs_out_pixel_by_pixel_and_follows_its_page() {
+        let mut l = DrawList::new(100.0, 10.0, 1.0);
+        l.fill(Rect::new(0.0, 0.0, 100.0, 5.0), Color::WHITE, 0.0);
+        l.push_clip(Rect::new(0.0, 5.0, 80.0, 5.0));
+        l.fill(Rect::new(40.0, 5.0, 60.0, 5.0), Color::WHITE, 0.0);
+        l.pop_clip();
+        l.run_out_right(1, 80.0, 20.0);
+        let run = |l: &DrawList| l.quads().iter().map(|q| q.run_out).collect::<Vec<_>>();
+        assert_eq!(run(&l), [[0.0, 0.0], [80.0, 20.0]], "only from `first` on");
+        let mut b = Vec::new();
+        l.quads()[1].write_bytes(&mut b);
+        let f = |i: usize| f32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+        assert_eq!((f(41), f(42)), (80.0, 20.0), "what the shader reads");
+        l.shift_all(5.0);
+        assert_eq!(run(&l)[1], [85.0, 20.0], "it moves with the page");
+        l.rebase_scale(2.0);
+        assert_eq!(run(&l)[1], [42.5, 10.0], "and grows with it");
     }
 
     #[test]

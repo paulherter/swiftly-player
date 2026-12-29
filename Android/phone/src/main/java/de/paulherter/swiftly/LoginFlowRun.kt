@@ -55,6 +55,9 @@ class LoginFlowRun(
     /** "Erweitert": headers for a service in front of the server; sent with the address check. */
     var headers: String = "[]"
     private var coreHeaders = 0
+    /** Grows when the typed headers stay behind with the old address: the page empties its rows. */
+    internal var headersLeft by mutableStateOf(0)
+        private set
 
     /** Mirrors the typed "Erweitert" rows into the core flow (it owns the list that goes out with the address check). */
     fun syncHeaders(rows: List<HeaderRow>) {
@@ -72,7 +75,9 @@ class LoginFlowRun(
     /** The server a "Neu anmelden nötig" row opened this flow for; its row goes even when the server has another address by now. */
     private val refused: String? = (entry as? LoginFlowEntry.SignInAgain)?.address
 
-    private var server: String = ""
+    /** Where the found server answers; Quick Connect signs in there. */
+    internal var server: String = ""
+        private set
     private var session: String? = null
 
     /** The signed-in account's own picture (`border` px), from the session the sign-in just produced; null without one. */
@@ -234,6 +239,8 @@ class LoginFlowRun(
         scope.launch {
             while (turn == plexTurn && state.step == LoginFlowStep.PLEX_LINK) {
                 delay(plexPause)
+                // Back during the pause: no question after it (F-606).
+                if (turn != plexTurn || state.step != LoginFlowStep.PLEX_LINK) return@launch
                 val raw = try { plex.poll() } catch (e: CancellationException) { throw e } catch (e: Throwable) {
                     if (turn == plexTurn) { send(LoginFlowIntent.PlexAnswered(LoginPlexAnswer.Error(map(e)))); plexLinkEnded() }
                     return@launch
@@ -328,6 +335,9 @@ class LoginFlowRun(
     }
     internal var publicUsers: suspend () -> String = { withContext(Dispatchers.IO) { app.rk.publicUser(newServer).await() } }
 
+    /** The own headers into the vault; replaced by the unit test. */
+    internal var storeHeaders: () -> Unit = { app.storeOwnHeaders() }
+
     /** The address check that runs now; the user list of an earlier one is dropped. */
     private var checking: ULong? = null
 
@@ -336,9 +346,8 @@ class LoginFlowRun(
             val o = JSONObject(connect(url))
             // The core asks about http for a public host; the flow asks the question itself, from the typed reason of the https attempt.
             if (InsecureAsk.from(o) != null) { send(LoginFlowIntent.CheckedFailed(mark, app.rk.takeFailedError() ?: LoginFlowError.Network(-2200))); return }
-            if (headers != "[]") app.storeOwnHeaders()
-            server = url
-            send(LoginFlowIntent.CheckedOk(mark, CoreKind.JELLYFIN, o.getString("name"), o.optString("version").ifEmpty { null }))
+            server = o.fieldText("adresse")?.takeIf { it.isNotEmpty() } ?: url
+            if (found(mark, CoreKind.JELLYFIN, o)) return
             val users = runCatching {
                 JSONArray(publicUsers()).let { a ->
                     (0 until a.length()).map { a.getJSONObject(it) }.map {
@@ -355,6 +364,23 @@ class LoginFlowRun(
         }
     }
 
+    /** A server answered the check: it goes to the core with the address it answers under now. `true`: under another name, the core asks first. */
+    private fun found(mark: ULong, kind: CoreKind, o: JSONObject): Boolean {
+        val name = o.getString("name")
+        val version = o.optString("version").ifEmpty { null }
+        val moved = o.optJSONObject("moved")
+        send(if (moved == null) LoginFlowIntent.CheckedOk(mark, kind, name, version)
+            else LoginFlowIntent.CheckedMoved(mark, kind, name, version, moved.getString("to")))
+        if (moved?.optBoolean("ask") == true) return true
+        if (moved?.optBoolean("ownHeaders") == false) {
+            // Not the own server any more: the core has dropped what was typed for the old address.
+            headers = "[]"; coreHeaders = 0; headersLeft += 1
+        }
+        // Typed for this check, or the ones of the old address the core has set down for the new one.
+        if (headers != "[]" || moved?.optBoolean("ownHeaders") == true) storeHeaders()
+        return false
+    }
+
     /**
      * The address check of an Emby server (`embyCheck`): the server's card and its public accounts go to the core, which owns
      * the steps. Something that answers as Jellyfin goes back as Jellyfin, so the core shows its "wrong kind" step.
@@ -364,9 +390,8 @@ class LoginFlowRun(
             val o = JSONObject(withContext(Dispatchers.IO) { app.rk.embyCheck(url, headers).await() })
             when (o.getString("result")) {
                 "ok" -> {
-                    if (headers != "[]") app.storeOwnHeaders()
                     server = o.fieldText("adresse")?.takeIf { it.isNotEmpty() } ?: url
-                    send(LoginFlowIntent.CheckedOk(mark, CoreKind.EMBY, o.getString("name"), o.optString("version").ifEmpty { null }))
+                    if (found(mark, CoreKind.EMBY, o)) return
                     send(LoginFlowIntent.UsersLoaded(o.fieldList("konten") { WhoUserInfo(it.getString("id"), it.getString("name"), it.fieldText("image"), false) }))
                     send(LoginFlowIntent.QuickOffered(false))
                 }
@@ -477,7 +502,8 @@ class LoginFlowRun(
         // The refusal's HTTP status (wrong password = 401) lives in the core; the flow picks its own text from it.
         // The typed reason lives in the core (http status, network code, certificate cause); a thrown message has lost it.
         val typed = app.rk.takeFailedError()
-        if (typed != null && (signIn || typed !is LoginFlowError.Http)) return typed
+        // A 503 goes on as one: the core noted whether that server is starting and words it.
+        if (typed != null && (signIn || typed !is LoginFlowError.Http || typed.status.toInt() == 503)) return typed
         if (e is java.net.UnknownHostException || e is java.net.ConnectException || e is java.net.SocketTimeoutException) {
             return LoginFlowError.Network(-1004)
         }

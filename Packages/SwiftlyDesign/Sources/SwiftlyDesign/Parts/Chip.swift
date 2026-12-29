@@ -243,7 +243,7 @@ private struct SwiftlyChipBody: View {
         // On glass (touch at rest) the word is pure white (`text.on-glass`); the Mac's own chip is no glass and stays quiet.
         case .phone, .pad: return spec.selected ? SwiftlyTokens.Colors.accentSelection.color : SwiftlyTokens.Colors.textOnGlass.color
         case .mac: return spec.selected ? SwiftlyTokens.Colors.accentSelection.color : SwiftlyTokens.Colors.textSecondary.color
-        case .tv: return SwiftlyTokens.Colors.textPrimary.color
+        case .tv: return SwiftlyTokens.Colors.textOnGlass.color
         }
     }
 
@@ -311,8 +311,14 @@ private struct SwiftlyChipBody: View {
                 if isHovering || pressed { surface.fill(SwiftlyTokens.Colors.surfaceHover.color) }
             }
         case .tv:
-            surface.fill(isFocused ? SwiftlyTokens.Colors.stateFocusFill.color
-                                   : (spec.selected ? SwiftlyTokens.Colors.surfacePressed.color : SwiftlyTokens.Colors.surfaceTranslucent.color))
+            // The same glass as every filter of the app; the chosen one is lighter, focus is the focus white.
+            if isFocused {
+                surface.fill(SwiftlyPartsTheme.tvFocusWhite)
+            } else {
+                Color.clear.swiftlyGlass(.chip, in: Capsule())
+                    .overlay { if spec.selected { Capsule().fill(SwiftlyTokens.Colors.baseWhite.color.opacity(SwiftlyTVLook.chipChosen)) } }
+                    .transition(.swiftlyFade)
+            }
         }
     }
 }
@@ -401,7 +407,7 @@ public struct SwiftlyBadge<Content: View>: View {
                 .padding(.horizontal, compact ? SwiftlyChipTheme.badgeCompactPadH : (device == .tv ? SwiftlyChipTheme.tvBadgePadH : SwiftlyChipTheme.badgePadH))
                 .padding(.vertical, compact || device == .tv ? .zero : SwiftlyChipTheme.badgePadV)
                 .frame(minHeight: compact ? SwiftlyChipTheme.badgeCompactHeight : (device == .tv ? SwiftlyChipTheme.tvBadgeHeight : nil))
-                .background(fill ?? Self.tintedFill(tint), in: RoundedRectangle(cornerRadius: device == .tv ? SwiftlyTokens.TV.Radius.small : SwiftlyTokens.Radius.small, style: .continuous))
+                .background(fill ?? Self.tintedFill(tint), in: RoundedRectangle(cornerRadius: device == .tv ? SwiftlyTVLook.badge : SwiftlyTokens.Radius.small, style: .continuous))
                 .frame(minHeight: touchHeight)
                 .contentShape(Rectangle())
         case .quiet:
@@ -496,20 +502,17 @@ private struct BadgeFont: ViewModifier {
 // MARK: - Apple TV: a capsule that opens something, a device badge, a top tab
 
 public extension SwiftlyChipTheme {
-    public static let tvTabHeight: CGFloat = 66
-    /// The sidebar row's side padding (`Spacing.md`) at the TV factor.
-    static let tvTabPadding: CGFloat = SwiftlyTokens.Spacing.md * SwiftlyPartsTheme.tvTypeStep
+    /// The bar's own height: what stands beside its tabs (the profile picture, the running song) is as tall as the bar.
+    public static let tvTabHeight: CGFloat = SwiftlyTVLook.barHeight
     /// The wide step for rows and badges 500 pt wide and more.
-    static let tvFocusWide: CGFloat = 1.03
-    /// The sidebar name's weight (medium), at the TV's 29 pt floor.
-    static let tvTabLabel = SwiftlyPartsTheme.tvType(SwiftlyTabTheme.sidebarName)
+    static let tvFocusWide: CGFloat = SwiftlyPartsTheme.tvButtonFocusScale
     static let tvIconLabel = TypeToken(size: 22, weight: .semibold, tracking: 0, lineHeight: 26)
     static let tvSecondaryIcon: Double = 0.6
     static let tvOtherTint: Double = 0.18
 }
 
 /// A chip that opens a panel or leads to a page: the label plus a quiet leading symbol or trailing arrow. While its panel
-/// is open (`active`) it stays painted like focus. Focus is the calm lift (scale) and the focus fill, no ring.
+/// is open (`active`) it stays painted like focus. Focus is the focus white alone: no growth, no ring.
 public struct SwiftlyCapsuleTV: ButtonStyle {
     public var leading: Image?
     public var trailing: Image?
@@ -546,7 +549,7 @@ public struct SwiftlyCapsuleTV: ButtonStyle {
             // **The iPhone's own filter glass at rest** (`.chip`, the same as `SwiftlyChip` on iPhone and iPad), white only on
             // focus (the Play button's `.knopf` glass was less see-through than the iPhone's, so it is not used).
             .background {
-                if on { Capsule().fill(SwiftlyTokens.Colors.stateFocusFill.color) }
+                if on { Capsule().fill(SwiftlyPartsTheme.tvFocusWhite) }
                 else {
                     // Exactly the iPhone chip's resting surface, no TV-only fill.
                     Color.clear.swiftlyGlass(.chip, in: Capsule()).transition(.swiftlyFade)
@@ -596,7 +599,7 @@ public struct SwiftlyBadgeButtonTV: ButtonStyle {
 
         @ViewBuilder private var fill: some View {
             if focused {
-                Capsule().fill(SwiftlyTokens.Colors.stateFocusFill.color)
+                Capsule().fill(SwiftlyPartsTheme.tvFocusWhite)
             } else if otherDevice {
                 Capsule().fill(SwiftlyTokens.Colors.accentSelection.color.opacity(SwiftlyChipTheme.tvOtherTint))
                     .background(SwiftlyTokens.Colors.surfaceBase.color, in: Capsule())
@@ -607,8 +610,8 @@ public struct SwiftlyBadgeButtonTV: ButtonStyle {
     }
 }
 
-/// A tab of the Apple TV top bar: three states (resting, open, focused), drawn as the iPad sidebar's row, so it has
-/// the same look as the other devices; focus is the focus fill with dark text and the lift.
+/// A tab of the Apple TV top bar: three states (resting, open, focused). The tabs stand in one glass bar (`swiftlyTVBar`), so the
+/// open one is only a lighter pill in it, never a second glass; focus is the focus white with dark text, without growth.
 public struct SwiftlyTopTabTV: ButtonStyle {
     public var selected: Bool
     public init(selected: Bool) { self.selected = selected }
@@ -627,22 +630,18 @@ public struct SwiftlyTopTabTV: ButtonStyle {
             configuration.label
                 // Colour alone shows the open tab; VoiceOver needs the trait.
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-                .partText(SwiftlyChipTheme.tvTabLabel)
+                .partText(SwiftlyTVLook.tabLabel)
                 .lineLimit(1)
                 .minimumScaleFactor(SwiftlyTokens.State.tvTabLabelMinScale)
-                // The iPad sidebar's row at the TV size: the open tab's name is pure white on its glass (its glyph carries the
-                // accent, set by the app), the others rest in the quiet text colour.
+                // The open tab's name is pure white (its glyph carries the accent, set by the app), the others rest a step back.
                 .foregroundStyle(focused ? SwiftlyTokens.Colors.surfaceBase.color
-                                         : (selected ? SwiftlyTokens.Colors.textOnGlass.color : SwiftlyTokens.Colors.textSecondary.color))
-                .padding(.horizontal, SwiftlyChipTheme.tvTabPadding)
-                .frame(height: SwiftlyChipTheme.tvTabHeight)
+                                         : SwiftlyTokens.Colors.textOnGlass.color.opacity(selected ? 1 : SwiftlyTVLook.tabRest))
+                .padding(.leading, SwiftlyTVLook.tabLeading)
+                .padding(.trailing, SwiftlyTVLook.tabTrailing)
+                .frame(height: SwiftlyTVLook.tabHeight)
                 .background {
-                    // The iPad sidebar row's radius (8) at the type step, like the row's text: 16. At 12 the open tab read
-                    // nearly square.
-                    let shape = RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small * SwiftlyPartsTheme.tvTypeStep, style: .continuous)
-                    // The open tab rests on the one glass, without the rim line: over a bright hero the line stood out as a hard outline.
-                    if focused { shape.fill(SwiftlyTokens.Colors.stateFocusFill.color) }
-                    else if selected { Color.clear.swiftlyGlass(.chip, in: shape, rim: false).transition(.swiftlyFade) }
+                    if focused { Capsule().fill(SwiftlyPartsTheme.tvFocusWhite) }
+                    else if selected { Capsule().fill(SwiftlyTokens.Colors.baseWhite.color.opacity(SwiftlyTVLook.tabOpen)) }
                 }
                 .scaleEffect(focused ? SwiftlyPartsTheme.focusScale : 1)
                 .animation(SwiftlyMotion.animation(.focus, reduceMotion: reduceMotion), value: focused)

@@ -10,6 +10,7 @@ use futures_executor::block_on;
 use swiftly_jellyfin::{ClientConfig, JellyfinClient, ServerKind, Session};
 use swiftly_library::client_ext::{
     collection_directory, natural_page, playlist_directory, state_in_series_checked,
+    title_genre_page,
 };
 use swiftly_library::{HomeLoader, LoadRequest};
 use swiftly_model::Item;
@@ -354,4 +355,34 @@ fn a_failing_member_query_fails_the_whole_directory() {
 fn state_in_series_checked_throws_on_a_failed_request() {
     let c = client(MockTransport::new().route("Shows/NextUp", 500, ""));
     assert!(block_on(state_in_series_checked(&c, "s1")).is_err());
+}
+
+/// F-598: the first 60 entries of a genre are series without episodes. The page is the first one with a title; a genre
+/// of such series only ends at the server's total.
+#[test]
+fn a_genre_page_passes_over_hidden_series() {
+    let genre = |full_from: usize| {
+        client(Routed::new(move |r| {
+            let number = |name| param(r, name).and_then(|v| v.parse::<usize>().ok());
+            let since = number("StartIndex").unwrap_or(0);
+            let entries: Vec<String> = (since..200_usize.min(since + number("Limit").unwrap_or(0)))
+                .map(|n| {
+                    let episodes = if n < full_from { 0 } else { 8 };
+                    format!(
+                        r#"{{"Id":"s{n}","Name":"S{n}","Type":"Series","ChildCount":{episodes},"RecursiveItemCount":{episodes}}}"#
+                    )
+                })
+                .collect();
+            format!(
+                r#"{{"Items":[{}],"TotalRecordCount":200}}"#,
+                entries.join(",")
+            )
+        }))
+    };
+    let (page, total) = block_on(title_genre_page(&genre(60), "Drama", 60, 0)).unwrap();
+    assert_eq!((page[0].id.as_str(), total), ("s60", 200));
+    let c = genre(200);
+    let (page, total) = block_on(title_genre_page(&c, "Drama", 60, 0)).unwrap();
+    assert!(page.is_empty() && total == 200);
+    assert_eq!(c.transport().seen.lock().unwrap().len(), 2);
 }

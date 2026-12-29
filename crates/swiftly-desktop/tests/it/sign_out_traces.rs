@@ -11,12 +11,15 @@ use std::time::{Duration, Instant};
 use swiftly_accounts::{Account, add_account, load_bundles, save_bundles};
 use swiftly_desktop::live::{Core, image_disk_cache};
 use swiftly_desktop::net::{AppTransport, HostHttp};
+use swiftly_desktop::suite::Suite;
 use swiftly_images::fixture::FixtureImages;
 use swiftly_images::{Device, ImageLoader, Priority, Slot, Url};
 use swiftly_jellyfin::{OwnHeader, OwnHeaders, ServerKind, Session};
+use swiftly_layout::Size;
 use swiftly_net::{ErrorKind, HttpRequest, HttpResponse};
 use swiftly_seerr::SeerrAccess;
 use swiftly_settings::{KeyValueStore, Value};
+use swiftly_ui::{Cx, Env, Idiom};
 
 const HOME: &str = "https://home.example.de";
 const AWAY: &str = "https://away.example.de";
@@ -468,6 +471,103 @@ fn the_last_account_takes_everything_of_its_server_along() {
     let order = core.settings.get(&format!("startReihenfolge|{HOME}"));
     assert_eq!(order, Some(Value::Str(HOME.into())), "a setting stays");
     assert!(dir().join("liste.json").is_file(), "the downloads stay");
+}
+
+/// What Seerr answered goes with the person it answered, and nobody else's: anna and ben share a server, cleo is at another one, and
+/// somebody signed out with an earlier version.
+#[test]
+fn a_sign_out_takes_the_seerr_answers_of_that_person_only() {
+    if ran_as_child("a_sign_out_takes_the_seerr_answers_of_that_person_only") {
+        return;
+    }
+    let server = Arc::new(Server::default());
+    old_settings();
+    let core = start(&server);
+    sign_in(&core, &EVERYBODY);
+    let cache = core.host().cache.expect("cache");
+    let stash = |cookie: &str| {
+        swiftly_vm::SeerrStash::for_connection(cache.clone(), "https://seerr.example.de", cookie)
+    };
+    // A Swiftly Engine knows an account by its token.
+    let names = |who: &str| {
+        [
+            format!("{COOKIE}-{who}"),
+            format!("connect.sid=token-{who}"),
+        ]
+    };
+    let has = |who: &str| names(who).map(|c| stash(&c).get("movie/9").is_some());
+    let everybody = ["anna", "ben", "cleo", "gone"];
+    for cookie in everybody.iter().flat_map(|who| names(who)) {
+        stash(&cookie).put("movie/9", b"{}");
+    }
+    let (yes, no) = ([true; 2], [false; 2]);
+    let on_its_way = stash(&format!("{COOKIE}-anna"));
+    server.hold(true);
+    assert!(core.sign_out_account(&key("anna", HOME)));
+    assert_eq!(everybody.map(has), [no, yes, yes, no], "before any answer");
+    on_its_way.put("movie/9", b"{}");
+    assert_eq!(has("anna"), no, "late");
+    server.hold(false);
+    assert!(core.sign_out_account(&key("ben", HOME)));
+    assert!(core.sign_out_account(&key("cleo", AWAY)));
+    assert_eq!(everybody.map(has), [no; 4]);
+    until("the rest", || !on_disk().contains("signOutUnfinished"));
+}
+
+/// The stash of `who` at the one Seerr; a Swiftly Engine knows an account by its token.
+fn answers(cache: &swiftly_vm::ViewCache, who: &str) -> Arc<dyn swiftly_seerr::BodyStash> {
+    swiftly_vm::SeerrStash::for_connection(
+        cache.clone(),
+        "https://seerr.example.de",
+        &format!("connect.sid=token-{who}"),
+    )
+}
+
+fn opened(core: Core) -> Suite {
+    let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+    Suite::new_live(env, Cx::deterministic(), Arc::new(core))
+}
+
+/// The last account left with an earlier version: the app opens on the sign-in, and what Seerr answered goes all the same.
+#[test]
+fn a_start_with_nobody_signed_in_takes_the_seerr_answers_left_behind() {
+    if ran_as_child("a_start_with_nobody_signed_in_takes_the_seerr_answers_left_behind") {
+        return;
+    }
+    let core = start(&Arc::default());
+    assert!(core.account().is_none(), "premise");
+    let cache = core.host().cache.expect("cache");
+    answers(&cache, "gone").put("movie/9", b"{}");
+    assert!(answers(&cache, "gone").get("movie/9").is_some(), "premise");
+    let _suite = opened(core);
+    until("the answers go", || {
+        answers(&cache, "gone").get("movie/9").is_none()
+    });
+}
+
+/// The sign-in also opens while the accounts cannot be read. That is not nobody: anna is still here.
+#[test]
+fn a_start_with_unreadable_accounts_keeps_the_seerr_answers() {
+    if ran_as_child("a_start_with_unreadable_accounts_keeps_the_seerr_answers") {
+        return;
+    }
+    let server = Arc::new(Server::default());
+    let core = start(&server);
+    sign_in(&core, &[("anna", HOME)]);
+    let cache = core.host().cache.expect("cache");
+    answers(&cache, "anna").put("movie/9", b"{}");
+    drop((core, cache));
+    let path = dir().join("secrets.json");
+    std::fs::rename(&path, dir().join("elsewhere")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let core = start(&server);
+    assert!(load_bundles(&*core.secrets).any_unreadable(), "premise");
+    assert!(core.account().is_none(), "premise");
+    let cache = core.host().cache.expect("cache");
+    let _suite = opened(core);
+    // Long enough for the clean-up of the test above.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(answers(&cache, "anna").get("movie/9").is_some());
 }
 
 /// The app ends while the server has not answered yet: the next start finishes.

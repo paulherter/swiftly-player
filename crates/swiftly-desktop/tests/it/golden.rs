@@ -11,8 +11,10 @@ use swiftly_render::RgbaImage;
 use swiftly_ui::{Cx, Env, Idiom};
 
 const FRAME_MS: f64 = 1000.0 / 60.0;
-// The goldens come from macOS; the software renderer rounds a little differently on other systems (seen: up to 10 levels).
-const TOLERANCE: u8 = if cfg!(target_os = "macos") { 2 } else { 12 };
+// The software renderer draws the same picture on macOS and Linux; a wider level tolerance hid goldens that were out of date.
+const TOLERANCE: u8 = 2;
+/// Two pictures that must differ do so by more than this many levels.
+const MOVED: u8 = 12;
 
 struct Form {
     name: &'static str,
@@ -138,7 +140,7 @@ fn scenes(form: &Form) {
     let at = now + 2.0 * FRAME_MS;
     let scroll = shot(&mut demo, &mut now, at);
     check(&format!("g1_{}_home_mid_scroll", form.name), &scroll);
-    assert!(scroll.diff(&rest).0 > TOLERANCE, "the page did not move");
+    assert!(scroll.diff(&rest).0 > MOVED, "the page did not move");
     let up_t = now + FRAME_MS;
     let (x, y) = at_step(8.0);
     demo.touch_up(x, y, up_t);
@@ -158,10 +160,7 @@ fn scenes(form: &Form) {
     demo.touch_down(bx, by, t);
     let pressed = shot(&mut demo, &mut now, t + 200.0);
     check(&format!("g1_{}_detail_press", form.name), &pressed);
-    assert!(
-        pressed.diff(&settled).0 > TOLERANCE,
-        "the press left no mark"
-    );
+    assert!(pressed.diff(&settled).0 > MOVED, "the press left no mark");
 }
 
 #[test]
@@ -205,14 +204,14 @@ fn g4_focus_tv() {
     check("g4_tv_focus_tile_mid_lift", &mid);
     let settled = shot(&mut ui, &mut now, 3500.0);
     check("g4_tv_focus_tile_settled", &settled);
-    assert!(mid.diff(&settled).0 > TOLERANCE, "mid-lift equals settled");
-    assert!(rest.diff(&settled).0 > TOLERANCE, "focus left no mark");
+    assert!(mid.diff(&settled).0 > MOVED, "mid-lift equals settled");
+    assert!(rest.diff(&settled).0 > MOVED, "focus left no mark");
 }
 
 // ---- the Home screen, driven by HomeVm over a scripted server -------------------------------------------------------
 
 mod home_frames {
-    use super::{DESKTOP, FRAME_MS, Form, TOLERANCE, TOUCH, TV, check};
+    use super::{DESKTOP, FRAME_MS, Form, MOVED, TOUCH, TV, check};
     use swiftly_desktop::home::{HomeScreen, PULL_TO_REFRESH};
     use swiftly_desktop::home_data::Scenario;
     use swiftly_layout::Size;
@@ -256,10 +255,7 @@ mod home_frames {
         let mut now = 0.0;
         let offline = shot(&mut s, &mut now, 0.0);
         check(&format!("home_{}_offline", form.name), &offline);
-        assert!(
-            offline.diff(&loading).0 > TOLERANCE,
-            "offline equals loading"
-        );
+        assert!(offline.diff(&loading).0 > MOVED, "offline equals loading");
 
         // Ready: initial, then scrolled.
         let mut s = screen(form, Scenario::Ready);
@@ -289,10 +285,7 @@ mod home_frames {
         let at = now + 100.0;
         let scrolled = shot(&mut s, &mut now, at);
         check(&format!("home_{}_scrolled", form.name), &scrolled);
-        assert!(
-            scrolled.diff(&rest).0 > TOLERANCE,
-            "the page did not scroll"
-        );
+        assert!(scrolled.diff(&rest).0 > MOVED, "the page did not scroll");
     }
 
     #[test]
@@ -371,8 +364,8 @@ mod home_frames {
         s.settle_images(now);
         let loaded = shot(&mut s, &mut now, at);
         check(&format!("home_{}_images_loaded", form.name), &loaded);
-        assert!(half.diff(&loading).0 > TOLERANCE, "nothing faded in");
-        assert!(loaded.diff(&half).0 > TOLERANCE, "the fade did not finish");
+        assert!(half.diff(&loading).0 > MOVED, "nothing faded in");
+        assert!(loaded.diff(&half).0 > MOVED, "the fade did not finish");
     }
 
     #[test]

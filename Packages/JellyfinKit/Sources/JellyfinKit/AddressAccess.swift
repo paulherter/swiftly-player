@@ -27,6 +27,30 @@ public enum AddressAccess {
     /// Whether `address` itself carries a sign-in.
     public static func isIn(_ address: URL?) -> Bool { !inQuery(of: address).isEmpty }
 
+    /// The values the user's own headers put under a name the app uses itself (`User-Agent`). Those names go along to another
+    /// server, these values never do. Kept for the whole launch: a request on its way may outlive the entry.
+    private final class Lent: @unchecked Sendable {
+        let barrier = NSLock()
+        var values: [String: Set<String>] = [:]
+    }
+    private static let lent = Lent()
+
+    /// An own header `name` with `value` went into a request.
+    public static func ownHeader(_ name: String, _ value: String) {
+        let name = name.lowercased()
+        // Every other name stays with its server anyway.
+        guard telling.contains(name) else { return }
+        lent.barrier.lock(); defer { lent.barrier.unlock() }
+        lent.values[name, default: []].insert(value)
+    }
+
+    /// Whether `value` under `name` is the user's and not the app's.
+    public static func isOwnHeader(_ name: String, _ value: String?) -> Bool {
+        guard let value else { return false }
+        lent.barrier.lock(); defer { lent.barrier.unlock() }
+        return lent.values[name.lowercased()]?.contains(value) ?? false
+    }
+
     /// The names under which Jellyfin, Emby and Plex take the sign-in in an address; `secret` belongs to Quick Connect, `pin`
     /// to a Plex profile. The same as in the core (`sign_in.rs`).
     private static let names: Set<String> = [

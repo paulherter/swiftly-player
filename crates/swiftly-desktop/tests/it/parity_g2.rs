@@ -26,7 +26,7 @@ fn labels(s: &HomeScreen) -> Vec<String> {
 }
 
 #[test]
-fn the_watchlist_follows_its_setting_and_downloads_have_no_row() {
+fn the_watchlist_and_the_downloads_row_follow_their_settings() {
     for (watchlist, downloads) in [(true, true), (true, false), (false, true), (false, false)] {
         swiftly_desktop::desk::set_mine(watchlist, downloads);
         let visible = labels(&screen());
@@ -35,10 +35,10 @@ fn the_watchlist_follows_its_setting_and_downloads_have_no_row() {
             watchlist,
             "the sidebar's watchlist follows its setting: {visible:?}"
         );
-        // `Sidebar.padBar` (`StylePlayer.swift`): "Downloads is a row in the profile".
-        assert!(
-            !visible.iter().any(|label| label == "Downloads"),
-            "the sidebar has no Downloads row: {visible:?}"
+        assert_eq!(
+            visible.iter().any(|label| label == "Downloads"),
+            downloads,
+            "the sidebar's Downloads row follows its setting: {visible:?}"
         );
     }
     swiftly_desktop::desk::set_mine(true, true);

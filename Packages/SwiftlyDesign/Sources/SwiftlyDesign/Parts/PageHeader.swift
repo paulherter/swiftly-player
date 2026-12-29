@@ -375,7 +375,8 @@ private struct SwiftlyHeaderPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
         configuration.label
-            .scaleEffect(pressed && !reduceMotion ? SwiftlyTokens.State.pressedScale : 1)
+            .scaleEffect(SwiftlyMotion.pressScale(SwiftlyTokens.State.pressedScale, pressed: pressed, reduceMotion: reduceMotion))
+            .swiftlyMacLight(pressed: pressed)
             .animation(SwiftlyMotion.resolve(pressed ? SwiftlyMotion.instant : SwiftlyMotion.press, reduceMotion: reduceMotion),
                        value: pressed)
     }
@@ -419,7 +420,7 @@ public struct SwiftlyBackButton: View {
 
     @ViewBuilder private var fixedHeightBody: some View {
         Button(action: perform) {
-            // A chevron's weight sits right of its box: on a disc it is moved left to look centred.
+            // The chevron stands in the middle of its disc (`chevronOptical` is 0).
             SwiftlyHeaderGlyph(glyph, surface: surface, optical: surface == .glass ? -SwiftlyPending.chevronOptical : 0)
         }
         .buttonStyle(SwiftlyPressStyle())

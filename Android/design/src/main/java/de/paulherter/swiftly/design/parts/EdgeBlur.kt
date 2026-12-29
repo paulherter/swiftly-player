@@ -201,8 +201,13 @@ fun SwiftlyEdgeBlur(
     tone: Color = SwiftlyTokens.Colors.surfaceBase.color,
     mode: SwiftlyEdgeMode = SwiftlyEdgeMode.Phone,
     extraHeight: Dp = Dp.Zero,
+    /** Shade and blur in step with [strength], for a veil that comes by time and not under a finger (iOS `SwiftlyTopVeil(together:)`). */
+    together: Boolean = false,
 ) {
     val token = SwiftlyEdgeFade.token(edge, mode)
+    // The TV's dp are half the tokens' points, and it has no status bar to make up for: the veil hangs from the edge at its full length.
+    val tv = SwiftlyDevice.current == SwiftlyDevice.Tv
+    val unit = if (tv) 0.5f else 1f
     val haze = LocalSwiftlyHaze.current
     // **A cold start draws no veil until the first content frame stands** ([SwiftlyVeilGate]), then it comes up once. Held it is not zero
     // but a hair, so the blur exists and draws once under the plain ground: its first use in a process is a hitch.
@@ -219,9 +224,9 @@ fun SwiftlyEdgeBlur(
     // reach brings it to the iPhone's within a level or two (29/33/40/48), measured on the emulator against sheet 02.
     val statusTop = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     var atScreenTop by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
-    val reach = if (edge == SwiftlyEdge.Top && mode == SwiftlyEdgeMode.Phone && atScreenTop) (statusTop + VeilExtraReach - IphoneStatusBar).coerceAtMost(Dp.Zero) else Dp.Zero
+    val reach = if (edge == SwiftlyEdge.Top && mode == SwiftlyEdgeMode.Phone && atScreenTop && !tv) (statusTop + VeilExtraReach - IphoneStatusBar).coerceAtMost(Dp.Zero) else Dp.Zero
     val pageReach = if (edge == SwiftlyEdge.Top) LocalSwiftlyTopVeilReach.current else Dp.Zero
-    val height = token.height.dp + extraHeight + pageReach + reach
+    val height = (token.height * unit).dp + extraHeight + pageReach + reach
     var m = modifier.fillMaxWidth().height(height)
     if (edge == SwiftlyEdge.Top) m = m.onGloballyPositioned { atScreenTop = it.positionInRoot().y < 1f }
     if (haze != null && strength > 0f) {
@@ -230,10 +235,10 @@ fun SwiftlyEdgeBlur(
         m = m.hazeBlur(
             input = HazeInput.Sources(haze),
             style = HazeBlurStyle {
-                blurRadius(token.radius.dp * HazeRadiusPerIosSigma)
+                blurRadius((token.radius * unit).dp * HazeRadiusPerIosSigma)
                 colorEffects(emptyList())
                 progressive(
-                    if (edge == SwiftlyEdge.Top) HazeProgressive.verticalGradient(easing = FromEdgeDecay(token, fromEdgeAtStart = true), startIntensity = s * s * here, endIntensity = 0f)
+                    if (edge == SwiftlyEdge.Top) HazeProgressive.verticalGradient(easing = FromEdgeDecay(token, fromEdgeAtStart = true), startIntensity = (if (together) s else s * s) * here, endIntensity = 0f)
                     else HazeProgressive.verticalGradient(easing = FromEdgeDecay(token, fromEdgeAtStart = false), startIntensity = 0f, endIntensity = here),
                 )
             },
@@ -242,7 +247,7 @@ fun SwiftlyEdgeBlur(
     Box(m) {
         Box(
             Modifier.matchParentSize()
-                .graphicsLayer { alpha = (if (edge == SwiftlyEdge.Top) (strength * 3f).coerceAtMost(1f) else 1f) * arrival.value }
+                .graphicsLayer { alpha = (if (edge != SwiftlyEdge.Top) 1f else if (together) strength else (strength * 3f).coerceAtMost(1f)) * arrival.value }
                 .background(SwiftlyEdgeFade.toneBrush(edge, tone, mode))
                 .background(SwiftlyEdgeFade.materialSheen(edge)),
         )

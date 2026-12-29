@@ -9,8 +9,6 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use swiftly_jellyfin::OwnHeaders;
-use swiftly_net::Url;
 use swiftly_sync::{
     CallResult, Effect, PlayerAction, PlayerView, ServerCtx, SyncPlayCall, SyncPlayClient,
     SyncPlayPostDirection,
@@ -323,18 +321,10 @@ impl SyncPlayModel {
         listener: Arc<dyn SyncPlayHost>,
     ) -> Result<Arc<Self>, CoreError> {
         let client = swiftly_vm::account_client(&Arc::new(transport.clone()), &host, account)?;
-        let base = Url::parse(&account.base_url).ok();
-        let mut headers: Vec<(String, String)> = base
-            .as_ref()
-            .map(|u| {
-                OwnHeaders::of(u)
-                    .into_iter()
-                    .map(|h| (h.name, h.value))
-                    .collect()
-            })
-            .unwrap_or_default();
-        headers.push(("Authorization".into(), client.authorization_header()));
-        headers.push(("Accept".into(), "application/json".into()));
+        let headers = vec![
+            ("Authorization".into(), client.authorization_header()),
+            ("Accept".into(), "application/json".into()),
+        ];
         let ctx = ServerCtx {
             base: account.base_url.clone(),
             user_id: account.user_id.clone(),

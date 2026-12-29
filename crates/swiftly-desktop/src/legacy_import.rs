@@ -203,6 +203,21 @@ fn old_home() -> std::path::PathBuf {
     }
 }
 
+/// Where Swift's Foundation kept the old app's tracks picked per series: beside the folder of the settings on Linux, in
+/// `%LOCALAPPDATA%` on Windows. A chosen folder is looked at the same way everywhere, beside it.
+fn old_tracks() -> std::path::PathBuf {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .filter(|_| cfg!(windows) && !crate::store::config_dir_is_chosen());
+    let folder = match local {
+        Some(folder) => folder.into(),
+        None => config_dir()
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
+    };
+    folder.join(crate::old_app_tracks::FILE)
+}
+
 /// The start hook for the supporter key, before the looks are read. It does not ask for [`MARKER`]: people who updated earlier
 /// have that already and lost their key.
 #[cfg(feature = "supporter-key")]
@@ -243,6 +258,7 @@ pub fn take_settings(
     let taken = crate::old_app_settings::run(&crate::old_app_settings::Places {
         old_home: &old_home(),
         config: &config_dir(),
+        tracks: &old_tracks(),
         settings,
         lists,
         accounts: &accounts,

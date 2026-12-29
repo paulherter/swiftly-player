@@ -11,7 +11,7 @@ struct PlayerBackdrop: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                Color.black
+                SwiftlyTokens.Colors.baseBlack.color
                 // A small copy scaled up: the blur has nothing fine to smear and costs nothing per frame.
                 Picture(url: url, width: geo.size.width * 1.3, height: geo.size.height * 0.62, corner: 0, stand: stand) { Color.clear }
                     .blur(radius: SwiftlyTokens.Blur.genreImage.radius)

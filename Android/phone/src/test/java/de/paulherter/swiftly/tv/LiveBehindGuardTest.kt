@@ -120,4 +120,18 @@ class LiveBehindGuardTest {
         assertEquals(0, through.currentPort)
         assertTrue("$asked", asked.any { it.endsWith("/hls/0.ts") })
     }
+
+    @Test fun `a piece on another server is fetched without the own header and the sign-in`() {
+        val other = MockWebServer().apply { enqueue(MockResponse().setBody("piece")); start() }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(302)
+                .setHeader("Location", other.url("/piece?api_key=made-up-token&n=1"))
+        }
+        val address = forwarder(mapOf("X-Gate" to "open")).address(server.url("/videos/1/0.ts?api_key=made-up-token").toString())
+        assertEquals("piece", java.net.URL(address).readText())
+        val arrived = other.takeRequest()
+        assertEquals("/piece?n=1", arrived.path)
+        assertEquals(null, arrived.getHeader("X-Gate"))
+        other.shutdown()
+    }
 }

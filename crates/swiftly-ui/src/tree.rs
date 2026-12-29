@@ -30,6 +30,8 @@ pub(crate) struct NodeState {
     pub decl_opacity: Animated,
     pub decl_dx: Animated,
     pub decl_dy: Animated,
+    /// The turn in degrees (`Node::turned`); `None` until the node was turned once.
+    pub decl_turn: Option<Animated>,
     /// The animated width and height of a frame wrapper (`Node::animated_frame`).
     pub frame_w: Animated,
     pub frame_h: Animated,
@@ -61,6 +63,8 @@ pub(crate) struct NodeState {
     pub reduce: bool,
     /// How this node shows a press.
     pub press_style: PressStyle,
+    /// A press changes no size here ([`Node::without_press_scale`]).
+    pub press_still: bool,
     /// Greyed out.
     pub disabled: bool,
     /// The way to a new place in the parent (`Node::glides`).
@@ -77,6 +81,7 @@ impl NodeState {
             decl_opacity: Animated::new(opacity),
             decl_dx: Animated::new(0.0),
             decl_dy: Animated::new(0.0),
+            decl_turn: None,
             frame_w: Animated::new(0.0),
             frame_h: Animated::new(0.0),
             press_scale: Animated::new(1.0),
@@ -95,6 +100,7 @@ impl NodeState {
             held_t: Animated::new(0.0),
             reduce: false,
             press_style: PressStyle::Button,
+            press_still: false,
             disabled: false,
             glide: crate::glide::Glide::default(),
             offset_seen: false,
@@ -131,6 +137,7 @@ impl NodeState {
             || self.decl_opacity.is_active()
             || self.decl_dx.is_active()
             || self.decl_dy.is_active()
+            || self.decl_turn.as_ref().is_some_and(Animated::is_active)
             || self.frame_w.is_active()
             || self.frame_h.is_active()
             || self.press_scale.is_active()
@@ -182,7 +189,9 @@ pub(crate) struct RNode {
     pub clip: bool,
     pub clip_radius: f32,
     pub fade_top_right: bool,
+    pub over_window: bool,
     pub scroll_fade: Option<crate::view::ScrollFade>,
+    pub rail_end: f32,
     pub children: Vec<RNode>,
     pub frame: Rect,
     pub content: Option<Size>,
@@ -192,6 +201,8 @@ pub(crate) struct RNode {
     pub scope: Option<crate::focus::ScopeSpec>,
     pub interact: Interact,
     pub scale_anchor: Option<(f32, f32)>,
+    /// Pivot of `Node::turned`.
+    pub turn_anchor: (f32, f32),
     pub fade_role: FadeRole,
     pub a11y: Option<Box<crate::a11y::A11yNode>>,
     /// Where the node animates to when it is removed, and how.
@@ -205,6 +216,10 @@ pub(crate) struct RNode {
     pub tones: Option<Tones>,
     /// Placed at draw time by a page stack (`nav::NavDrive`): where it sits, how strongly it shows.
     pub drive: Option<std::rc::Rc<dyn crate::drive::DrawDrive>>,
+    /// The translation the node rests at (`Node::offset`): drawing glides there, touches meet it there.
+    pub rest: (f32, f32),
+    /// Something inside rests beside its layout place and may stand outside this node's frame, which does not clip it.
+    pub loose: bool,
 }
 
 impl RNode {
@@ -222,14 +237,19 @@ impl RNode {
             0.0
         }
     }
-    /// The frame with that shift.
-    fn shifted_frame(&self) -> Rect {
+    /// The frame where the node stands on screen, in its parent: moved by the page stack and by its own offset. Touch,
+    /// pointer, focus and the screen reader all meet the node here.
+    fn placed(&self) -> Rect {
         Rect::new(
-            self.frame.x + self.shift(),
-            self.frame.y,
+            self.frame.x + self.shift() + self.rest.0,
+            self.frame.y + self.rest.1,
             self.frame.w,
             self.frame.h,
         )
+    }
+    /// Whether `p` (in the parent) can meet the node or something in it.
+    fn reaches(&self, p: Point) -> bool {
+        self.loose || self.placed().contains(p)
     }
     /// Not part of the screen: laid out as hidden, or parked off screen / transparent by its page stack.
     pub fn skipped(&self) -> bool {
@@ -264,6 +284,8 @@ pub(crate) struct Rec<'a> {
     pub scrolling: bool,
     /// The drives of the parts the walk over the lazy lists left out because they did not show.
     pub parked: Vec<std::rc::Rc<dyn crate::drive::DrawDrive>>,
+    /// Inside a node without press scale ([`Node::without_press_scale`]).
+    pub press_still: bool,
 }
 
 fn mix(a: u64, b: u64) -> u64 {
@@ -364,6 +386,12 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
         .set_target(f64::from(n.scale), rec.now, motion);
     st.decl_opacity
         .set_target(f64::from(n.opacity), rec.now, motion);
+    if n.turn.is_some() || st.decl_turn.is_some() {
+        let to = f64::from(n.turn.map_or(0.0, |t| t.0));
+        st.decl_turn
+            .get_or_insert_with(|| Animated::new(to))
+            .set_target(to, rec.now, motion);
+    }
     st.focus_gain = n
         .focus
         .and_then(|f| f.look)
@@ -384,12 +412,15 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
         }
     }
     st.press_style = n.interact.press;
+    let outer_still = rec.press_still;
+    rec.press_still |= n.interact.press_still;
+    st.press_still = rec.press_still;
     st.disabled = n.interact.disabled;
     let stands = st.glide.stands();
     let toggle = crate::feel::toggle().resolved(rec.reduce);
     st.sel_t
         .set_target(if n.interact.selected { 1.0 } else { 0.0 }, rec.now, toggle);
-    let children = n
+    let children: Vec<RNode> = n
         .children
         .into_iter()
         .enumerate()
@@ -401,8 +432,13 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
             reconcile(rec, c, cid)
         })
         .collect();
+    rec.press_still = outer_still;
+    let loose =
+        !n.clip && n.scroll.is_none() && children.iter().any(|c| c.loose || c.rest != (0.0, 0.0));
     RNode {
         id,
+        rest: n.offset,
+        loose,
         key: n.key,
         kind: n.kind,
         priority: n.priority,
@@ -414,7 +450,9 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
         clip: n.clip,
         clip_radius: n.clip_radius,
         fade_top_right: n.fade_top_right,
+        over_window: n.over_window,
         scroll_fade: n.scroll_fade,
+        rail_end: n.rail_end,
         children,
         frame: Rect::ZERO,
         content: None,
@@ -423,6 +461,7 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
         scope: n.scope,
         interact: n.interact,
         scale_anchor: n.scale_anchor,
+        turn_anchor: n.turn.map_or((0.5, 0.5), |t| t.1),
         fade_role: n.fade_role,
         a11y: n.a11y,
         exit: n.exit,
@@ -600,7 +639,10 @@ fn build_item(build: &LazyItems, plan: &LazyPlan, lazy_id: u64, i: usize, rec: &
     if node.with_parent && (rec.scrolling || !stands) {
         node.stand_still();
     }
+    // The list was reconciled before: what holds for it holds for the row that comes now.
+    rec.press_still = rec.states.get(&lazy_id).is_some_and(|s| s.press_still);
     let mut r = reconcile(rec, node, id);
+    rec.press_still = false;
     let slot = plan.item_frame(i);
     let placed = swiftly_layout::layout_aligned(&mirror(&r), slot.size(), Alignment::TOP_LEADING);
     apply(&mut r, &placed, rec);
@@ -648,7 +690,7 @@ pub(crate) fn hit(
     states: &HashMap<u64, NodeState>,
     out: &mut Vec<HitEntry>,
 ) -> bool {
-    if n.skipped() || !n.shifted_frame().contains(p) {
+    if n.skipped() || !n.reaches(p) {
         return false;
     }
     let mark = out.len();
@@ -658,7 +700,7 @@ pub(crate) fn hit(
         press: n.press_feedback,
         scroll: n.scroll,
     });
-    let mut local = Point::new(p.x - n.frame.x - n.shift(), p.y - n.frame.y);
+    let mut local = Point::new(p.x - n.placed().x, p.y - n.placed().y);
     if let Some(spec) = n.scroll {
         let off = states.get(&n.id).map_or(0.0, |s| s.scroll_pos as f32);
         match spec.axis {
@@ -678,8 +720,9 @@ pub(crate) fn hit(
             return true;
         }
     }
-    if n.is_inert() {
+    if n.is_inert() || !n.placed().contains(p) {
         // Empty space of a container takes nothing: the nodes beneath it (an overlay's catcher) get the touch.
+        // Neither does the room beside its frame, where only what rests there was looked for.
         out.truncate(mark);
         return false;
     }
@@ -718,15 +761,10 @@ pub(crate) fn pointer_hit(
     states: &HashMap<u64, NodeState>,
     out: &mut Vec<PEntry>,
 ) -> bool {
-    if n.skipped() || !n.shifted_frame().contains(p) {
+    if n.skipped() || !n.reaches(p) {
         return false;
     }
-    let rect = Rect::new(
-        origin.x + n.frame.x + n.shift(),
-        origin.y + n.frame.y,
-        n.frame.w,
-        n.frame.h,
-    );
+    let rect = n.placed().offset(origin.x, origin.y);
     let mark = out.len();
     let i = &n.interact;
     if i.tracks_hover() || i.cursor.is_some() || i.tooltip.is_some() || i.secondary.is_some() {
@@ -740,7 +778,7 @@ pub(crate) fn pointer_hit(
             rect,
         });
     }
-    let mut local = Point::new(p.x - n.frame.x - n.shift(), p.y - n.frame.y);
+    let mut local = Point::new(p.x - n.placed().x, p.y - n.placed().y);
     let mut child_origin = Point::new(rect.x, rect.y);
     if let Some(spec) = n.scroll {
         let off = states.get(&n.id).map_or(0.0, |s| s.scroll_pos as f32);
@@ -767,7 +805,7 @@ pub(crate) fn pointer_hit(
             return true;
         }
     }
-    if n.is_inert() {
+    if n.is_inert() || !n.placed().contains(p) {
         out.truncate(mark);
         return false;
     }
@@ -816,6 +854,8 @@ pub(crate) struct PaintCx<'a> {
     /// How far the nearest node with `Node::chosen` is chosen, and the nearest pressable is held.
     pub on: f32,
     pub held: f32,
+    /// How far the pointer is on the nearest node that tracks it.
+    pub over: f32,
 }
 
 /// Emits the quads of `n` and its children, in painter's order.
@@ -842,6 +882,14 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
         FadeRole::Plain => op,
         FadeRole::Veil => 1.0 - (1.0 - op.clamp(0.0, 1.0)).powi(2),
     };
+    let op = match n.interact.under_pointer {
+        Some(true) => op * pc.over,
+        Some(false) => op * (1.0 - pc.over),
+        None => op,
+    };
+    if n.interact.under_pointer.is_some() && op < 0.001 {
+        return;
+    }
     let mut xf2 = xf;
     if (sc - 1.0).abs() > 1e-4 {
         let (ax, ay) = n.scale_anchor.unwrap_or((0.5, 0.5));
@@ -861,13 +909,19 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
         }
     }
     let screen = xf2.rect(r);
-    if !root && pc.list.clip().intersection(screen).w <= 0.0 {
-        return;
-    }
-    if !root && pc.list.clip().intersection(screen).h <= 0.0 {
+    let turn = st
+        .and_then(|s| s.decl_turn.as_ref())
+        .map_or(0.0, |t| t.value() as f32);
+    // A turned node may reach into the clip from outside.
+    let seen = pc.list.clip().intersection(screen);
+    if !root && turn == 0.0 && (seen.w <= 0.0 || seen.h <= 0.0) {
         return;
     }
     let first_quad = pc.list.quads().len();
+    let front = n.over_window.then(|| pc.list.set_front(true));
+    if n.over_window {
+        pc.list.hold_window();
+    }
     let faded = op < 0.999;
     if faded {
         pc.list.push_opacity(op);
@@ -896,8 +950,11 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
     } else {
         fk
     };
-    let outer = (pc.on, pc.held);
+    let outer = (pc.on, pc.held, pc.over);
     if let Some(s) = st {
+        if n.interact.tracks_hover() {
+            pc.over = s.hover_t.value().clamp(0.0, 1.0) as f32;
+        }
         if n.interact.chosen.is_some() {
             pc.on = s.on_t.value().clamp(0.0, 1.0) as f32;
         }
@@ -957,6 +1014,10 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
     for i in paint_order(n) {
         paint(&n.children[i], child_origin, xf2, pc, false, fk);
     }
+    if n.rail_end > 0.0 {
+        let end = screen.x + screen.w;
+        pc.list.run_out_right(first_quad, end, n.rail_end * xf2.s);
+    }
     // The ring comes after the children: a picture inside the node would otherwise cover it.
     if let (Some(ring), Some(s)) = (n.interact.ring, st) {
         let k = s.focus_t.value().clamp(0.0, 1.0) as f32;
@@ -997,9 +1058,14 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
         }
         crate::scrollbar::paint(pc.list, v, s.scroll_pos, b.metrics, &s.bar, xf2.s);
     }
-    (pc.on, pc.held) = outer;
+    (pc.on, pc.held, pc.over) = outer;
     if n.fade_top_right {
         pc.list.fade_top_right(first_quad, screen);
+    }
+    if turn != 0.0 {
+        let (ax, ay) = n.turn_anchor;
+        let pivot = [screen.x + screen.w * ax, screen.y + screen.h * ay];
+        pc.list.turn_from(first_quad, turn.to_radians(), pivot);
     }
     if n.clip {
         pc.list.pop_clip();
@@ -1009,6 +1075,9 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
         GROUP_FADE.with(|f| {
             f.borrow_mut().pop();
         });
+    }
+    if let Some(before) = front {
+        pc.list.set_front(before);
     }
 }
 
@@ -1022,12 +1091,7 @@ pub(crate) fn bar_views(
     if n.skipped() {
         return;
     }
-    let r = Rect::new(
-        origin.x + n.frame.x + n.shift(),
-        origin.y + n.frame.y,
-        n.frame.w,
-        n.frame.h,
-    );
+    let r = n.placed().offset(origin.x, origin.y);
     let mut child_origin = Point::new(r.x, r.y);
     if let Some(spec) = n.scroll {
         let off = states.get(&n.id).map_or(0.0, |s| s.scroll_pos as f32);
@@ -1261,6 +1325,20 @@ fn paint_one(p: &Paint, r: Rect, screen: swiftly_render::Rect, xf: Xf, pc: &mut 
         } => pc
             .list
             .trimmed_stroke(screen, *color, width * xf.s, radius * xf.s, *from, *to),
+        Paint::Here(at) => at.set(Some(pc.list.quads().len())),
+        Paint::Lines(lines) => {
+            lines.seen.set(true);
+            for [x, middle, length] in lines.at.get() {
+                let (w, h) = (lines.width * screen.w, (length + lines.width) * screen.h);
+                let line = swiftly_render::Rect::new(
+                    screen.x + x * screen.w - w / 2.0,
+                    screen.y + middle * screen.h - h / 2.0,
+                    w,
+                    h,
+                );
+                pc.list.fill(line, lines.color.get(), w / 2.0);
+            }
+        }
         Paint::Shadow { style, radius } => {
             let mut s = *style;
             s.dx *= xf.s;
@@ -1325,12 +1403,7 @@ pub(crate) fn frame_of_key(
     if n.hidden {
         return None;
     }
-    let r = Rect::new(
-        origin.x + n.frame.x + n.shift(),
-        origin.y + n.frame.y,
-        n.frame.w,
-        n.frame.h,
-    );
+    let r = n.placed().offset(origin.x, origin.y);
     if n.key == Some(key) {
         return Some([r.x, r.y, r.w, r.h]);
     }
@@ -1395,12 +1468,7 @@ pub(crate) fn focus_nodes(
         return;
     }
     let secondary = n.interact.secondary.or(around);
-    let r = Rect::new(
-        origin.x + n.frame.x + n.shift(),
-        origin.y + n.frame.y,
-        n.frame.w,
-        n.frame.h,
-    );
+    let r = n.placed().offset(origin.x, origin.y);
     let mut inner = scope;
     if let Some(s) = n.scope {
         out.push(FocusNode {
@@ -1506,12 +1574,7 @@ pub(crate) fn a11y_nodes(
     if n.skipped() {
         return;
     }
-    let r = Rect::new(
-        origin.x + n.frame.x + n.shift(),
-        origin.y + n.frame.y,
-        n.frame.w,
-        n.frame.h,
-    );
+    let r = n.placed().offset(origin.x, origin.y);
     let mut child_origin = Point::new(r.x, r.y);
     if let Some(spec) = n.scroll {
         let off = states.get(&n.id).map_or(0.0, |s| s.scroll_pos as f32);
@@ -1603,6 +1666,8 @@ pub(crate) struct Ghost {
     pub origin: Point,
     /// What the views around it cut it to (window points): it leaves inside its list, not over the page around it.
     pub clip: Option<swiftly_render::Rect>,
+    /// It leaves out of a layer over the window.
+    pub front: bool,
 }
 
 /// Moves every node with an exit transition that is not in `seen` out of `old` (the previous tree). Nodes inside an
@@ -1610,7 +1675,7 @@ pub(crate) struct Ghost {
 pub(crate) fn extract_exits(
     old: &mut RNode,
     origin: Point,
-    clip: Option<swiftly_render::Rect>,
+    (clip, front): (Option<swiftly_render::Rect>, bool),
     states: &HashMap<u64, NodeState>,
     seen: &HashSet<u64>,
     out: &mut Vec<Ghost>,
@@ -1623,6 +1688,7 @@ pub(crate) fn extract_exits(
     } else {
         clip
     };
+    let front = front || old.over_window;
     let stays = seen.contains(&old.id);
     let leaves = |c: &RNode| c.exit.is_some() && !seen.contains(&c.id) && (stays || !c.with_parent);
     if let Some(spec) = old.scroll {
@@ -1636,13 +1702,14 @@ pub(crate) fn extract_exits(
     while i < old.children.len() {
         if leaves(&old.children[i]) {
             out.push(Ghost {
+                front: front || old.children[i].over_window,
                 node: old.children.remove(i),
                 origin: child_origin,
                 clip,
             });
         } else {
             let c = &mut old.children[i];
-            extract_exits(c, child_origin, clip, states, seen, out);
+            extract_exits(c, child_origin, (clip, front), states, seen, out);
             i += 1;
         }
     }
@@ -1650,12 +1717,13 @@ pub(crate) fn extract_exits(
         for mut it in std::mem::take(&mut l.items) {
             if leaves(&it) {
                 out.push(Ghost {
+                    front: front || it.over_window,
                     node: it,
                     origin: child_origin,
                     clip,
                 });
             } else {
-                extract_exits(&mut it, child_origin, clip, states, seen, out);
+                extract_exits(&mut it, child_origin, (clip, front), states, seen, out);
             }
         }
     }

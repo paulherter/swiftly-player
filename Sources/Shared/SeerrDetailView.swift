@@ -54,8 +54,8 @@ struct SeerrDetailView: View {
                         content: { seriesContent },
                         foot: {
                             if flow == nil || info?.load == .offline || info?.load == .failed {
-                                DisturbHint(model: model, retry: { Task { await load() } },
-                                            address: model.seerr.address)
+                                DisturbHint(model: model, retry: { Task { await retry() } },
+                                            address: model.seerr.address, loads: flow?.retrying ?? false)
                             }
                         },
                         over: {
@@ -93,13 +93,17 @@ struct SeerrDetailView: View {
                         },
                         foot: {
                             if flow == nil || info?.load == .offline || info?.load == .failed {
-                                DisturbHint(model: model, retry: { Task { await load() } },
-                                            address: model.seerr.address)
+                                DisturbHint(model: model, retry: { Task { await retry() } },
+                                            address: model.seerr.address, loads: flow?.retrying ?? false)
                             }
                         },
                         over: {
                             if let flow { RequestSheet(flow: flow).zIndex(20) }
                         })
+    }
+
+    private func retry() async {
+        if let flow { await flow.retry() } else { await load() }
     }
 
     private func load() async {
@@ -229,7 +233,7 @@ struct SeerrDetailView: View {
     private var cast: some View {
         let folks = info?.cast ?? []
         if !folks.isEmpty {
-            RailSection(title: "Besetzung") {
+            RailSection(title: "Besetzung", paging: .people(gap: SwiftlyTokens.Spacing.md)) {
                 HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.md) {
                     ForEach(Array(folks.prefix(12).enumerated()), id: \.offset) { _, person in
                         NavigationLink(value: PersonRoute(seerrCast: person, origin: info?.title)) {
@@ -247,7 +251,7 @@ struct SeerrDetailView: View {
     private var similarRail: some View {
         let other = info?.similar ?? []
         if !other.isEmpty {
-            RailSection(title: "Ähnliche Titel") {
+            RailSection(title: "Ähnliche Titel", paging: .posters(wide: wide)) {
                 HStack(alignment: .top, spacing: Theme.tileSpacing) {
                     ForEach(other) { card in
                         NavigationLink(value: card.route) {

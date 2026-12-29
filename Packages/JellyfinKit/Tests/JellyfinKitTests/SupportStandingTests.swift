@@ -47,6 +47,36 @@ struct SupportStandingTests {
         }
     }
 
+    @Test("Player and Music sell under IDs of their own")
+    func appsHaveTheirOwnProducts() {
+        #expect(SupportProductID.isMusic("de.paulherter.swiftly.music"))
+        #expect(SupportProductID.isMusic("de.paulherter.swiftly.music.gates"))
+        #expect(!SupportProductID.isMusic("de.paulherter.swiftly"))
+        #expect(!SupportProductID.isMusic("de.paulherter.swiftly.musical"))
+        #expect(!SupportProductID.isMusic(nil))
+        #expect(SupportProductID.prefix(music: true) + ".yearly" == "de.paulherter.swiftly.music.supporter.yearly")
+        #expect(SupportProductID.monthly == "de.paulherter.swiftly.supporter.monthly")
+    }
+
+    @Test("A year counts like a month, with its own end")
+    func yearly() {
+        let running = [record(SupportProductID.yearly, daysAgo: 100, expiresInDays: 265)]
+        #expect(SupportStandingResolver.resolve(running, now: Self.now)
+            == .active(plan: .yearly, since: Self.now - 100 * Self.day, renews: Self.now + 265 * Self.day))
+        #expect(SupportStandingResolver.resolve([record(SupportProductID.yearly, daysAgo: 400, expiresInDays: -35)], now: Self.now) == .ended)
+        #expect(SupportStandingResolver.resolve([record(SupportProductID.yearly, daysAgo: 9, expiresInDays: 356, revoked: true)], now: Self.now) == .ended)
+    }
+
+    @Test("From the month to the year: the longer one names the plan, the first purchase the beginning")
+    func monthToYear() {
+        let both = [record(SupportProductID.monthly, daysAgo: 20, expiresInDays: 10, entitled: true),
+                    record(SupportProductID.yearly, daysAgo: 1, expiresInDays: 364, entitled: true)]
+        #expect(SupportStandingResolver.resolve(both, now: Self.now)
+            == .active(plan: .yearly, since: Self.now - 20 * Self.day, renews: Self.now + 364 * Self.day))
+        let lifetime = both + [record(SupportProductID.lifetime, daysAgo: 0)]
+        #expect(SupportStandingResolver.resolve(lifetime, now: Self.now) == .active(plan: .lifetime, since: Self.now, renews: nil))
+    }
+
     @Test("Several renewals start at the first purchase and end at the last period")
     func renewals() {
         let first = SupportPurchaseRecord(productID: SupportProductID.monthly,
@@ -76,6 +106,7 @@ struct SupportStandingTests {
         #expect(SupportProductID.plan(for: SupportProductID.lifetime) == .lifetime)
         #expect(SupportProductID.plan(for: SupportTip.movie.productID) == .tip)
         #expect(SupportProductID.plan(for: "x") == nil)
-        #expect(SupportProductID.all.count == 5)
+        #expect(SupportProductID.plan(for: SupportProductID.yearly) == .yearly)
+        #expect(SupportProductID.all.count == 6)
     }
 }

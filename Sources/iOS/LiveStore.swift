@@ -639,20 +639,25 @@ private struct LivePlayerCarrier: ViewModifier {
     let model: AppModel
     let store: LiveStore?
     @AppStorage("querformatFest") private var landscapeFixed = true
-    /// The frame on screen is this session's (a film's frame is never closed from here).
-    @State private var ownsFrame = false
+    /// The player on screen, or the one that waits, is this session's (a film's frame is never closed from here). A new one per
+    /// opening: the player before ends late and must not stop the session its successor shows.
+    @State private var opening: UUID?
 
     func body(content: Content) -> some View {
         content.onChange(of: store?.isOpen ?? false) { _, open in
             if open, let store {
-                ownsFrame = true
+                let mine = UUID()
+                opening = mine
                 PlayerFrame.showItem(AnyView(PlayerScreen(model: model, live: store).preferredColorScheme(.dark).appOverlayLook()),
                                      landscapeFixed: landscapeFixed) {
-                    ownsFrame = false
+                    guard opening == mine else { return }
+                    opening = nil
                     if store.isOpen { store.stop() }
                 }
-            } else if !open, ownsFrame, PlayerFrame.active?.isOpen ?? true {
-                PlayerFrame.closeActive()
+            } else if !open, opening != nil {
+                PlayerFrame.callOffWaitingLive()
+                // Still set: its player did not wait, it is on screen.
+                if opening != nil, PlayerFrame.active?.isOpen ?? true { PlayerFrame.closeActive() }
             }
         }
     }

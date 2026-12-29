@@ -135,7 +135,7 @@ fn live_a_device_is_connected_listed_removed_and_refunded() {
         };
         let asked = block_on(owner.look(&code, proof.to_vec()));
         assert!(matches!(asked, GiveState::Confirm { .. }), "{asked:?}");
-        let done = block_on(owner.confirm());
+        let done = block_on(owner.confirm(None));
         assert!(matches!(done, GiveState::Done { .. }), "{done:?}");
         assert_eq!(block_on(device.wait()), ReceiveState::Done);
         assert!(device.standing().unwrap().is_supporter());
@@ -193,7 +193,7 @@ fn live_a_name_travels_to_the_question_and_to_the_list() {
         matches!(&asked, GiveState::Confirm { name: n, .. } if *n == name),
         "{asked:?}"
     );
-    let done = block_on(owner.confirm());
+    let done = block_on(owner.confirm(None));
     assert!(matches!(done, GiveState::Done { .. }), "{done:?}");
     assert_eq!(block_on(device.wait()), ReceiveState::Done);
     let list = listed(&owner, &proof);

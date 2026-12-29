@@ -61,24 +61,15 @@ class TvActivity : ComponentActivity() {
         if (de.paulherter.swiftly.BuildConfig.DEBUG) intent?.getStringExtra("testPublicHosts")?.let { runCatching { android.system.Os.setenv("SWIFTLY_TEST_PUBLIC_HOSTS", it, true) } }
         val app = application as SwiftlyApplication
         de.paulherter.swiftly.share.Share.launched(app, intent)
-        app.deepLink.value = intent?.data
+        app.deepLink.value = de.paulherter.swiftly.linkAtCreate(savedInstanceState != null, intent)
         setContent {
-            var phase by remember { mutableStateOf<Phase>(when (app.startPhase()) { de.paulherter.swiftly.StartPhase.Main -> Phase.Start; de.paulherter.swiftly.StartPhase.SignInAgain -> Phase.SignInAgain; de.paulherter.swiftly.StartPhase.FirstRun -> Phase.Server }) }
+            var phase by remember { mutableStateOf<Phase>(de.paulherter.swiftly.firstPage(app.startPhase())) }
             // Signed out: the core's start state decides, as on the phone (a refused sign-in leads to the sign-in-again page).
             LaunchedEffect(app.signedOut.intValue) {
                 if (app.signedOut.intValue > 0) {
                     val again = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.rk.startNeedsSignIn() } }.getOrDefault(false)
                     app.signedOutAgain(again)
-                    phase = if (again) Phase.SignInAgain else Phase.Server
-                }
-            }
-            // After "sign in again": the new account makes the app start.
-            (phase as? Phase.SignInKind)?.let {
-                LaunchedEffect(it) {
-                    // The stored accounts of a refused sign-in may still name the old account: wait for the bundle to change (a new token), not just to be non-empty.
-                    val before = app.store.accounts
-                    while (app.accountId().isEmpty() || app.store.accounts == before) delay(500)
-                    phase = Phase.Start
+                    phase = de.paulherter.swiftly.firstPage(de.paulherter.swiftly.startPhaseFor(signedIn = false, needsSignIn = again))
                 }
             }
             // Debug builds only: sign in to a test Emby by launch extras (`testServer`, `testUser`, `testPassword`), as in `MainActivity`.
@@ -150,7 +141,10 @@ class TvActivity : ComponentActivity() {
             // The screen as a recorded layer, source of the still frame for the account switch (`AccountSwitchTransition`).
             // DEBUG render shoots (`page` extra, see `TvMain`) go straight to the page, without the picker.
             val shootPage = de.paulherter.swiftly.BuildConfig.DEBUG && intent?.hasExtra("page") == true
+            var discordHint by remember { mutableStateOf(false) }
+            val discordFrom = remember { arrayOfNulls<androidx.compose.ui.focus.FocusRequester>(1) }
             var pickerOpen by remember { mutableStateOf(!shootPage && ProfilePickerRule.opensAtLaunch(app, phase == Phase.Start)) }
+            TvPickerMark(app) { pickerOpen && phase == Phase.Start }
             var pickerNotice by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(pickerNotice) { if (pickerNotice != null) { delay(4000); pickerNotice = null } }
             // Server names for the picker, kept per address (`Session` has none).
@@ -164,10 +158,7 @@ class TvActivity : ComponentActivity() {
                     screen.record { this@drawWithContent.drawContent() }
                     drawLayer(screen)
                 }) {
-                when (val p = phase) {
-                    // The phone's revoked-start phases (`SignInAgainStart`): the same state, the same rows, the form with address and user name.
-                    Phase.SignInAgain -> TvSignInAgainStart(app) { kind, address, user -> phase = Phase.SignInKind(kind, address, user) }
-                    is Phase.SignInKind -> TvAddServerFlow(app, p.kind, p.address, { phase = Phase.SignInAgain }, presetUser = p.user, finished = {}) // success: the effect above starts the app
+                when (phase) {
                     Phase.Server -> TvFirstStartFlow(app, finished = { phase = Phase.Start })
                     // Fresh after an account switch: the stacks belong to the previous account.
                     Phase.Start -> {
@@ -178,12 +169,15 @@ class TvActivity : ComponentActivity() {
                         val blurs = android.os.Build.VERSION.SDK_INT >= 31
                         Box(Modifier.fillMaxSize()
                                 .then(if (pickerOpen && blurs) Modifier.blur(30.dp) else Modifier)) {
-                            CompositionLocalProvider(LocalFocusLocked provides (pickerOpen || crashNoticeShown.value)) {
+                            TvFocusLock(pickerOpen || crashNoticeShown.value || tvWindowOpen(app) || discordHint) {
                                 key(app.accountSwitch.intValue) { TvMain(app) }
                             }
                             if (pickerOpen) Box(Modifier.fillMaxSize().background(Theme.reason.copy(alpha = if (blurs) 0.6f else 1f)))
                         }
-                        if (pickerOpen) TvProfilePicker(app, close = { pickerOpen = false; ProfilePickerRule.answered() }) { pickerNotice = it }
+                        // The crash notice lies over the picker as well: until it is answered the picker is out of reach too.
+                        if (pickerOpen) TvFocusLock(crashNoticeShown.value) {
+                            TvProfilePicker(app, close = { pickerOpen = false; ProfilePickerRule.answered() }) { pickerNotice = it }
+                        }
                     }
                 }
                 }
@@ -199,15 +193,24 @@ class TvActivity : ComponentActivity() {
                 de.paulherter.swiftly.HandoffLayer(inPlayer = false)
                 TvCrashNotice()
                 // The one-time Discord notice, only once the player is closed, as in `RootView` on tvOS.
-                var discordHint by remember { mutableStateOf(false) }
-                LaunchedEffect(app.discordHintDue.value, app.play.value == null) {
-                    if (!app.discordHintDue.value || app.play.value != null) return@LaunchedEffect
-                    app.discordHintDue.value = false
-                    kotlinx.coroutines.delay(1500)
-                    if (app.play.value != null) { app.discordHintDue.value = true; return@LaunchedEffect }
-                    discordHint = true
+                de.paulherter.swiftly.OnceDue(app.discordHintDue, false, ready = app.play.value == null) {
+                    kotlinx.coroutines.delay(1500);
+                    {
+                        // The notice takes the focus even right after a tab was pressed.
+                        TvFocusClaim.heldByTab = false; TvTabHold.active = false
+                        discordFrom[0] = FocusRemember.current
+                        discordHint = true
+                    }
                 }
-                if (discordHint) TvDiscordHint(app.communityAddress("discordKurz")) { discordHint = false }
+                if (discordHint) TvCodePage(app, "discord") { discordHint = false }
+                // Closed: the focus goes back to where it stood (the page below was locked meanwhile).
+                LaunchedEffect(discordHint) {
+                    val from = discordFrom[0]
+                    if (discordHint || from == null) return@LaunchedEffect
+                    discordFrom[0] = null
+                    repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+                    from.findsTarget()
+                }
             }
             }
         }

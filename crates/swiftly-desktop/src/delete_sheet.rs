@@ -52,7 +52,7 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons, glyphs: &Glyphs) -> Node {
         let mut sheet =
             ClickSheet::new(cx, swiftly_l10n::tr("Vom Server löschen")).closing("dl:close");
         sheet.name(cx, &info.title, 2);
-        sheet.gap(4.0);
+        sheet.gap(swiftly_design::tokens_generated::desktop::SPACE_XS);
         sheet.note(
             cx,
             swiftly_l10n::tr("Die Dateien werden gelöscht. Das lässt sich nicht zurücknehmen."),
@@ -441,6 +441,19 @@ impl DeleteSheet {
         self.ui.set_parts(self.parts.clone());
     }
 
+    /// Another account is in front: the sheet goes, also one that is about to open, and no delete under way takes another
+    /// step. What a step already sent is done.
+    pub fn leave(&mut self) {
+        for w in self.behind.drain(..).chain(self.work.take()) {
+            w.screen.close();
+        }
+        self.pending = None;
+        self.desk = None;
+        self.back_when_done = false;
+        self.close();
+        self.notes.clear();
+    }
+
     fn running(&self) -> bool {
         self.parts
             .info
@@ -629,6 +642,21 @@ mod tests {
         busy.store(false, Ordering::SeqCst);
         s.poll(1.0);
         assert!(s.behind.is_empty());
+    }
+
+    #[test]
+    fn another_account_takes_every_sheet_away() {
+        let mut s = sheet();
+        s.behind.push(work("series", true));
+        s.work = Some(work("film", true));
+        s.pending = Some(Arc::new(Mutex::new(Some(Prepared::NoTmdb))));
+        s.back_when_done = true;
+        s.sync();
+        s.leave();
+        s.poll(0.0);
+        assert!(!s.open() && !s.opening() && s.behind.is_empty());
+        assert!(!s.take_went() && s.take_notes().is_empty());
+        assert!(!s.resume("film") && !s.resume("series"));
     }
 
     #[test]

@@ -102,7 +102,9 @@ public enum SwiftlyMotion {
 
     /// A role as its spring; `exit` takes the role's leaving response where it has one.
     public static func animation(_ role: Role, exit: Bool = false) -> Animation {
-        spring(token(for: role), exit: exit)
+        // The one role that is no spring: its token has a length and no response, and a spring made of it is a jump.
+        if role == .glow { return crossfade }
+        return spring(token(for: role), exit: exit)
     }
 
     /// A role with the app's Reduce Motion fallback: a short ease-out fade (the role's own `reduced` length, else
@@ -161,6 +163,35 @@ public enum SwiftlyMotion {
     /// token's 0.14 s, never a spring (Apple swaps motion for a short cross-fade, not for stillness).
     public static let reducedFade: Animation = easeOut(SwiftlyTokens.Motion.reduced.response)
 
+    /// **The springs of a full player that grows out of its bar** (`SwiftlySpringDriver` runs them, so a finger can catch
+    /// and throw them). Used by Swiftly Music; the Player's own motions name their roles above.
+    public enum Stage {
+        /// The big cover to its small place beside the title and back, with lyrics or queue.
+        public static let swap = SwiftlySpring(duration: 0.3)
+        /// The cover sinks when the music pauses and comes forward when it plays.
+        public static let pause = SwiftlySpring(duration: 0.4)
+        public static let play = SwiftlySpring(duration: 0.45, bounce: 0.3)
+    }
+
+    /// **The support page and its hint** (approved design `hinweis-unterstuetzen-4`).
+    public enum Support {
+        /// The look wheel settling on an icon, also from a throw (stiffness 190, damping 25).
+        public static let wheel = SwiftlySpring(duration: 0.456, bounce: 0.093)
+        /// The wheel's icons spreading from one pile when the page opens.
+        public static let spread = SwiftlySpring(duration: 0.56)
+        /// The hint's five icons rising out of the card's edge, and opening further under the pointer.
+        public static let deal: Animation = easeOut(0.42)
+        /// Words and buttons of the thank-you page rising under the ticket (the ticket itself runs on `SwiftlyTicketTime`).
+        public static let ticketWords: Animation = .timingCurve(0.165, 0.84, 0.44, 1, duration: 0.6)
+        /// The page's light taking the ticket's next colour.
+        public static let ticketGlow: Animation = .easeInOut(duration: 0.3)
+        /// The offer making room for the thank-you page.
+        public static let turn: Animation = easeOut(0.24)
+        /// How long the pile stands before it opens (a card has to be seen first), and the wheel's under an arriving sheet.
+        public static let dealWait: Duration = .milliseconds(240)
+        public static let spreadWait: Duration = .milliseconds(160)
+    }
+
     // Movements that are not springs, each named once.
     /// A bar that follows a value: a linear glide of the standard role's length, so it never brakes on an update.
     public static let glide: Animation = .linear(duration: SwiftlyTokens.Motion.standard.response)
@@ -195,9 +226,13 @@ public enum SwiftlyMotion {
         reduceMotion ? reduced : animation
     }
 
+    /// **A mouse is not a finger**: on the Mac nothing grows under the pointer or shrinks under a click, it only gets lighter or
+    /// darker (`swiftlyMacLight`). iPad and iPhone keep their scale.
+    public static let scalesOnPress = !ProcessInfo.processInfo.isMacCatalystApp
+
     /// Press scale for the current Reduce Motion setting: no scale at all when it is on (opacity/colour feedback stays).
     public static func pressScale(_ scale: CGFloat, pressed: Bool, reduceMotion: Bool) -> CGFloat {
-        pressed && !reduceMotion ? scale : 1
+        pressed && !reduceMotion && scalesOnPress ? scale : 1
     }
 
     /// Opacity + scale-from-0.95 entrance for popovers and menus (never from 0); plain fade when reduced.
@@ -212,15 +247,23 @@ public enum SwiftlyMotion {
     }
 }
 
+extension EnvironmentValues {
+    /// The pointer stands on something that lies over the tile (its play mark, a name): the tile stays grown under it.
+    @Entry public var swiftlyHoverHeld = false
+}
+
 #if os(iOS)
 private struct SwiftlyHoverGrow: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.swiftlyHoverHeld) private var held
     @State private var hovering = false
 
     func body(content: Content) -> some View {
+        let grown = hovering || held
         content
-            .scaleEffect(hovering && !reduceMotion ? SwiftlyTileTheme.padHoverScale : 1)
-            .animation(SwiftlyMotion.resolve(SwiftlyMotion.standard, reduceMotion: reduceMotion), value: hovering)
+            .scaleEffect(grown && !reduceMotion && SwiftlyMotion.scalesOnPress ? SwiftlyTileTheme.padHoverScale : 1)
+            .swiftlyMacLight(hovered: grown)
+            .animation(SwiftlyMotion.resolve(SwiftlyMotion.standard, reduceMotion: reduceMotion), value: grown)
             .onHover { hovering = $0 }
             .swiftlyProofHover($hovering)
             // The system draws no second effect over this one.
@@ -293,7 +336,17 @@ extension View {
         #endif
     }
 
-    /// **The one pointer effect of a tile or card on iPad and Mac**: the whole view (picture and caption together) grows
+    /// The Mac's answer to the pointer and the click: a little lighter under the one, a little darker under the other. Nothing on iPad and iPhone.
+    @ViewBuilder
+    func swiftlyMacLight(hovered: Bool = false, pressed: Bool = false) -> some View {
+        #if targetEnvironment(macCatalyst)
+        brightness(pressed ? SwiftlyPending.macPressed : hovered ? SwiftlyPending.macHovered : 0)
+        #else
+        self
+        #endif
+    }
+
+    /// **The one pointer effect of a tile or card**: on the Mac it gets a little lighter; on the iPad the whole view (picture and caption together) grows
     /// once, a little, evenly from its middle (Mac: it grew from its top edge, so it looked taller
     /// instead of larger). A rail gives it the room (`swiftlyRailHoverRoom`).
     /// No system highlight on top (that was the grey wash). Touch never hovers, other platforms are untouched.
@@ -337,6 +390,7 @@ public struct SwiftlyPressStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(SwiftlyMotion.pressScale(pressedScale, pressed: configuration.isPressed, reduceMotion: reduceMotion))
+            .swiftlyMacLight(pressed: configuration.isPressed)
             .animation(configuration.isPressed ? SwiftlyMotion.instant : SwiftlyMotion.press, value: configuration.isPressed)
             .onChange(of: configuration.isPressed) { _, down in if down { onDown?() } }
             .modifier(PointerEffect(grows: kind == .standard))

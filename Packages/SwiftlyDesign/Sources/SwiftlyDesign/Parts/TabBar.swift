@@ -595,10 +595,10 @@ struct SwiftlyTabRow<ID: Hashable>: View {
             .padding(.horizontal, sidebar ? SwiftlyTabTheme.sidebarSide : SwiftlyTabTheme.listSide)
             .frame(height: height)
             .foregroundStyle(foreground)
-            .background(background, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous))
+            .background(background, in: RoundedRectangle(cornerRadius: SwiftlyCorner.sideRow, style: .continuous))
             .background {
                 if active, let glide {
-                    RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous)
+                    RoundedRectangle(cornerRadius: SwiftlyCorner.sideRow, style: .continuous)
                         .fill(selectedFill)
                         .matchedGeometryEffect(id: "tabSelection", in: glide)
                 }
@@ -663,7 +663,7 @@ public struct SwiftlyTabRowStyle: ButtonStyle {
             let lit = pressed || (focusedRaw && focusShown) || (hover && hovering)
             content
                 .background(fill.opacity(lit ? 1 : 0),
-                            in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: SwiftlyCorner.sideRow, style: .continuous))
                 .pointerHover { if hover { hovering = $0 } }
                 // Down at once, back with the press spring (asymmetric, like every press in the package).
                 .animation(SwiftlyMotion.resolve(pressed ? SwiftlyMotion.instant : SwiftlyMotion.press, reduceMotion: reduceMotion), value: pressed)

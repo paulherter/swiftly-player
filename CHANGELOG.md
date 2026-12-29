@@ -5,8 +5,8 @@ that is still in beta is marked as such. Dates are on the releases page.
 
 ## 1.2.0 (beta)
 
-In beta on iPhone and iPad (TestFlight); the Mac and the other platforms follow as
-betas. Not yet in the stores.
+In beta on iPhone, iPad, Mac and Apple TV (TestFlight) and on Windows and Linux (releases
+page). Not yet in the stores.
 
 ### New design
 

@@ -258,10 +258,11 @@ pub fn player_stream_gives_up(without_picture: f64, data_ago: Option<f64>) -> bo
 }
 
 /// Seconds a page with "Server ist abgetaucht" waits before it asks again by itself, after `tries` tries in a row that
-/// found no server (`swiftly_rules::server_back::retry_after`). Only while the page is on screen and the app is in front.
-#[uniffi::export]
-pub fn server_retry_after(tries: u32) -> f64 {
-    swiftly_rules::server_back::retry_after(tries)
+/// found no server (`swiftly_vm::server_retry_after`). `server`: the whole address of the page's server, whose own word counts
+/// while it starts. Only while the page is on screen and the app is in front.
+#[uniffi::export(default(server = None))]
+pub fn server_retry_after(tries: u32, server: Option<String>) -> f64 {
+    swiftly_vm::server_retry_after(tries, server.as_deref())
 }
 
 #[cfg(test)]

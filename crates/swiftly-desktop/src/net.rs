@@ -1,6 +1,7 @@
 //! The transport of the app: the scripted server of the demo or the real network. The screens are written once over
 //! this type; `--demo app` keeps the scripted one for the goldens.
 
+use swiftly_jellyfin::OwnHeaders;
 use swiftly_net::{
     ErrorKind, HttpRequest, HttpResponse, HttpTransport, MockTransport, ReqwestTransport,
 };
@@ -37,13 +38,23 @@ pub enum AppTransport {
     Real(ReqwestTransport, tokio::runtime::Handle),
     /// The platform's own stack (`HostHttp`), called on a blocking thread of the runtime.
     Host(std::sync::Arc<dyn HostHttp>, tokio::runtime::Handle),
-    /// Another transport whose 401 answers are reported (with the token the request carried) to the callback: the
+    /// Another transport whose server's 401 answers are reported (with the token the request carried) to the callback: the
     /// app learns about a revoked token on any page, not only at the start check (u7-5b).
     Watched(Box<AppTransport>, RevokedWatch),
 }
 
 /// Called with the access token of a request the server answered with 401.
 pub type RevokedWatch = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The approval of a Quick Connect code: its 401 speaks of the code or of Quick Connect itself (Jellyfin: switched off, Engine: a wrong
+/// code), so it is no word about the token. When it may be one, the client asks for the user, and that answer counts.
+fn asks_about_a_code(request: &HttpRequest) -> bool {
+    request
+        .url
+        .path()
+        .to_ascii_lowercase()
+        .ends_with("/quickconnect/authorize")
+}
 
 /// The access token a request carries (Jellyfin/Emby `Authorization … Token="…"`, `X-Emby-Token`, `X-Plex-Token`).
 fn token_of(request: &HttpRequest) -> Option<String> {
@@ -85,6 +96,28 @@ pub fn server_returns() -> u64 {
         .1
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Every host is silent for the test on this thread.
+    pub(crate) static AWAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the last request to the host of `address` did not get through. A host nobody asked is not silent.
+pub(crate) fn is_silent(address: &str) -> bool {
+    #[cfg(test)]
+    if AWAY.get() {
+        return true;
+    }
+    let Ok(url) = swiftly_net::Url::parse(address) else {
+        return false;
+    };
+    SILENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .0
+        .contains(url.authority())
+}
+
 /// How many requests did not get through since the app began: a caller that only hears "no result" compares it before and
 /// after to tell a silent server from one that refused.
 pub(crate) fn silences() -> u64 {
@@ -121,6 +154,7 @@ impl AppTransport {
         match self {
             AppTransport::Watched(inner, watch) => {
                 let token = token_of(&request);
+                let about_a_code = asks_about_a_code(&request);
                 let host = speaks.then(|| request.url.authority().to_owned());
                 let answer = inner.send_plain(request).await;
                 if let Some(host) = host {
@@ -129,9 +163,12 @@ impl AppTransport {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     note_silence(&mut silent, &host, &answer);
                 }
+                if about_a_code && answer.as_ref().is_ok_and(|r| r.status == 401) {
+                    return answer;
+                }
                 note_answer(&answer);
                 if let (Ok(r), Some(t)) = (&answer, token)
-                    && r.status == 401
+                    && r.refuses_sign_in()
                 {
                     watch(&t);
                 }
@@ -182,7 +219,9 @@ fn topic_of(answer: &Result<HttpResponse, ErrorKind>) -> Option<Option<swiftly_n
     use swiftly_net::ErrorTopic;
     match answer {
         Err(e) => Some(Some(e.topic())),
-        Ok(r) if r.status == 401 => Some(Some(ErrorTopic::Auth)),
+        Ok(r) if r.refuses_sign_in() => Some(Some(ErrorTopic::Auth)),
+        // Another server's 401: the own one has not answered.
+        Ok(r) if r.status == 401 => Some(Some(ErrorTopic::Network)),
         Ok(r) if r.status == 403 => Some(Some(ErrorTopic::Forbidden)),
         Ok(r) if r.status >= 500 => Some(Some(ErrorTopic::Server)),
         Ok(r) if (200..300).contains(&r.status) => Some(None),
@@ -213,6 +252,12 @@ pub fn page_failure() -> swiftly_vm::LoadFailure {
     )
 }
 
+/// [`swiftly_vm::LoadFailure::copy_at`] for a page that names `server`.
+#[must_use]
+pub fn failure_copy(failure: swiftly_vm::LoadFailure, server: &str) -> (&'static str, String) {
+    failure.copy_at(server, crate::desk::card().address_of(server))
+}
+
 /// The heading and sentence of a page's whole-page error for `failure`. The two "does not answer" causes keep the
 /// page's own sentence (`own`: "Die Titel kommen gerade nicht an."); a refused sign-in and an unreadable answer use the
 /// core's words (`LoadFailure::copy`), because "does it still run?" is the wrong question for them.
@@ -223,6 +268,10 @@ pub fn trouble_words(
     server: &str,
 ) -> (String, String) {
     use swiftly_vm::{FailKind, LoadFailure};
+    let card = crate::desk::card();
+    if let Some((title, text)) = card.address_of(server).and_then(|a| failure.start_words(a)) {
+        return (title.to_owned(), text.to_owned());
+    }
     let args = [server.to_owned().into()];
     match failure {
         LoadFailure::Offline | LoadFailure::Failed(FailKind::Server) => (
@@ -306,7 +355,14 @@ impl AppTransport {
     }
 
     /// The three real transports (a watched one wraps one of them, never another watcher).
-    async fn send_plain(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+    async fn send_plain(&self, mut request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        // The user's own headers of this address, for whoever asks there: Seerr behind the gateway of the media server needs
+        // them too (as `ForeignTransport` does for the other devices). A value the request brings itself stays.
+        for own in OwnHeaders::cleaned(&OwnHeaders::of(&request.url)) {
+            if request.header(&own.name).is_none() {
+                request.set_own_header(&own.name, &own.value);
+            }
+        }
         match self {
             AppTransport::Mock(m) => m.send(request).await,
             AppTransport::Real(r, handle) => {
@@ -351,6 +407,7 @@ mod failure_tests {
             headers: Vec::new(),
             body: Vec::new(),
             url: None,
+            elsewhere: false,
         })
     }
 
@@ -377,6 +434,9 @@ mod failure_tests {
     #[test]
     fn answers_name_the_cause_of_a_page_failure() {
         assert_eq!(topic_of(&answer(401)), Some(Some(ErrorTopic::Auth)));
+        let mut other = HttpResponse::new(401, "");
+        other.elsewhere = true;
+        assert_eq!(topic_of(&Ok(other)), Some(Some(ErrorTopic::Network)));
         assert_eq!(topic_of(&answer(403)), Some(Some(ErrorTopic::Forbidden)));
         assert_eq!(topic_of(&answer(502)), Some(Some(ErrorTopic::Server)));
         assert_eq!(topic_of(&answer(200)), Some(None));
@@ -413,6 +473,7 @@ mod failure_tests {
 mod host_redirect_tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+    use swiftly_jellyfin::OwnHeader;
     use swiftly_net::{Method, Url};
 
     /// Leads `own.test` on to the address it holds and keeps every request.
@@ -428,6 +489,63 @@ mod host_redirect_tests {
                 HttpResponse::new(200, "{}")
             })
         }
+    }
+
+    /// Asks `http://<server>/x` with the user's own header `X-Gate` kept for that server; the first answer leads on to `to`.
+    /// `brings`: the value the request has already. The header of every request that went out.
+    fn gated(server: &str, to: &str, brings: Option<&str>) -> Vec<Option<String>> {
+        struct On(String, Mutex<Vec<Option<String>>>);
+        impl HostHttp for On {
+            fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+                let mut seen = self.1.lock().unwrap();
+                seen.push(request.header("X-Gate").map(str::to_owned));
+                Ok(if seen.len() == 1 {
+                    HttpResponse::new(301, "").with_header("Location", &self.0)
+                } else {
+                    HttpResponse::new(200, "{}")
+                })
+            }
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let base = Url::parse(&format!("http://{server}/")).unwrap();
+        // The table is the whole process's: every test has a server of its own.
+        OwnHeaders::set_down(&[OwnHeader::new("X-Gate", "made-up")], &base);
+        let host = Arc::new(On(to.to_owned(), Mutex::default()));
+        let transport = AppTransport::Host(
+            Arc::clone(&host) as Arc<dyn HostHttp>,
+            runtime.handle().clone(),
+        );
+        let mut r = HttpRequest::new(Method::Get, base.join("x").unwrap());
+        if let Some(value) = brings {
+            r.set_own_header("X-Gate", value);
+        }
+        runtime.block_on(transport.send(r)).unwrap();
+        OwnHeaders::set_down(&[], &base);
+        let seen = host.1.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        seen
+    }
+
+    /// Seerr at the address of the media server, whose gateway wants a header and sends http on to https.
+    #[test]
+    fn a_request_without_it_gets_the_own_header_also_after_the_way_to_https() {
+        let seen = gated("desk-a.test", "https://desk-a.test/x", None);
+        assert_eq!(
+            seen,
+            [Some("made-up".to_owned()), Some("made-up".to_owned())]
+        );
+    }
+
+    #[test]
+    fn another_server_never_gets_the_own_header() {
+        let seen = gated("desk-b.test", "https://elsewhere.test/x", None);
+        assert_eq!(seen, [Some("made-up".to_owned()), None]);
+    }
+
+    #[test]
+    fn a_header_the_request_brings_keeps_its_value() {
+        let seen = gated("desk-c.test", "https://desk-c.test/x", Some("seerr"));
+        assert_eq!(seen, [Some("seerr".to_owned()), Some("seerr".to_owned())]);
     }
 
     /// The platform's own stack is asked for one address at a time; content goes to the own server only.
@@ -451,5 +569,165 @@ mod host_redirect_tests {
             assert_eq!((answer.status, seen.len()), (status, asked), "{to}");
             assert!(seen.iter().all(|r| r.no_redirects), "{to}");
         }
+    }
+
+    /// Leads `own.test/in` on to the address it holds, `other.test/way` back to the own server; everything else is a 401.
+    struct Refuses(&'static str);
+
+    impl HostHttp for Refuses {
+        fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+            let to = match request.url.as_str() {
+                "http://own.test/in" => self.0,
+                "https://other.test/way" => "http://own.test/back",
+                _ => return Ok(HttpResponse::new(401, "")),
+            };
+            Ok(HttpResponse::new(302, "").with_header("Location", to))
+        }
+    }
+
+    /// Only a 401 of the server asked is reported, also after its own way to https.
+    #[test]
+    fn a_401_is_reported_when_the_server_asked_gave_it() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for (to, reported) in [
+            ("https://other.test/in", 0),
+            ("https://other.test/way", 0),
+            ("/moved", 1),
+            ("https://own.test:8920/in", 1),
+        ] {
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let list = Arc::clone(&told);
+            let transport = AppTransport::Watched(
+                Box::new(AppTransport::Host(
+                    Arc::new(Refuses(to)),
+                    runtime.handle().clone(),
+                )),
+                Arc::new(move |token: &str| list.lock().unwrap().push(token.to_owned())),
+            );
+            let mut r = HttpRequest::new(Method::Get, Url::parse("http://own.test/in").unwrap());
+            r.set_header("X-Emby-Token", "made-up");
+            let answer = runtime.block_on(transport.send(r)).unwrap();
+            assert_eq!(
+                (answer.status, told.lock().unwrap().len()),
+                (401, reported),
+                "{to}"
+            );
+        }
+    }
+
+    /// A server with one answer to the approval of a code and one to the question for the user.
+    struct Approves((u16, &'static str), (u16, &'static str));
+
+    impl HostHttp for Approves {
+        fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+            let (status, body) = if request.url.path().ends_with("/QuickConnect/Authorize") {
+                self.0
+            } else {
+                self.1
+            };
+            Ok(HttpResponse::new(status, body))
+        }
+    }
+
+    /// A wrong code and Quick Connect switched off sign nobody out; a sign-in that ended still does.
+    #[test]
+    fn a_401_about_a_quick_connect_code_does_not_sign_out() {
+        use swiftly_jellyfin::{ClientConfig, JellyfinClient, ServerKind, Session};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (holds, ended) = ((200, r#"{"Id":"u1"}"#), (401, ""));
+        let off = ErrorKind::Transport(swiftly_net::TransportReason::QuickConnectDisabled);
+        let silent = ErrorKind::Transport(swiftly_net::TransportReason::Other(
+            swiftly_l10n::tr("Der Server hat nicht geantwortet.").into(),
+        ));
+        for (approval, user, error, reported) in [
+            ((401, "\"Quick connect is disabled\""), holds, off, 0),
+            ((401, ""), holds, ErrorKind::QuickConnectExpired, 0),
+            ((404, ""), holds, ErrorKind::QuickConnectExpired, 0),
+            ((401, ""), (503, ""), silent, 0),
+            (
+                (401, ""),
+                ended,
+                ErrorKind::Http {
+                    status: 401,
+                    body: Some(String::new()),
+                },
+                1,
+            ),
+        ] {
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let list = Arc::clone(&told);
+            let transport = AppTransport::Watched(
+                Box::new(AppTransport::Host(
+                    Arc::new(Approves(approval, user)),
+                    runtime.handle().clone(),
+                )),
+                Arc::new(move |token: &str| list.lock().unwrap().push(token.to_owned())),
+            );
+            let base = "http://own.test/jf";
+            let client =
+                JellyfinClient::new(transport, base, ClientConfig::new("dev", "Test", "1.0"))
+                    .unwrap();
+            client.set_session(Some(Session {
+                access_token: "made-up".into(),
+                user_id: "u1".into(),
+                user_name: "Test".into(),
+                server_url: base.into(),
+                kind: ServerKind::Jellyfin,
+            }));
+            let said = runtime.block_on(client.quick_connect_share("123456"));
+            assert_eq!(said, Err(error), "{approval:?} {user:?}");
+            assert_eq!(
+                told.lock().unwrap().len(),
+                reported,
+                "{approval:?} {user:?}"
+            );
+        }
+    }
+
+    /// Only the approval itself is about a code, wherever the server lies.
+    #[test]
+    fn only_the_approval_of_a_code_is_about_a_code() {
+        for (address, about) in [
+            ("http://own.test/QuickConnect/Authorize?code=123456", true),
+            ("http://own.test/jf/quickconnect/authorize?code=1", true),
+            ("http://own.test/quickconnect/QuickConnect/Authorize", true),
+            ("http://own.test/quickconnect/Users/u1", false),
+            (
+                "http://own.test/quickconnect/Items?next=/quickconnect/authorize",
+                false,
+            ),
+            ("http://own.test/QuickConnect/Enabled", false),
+            ("http://own.test/QuickConnect/Initiate", false),
+            ("http://own.test/QuickConnect/Connect?secret=s", false),
+        ] {
+            let request = HttpRequest::new(Method::Post, Url::parse(address).unwrap());
+            assert_eq!(asks_about_a_code(&request), about, "{address}");
+        }
+    }
+
+    /// Asking for a code goes without a token, so Quick Connect switched off has nobody to sign out.
+    #[test]
+    fn a_code_asked_for_carries_no_token_to_sign_out() {
+        use swiftly_jellyfin::{ClientConfig, JellyfinClient};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let list = Arc::clone(&told);
+        let off = (401, "\"Quick connect is disabled\"");
+        let transport = AppTransport::Watched(
+            Box::new(AppTransport::Host(
+                Arc::new(Approves(off, off)),
+                runtime.handle().clone(),
+            )),
+            Arc::new(move |token: &str| list.lock().unwrap().push(token.to_owned())),
+        );
+        let config = ClientConfig::new("dev", "Test", "1.0");
+        let client = JellyfinClient::new(transport, "http://own.test", config).unwrap();
+        assert_eq!(
+            runtime.block_on(client.quick_connect_start()).err(),
+            Some(ErrorKind::Transport(
+                swiftly_net::TransportReason::QuickConnectDisabled
+            ))
+        );
+        assert!(told.lock().unwrap().is_empty());
     }
 }

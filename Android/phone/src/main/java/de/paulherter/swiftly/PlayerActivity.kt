@@ -44,7 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.Lifecycle
 
 /**
@@ -64,6 +63,8 @@ import androidx.lifecycle.Lifecycle
 class PlayerActivity : ComponentActivity() {
     private val smallWindow = mutableStateOf(false)
     private val wish = mutableStateOf<PlayRequest?>(null)
+    /** The request this player answers for: its end takes only this one away (`PlaySlot.closed`). */
+    private var mine: PlayRequest? = null
     /** Set when the screen shows the live session (a channel tuned) instead of a title. */
     private val liveStore = mutableStateOf<LiveStore?>(null)
     /** The window turns as it opens: black lies over the player until it stands sideways (iOS `PlayerFrame.cover`). */
@@ -117,6 +118,7 @@ class PlayerActivity : ComponentActivity() {
             liveStore.value = LiveStore.shared(app) ?: run { finish(); return }
         } else {
             wish.value = app.play.value ?: againRecord(app, savedInstanceState) ?: run { finish(); return }
+            mine = wish.value
         }
         // Enter the small window with the gesture, not after. Swiping up first sent the activity to the
         // background; Android then tore down the video surface and the small window stayed black,
@@ -143,7 +145,7 @@ class PlayerActivity : ComponentActivity() {
             val menus = de.paulherter.swiftly.design.parts.LocalSwiftlyMenuHost.current
             androidx.compose.runtime.LaunchedEffect(smallWindow.value) { if (smallWindow.value) menus?.close() }
             CompositionLocalProvider(LocalTileMenu provides tileMenuTv, LocalTileActions provides tileActions, LocalSwiftlyMenuLook provides menuLook) {
-            Box(Modifier.fillMaxSize().background(Color.Black)) {
+            Box(Modifier.fillMaxSize().background(SwiftlyTokens.Colors.baseBlack.color)) {
                 if (!heavy) wish.value?.let { PlayerBackdrop(it.id) }
                 // All glass in every player is the plain one over a film, whatever part it stands on.
                 if (heavy) CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyOverVideo provides true) { liveStore.value?.let { store ->
@@ -178,7 +180,7 @@ class PlayerActivity : ComponentActivity() {
         val id = condition?.getString(PLAY_ID) ?: return null
         if (!app.sessionAgainFromSet() && app.downloads.file(id) == null) return null
         val w = restoredPlayRequest(id, condition.getDouble(PLAY_OFF, 0.0), condition.getString(PLAY_SOURCE).orEmpty())
-        app.playHandOver = w
+        app.playSlot.handOver(w)
         app.play.value = w
         AppLog.writeOut("Player nach Prozessende wieder aufgenommen")
         return w
@@ -205,7 +207,7 @@ class PlayerActivity : ComponentActivity() {
             cover.value = false
         }
         val black by animateAlphaAsState(if (cover.value) 1f else 0f, playerEaseOut(SwiftlyTokens.Motion.quick.response), LocalReduceMotion.current, "turnCover")
-        if (black > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = black }.background(Color.Black))
+        if (black > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = black }.background(SwiftlyTokens.Colors.baseBlack.color))
     }
 
     override fun onEnterAnimationComplete() {
@@ -268,7 +270,7 @@ class PlayerActivity : ComponentActivity() {
             liveStore.value = LiveStore.shared(app)
         } else {
             liveStore.value = null
-            app.play.value?.let { wish.value = it }
+            app.play.value?.let { wish.value = it; mine = it }
         }
     }
 
@@ -307,7 +309,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (isFinishing) (application as SwiftlyApplication).let { it.play.value = null; it.playHandOver = null; it.playPoint = null }
+        if (isFinishing) (application as SwiftlyApplication).playSlot.closed(mine)
         (application as SwiftlyApplication).smallWindow.value = false
     }
 }

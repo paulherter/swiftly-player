@@ -6,7 +6,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -44,6 +46,24 @@ internal fun AfterServerReturn(catchUp: () -> Unit) {
         // Several signs of one return count as one.
         delay(1000)
         catchUp()
+    }
+}
+
+/**
+ * The server may have changed while it was away: whether it offers requests is asked again. Its administrator may also switch them while
+ * the app is open: heard within a minute, and sooner when the app comes back to the front.
+ */
+@Composable
+internal fun RequestsFollowServer(app: SwiftlyApplication) {
+    AfterServerReturn { app.applicationRun.launch { app.serverFactsRefresh() } }
+    @Suppress("DEPRECATION")
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            var gap = 10_000L
+            // In the app's scope: leaving the page must not cut an answer in half.
+            while (true) { app.applicationRun.launch { app.requestsFollow(gap) }.join(); gap = 60_000L; delay(5_000) }
+        }
     }
 }
 

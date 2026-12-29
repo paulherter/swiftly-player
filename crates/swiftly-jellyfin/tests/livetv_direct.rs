@@ -117,3 +117,113 @@ fn a_non_http_source_is_converted() {
         h.url.expose()
     );
 }
+
+/// What Jellyfin answers for a channel of an M3U tuner with "AllowStreamSharing" and a TS source: it reads the source itself
+/// (`SharedHttpStream`), `Path` is its own loopback address, direct play is on and no conversion is offered.
+fn shared_ts() -> Value {
+    json!({
+        "IsRemote": false, "Container": "ts", "SupportsDirectPlay": true, "SupportsDirectStream": true,
+        "Path": "http://127.0.0.1:8096/LiveTv/LiveStreamFiles/5f1c/stream.ts", "TranscodingUrl": null
+    })
+}
+
+fn client(mock: MockTransport) -> JellyfinClient<MockTransport> {
+    let c =
+        JellyfinClient::new(mock, BASE, ClientConfig::new("dev", "Test", "1.0")).expect("client");
+    c.set_session(Some(Session {
+        access_token: "TOKEN".into(),
+        user_id: "u1".into(),
+        user_name: "tester".into(),
+        server_url: BASE.into(),
+        kind: ServerKind::Jellyfin,
+    }));
+    c
+}
+
+#[test]
+fn a_shared_stream_the_server_lets_play_directly_is_read_through_the_server() {
+    let h = open(&source(shared_ts()));
+    let url = h.url.expose();
+    assert!(
+        url.starts_with("https://tv.example.de/Videos/ch/stream?static=true&"),
+        "{url}"
+    );
+    for part in [
+        "mediaSourceId=s1",
+        "liveStreamId=ls1",
+        "playSessionId=ps1",
+        "=TOKEN",
+    ] {
+        assert!(url.contains(part), "{part} is missing in {url}");
+    }
+    assert_eq!(h.method, LivePlayMethod::DirectPlay);
+}
+
+#[test]
+fn a_shared_stream_with_a_conversion_offered_is_still_converted() {
+    let mut src = shared_ts();
+    src["TranscodingUrl"] = json!(TRANSCODE);
+    let h = open(&source(src));
+    assert!(
+        h.url
+            .expose()
+            .starts_with("https://tv.example.de/videos/c1/master.m3u8?"),
+        "{}",
+        h.url.expose()
+    );
+}
+
+#[test]
+fn a_track_change_of_a_shared_stream_keeps_playing_through_the_server() {
+    let body = json!({"MediaSources": [source(shared_ts())], "PlaySessionId": "ps1"}).to_string();
+    let mock = MockTransport::new().route("PlaybackInfo", 200, &body);
+    let c = client(mock);
+    let h = block_on(c.open_live_stream(&ChannelId("ch".into()), &json!({}), 20_000_000, 1))
+        .expect("handle");
+    let h =
+        block_on(c.change_live_tracks(&h, &json!({}), 20_000_000, Some(2), None)).expect("changed");
+    assert!(h.url.expose().contains("liveStreamId=ls1"));
+    assert_eq!(h.method, LivePlayMethod::DirectPlay);
+    assert!(
+        c.transport()
+            .requests()
+            .iter()
+            .all(|r| !r.url.as_str().contains("LiveStreams/Close"))
+    );
+}
+
+#[test]
+fn an_open_without_any_address_lets_go_of_its_own_stream_exactly_once() {
+    let src =
+        source(json!({"IsRemote": false, "SupportsDirectPlay": false, "TranscodingUrl": null}));
+    let body = json!({"MediaSources": [src], "PlaySessionId": "ps1"}).to_string();
+    for close_status in [204, 500] {
+        let mock = MockTransport::new()
+            .route("PlaybackInfo", 200, &body)
+            .route("LiveStreams/Close", close_status, "");
+        let c = client(mock);
+        let e = block_on(c.open_live_stream(&ChannelId("ch".into()), &json!({}), 20_000_000, 1))
+            .expect_err("no address");
+        assert_eq!(e.status, Some(200));
+        let closes: Vec<_> = c
+            .transport()
+            .requests()
+            .into_iter()
+            .filter(|r| r.url.as_str().contains("LiveStreams/Close"))
+            .collect();
+        assert_eq!(closes.len(), 1);
+        assert!(closes[0].url.as_str().contains("liveStreamId=ls1"));
+    }
+}
+
+#[test]
+fn an_open_without_a_live_stream_id_closes_nothing() {
+    let mut src = source(shared_ts());
+    src["LiveStreamId"] = json!(null);
+    let body = json!({"MediaSources": [src], "PlaySessionId": "ps1"}).to_string();
+    let mock = MockTransport::new().route("PlaybackInfo", 200, &body);
+    let c = client(mock);
+    block_on(c.open_live_stream(&ChannelId("ch".into()), &json!({}), 20_000_000, 1))
+        .expect_err("no stream");
+    assert_eq!(c.transport().requests().len(), 1);
+}

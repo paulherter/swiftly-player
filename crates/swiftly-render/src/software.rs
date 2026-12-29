@@ -194,9 +194,18 @@ fn round_clip_mask(q: &DrawQuad, x: f32, y: f32, s: f32) -> f32 {
     (0.5 - sd_round_box(x - lx - hx, y - ly - hy, hx, hy, (r * s).min(hx.min(hy)))).clamp(0.0, 1.0)
 }
 
+/// What is left of a quad that runs out to the right, the oracle of `run_out_mask` in `quad.wgsl`.
+fn run_out_mask(q: &DrawQuad, x: f32, s: f32) -> f32 {
+    let [end, depth] = q.run_out;
+    if depth <= 0.0 || q.corner_fade {
+        return 1.0;
+    }
+    ((end * s - x) / (depth * s)).clamp(0.0, 1.0)
+}
+
 /// Premultiplied colour of quad `q` at pixel centre `(x, y)`; `None` = untouched.
 fn shade(q: &DrawQuad, x: f32, y: f32, s: f32, src: &Sources) -> Option<Rgba> {
-    let mask = round_clip_mask(q, x, y, s);
+    let mask = round_clip_mask(q, x, y, s) * run_out_mask(q, x, s);
     if mask <= 0.0 {
         return None;
     }
@@ -211,7 +220,14 @@ fn shade_unmasked(q: &DrawQuad, x: f32, y: f32, s: f32, src: &Sources) -> Option
     let (ox, oy) = (q.rect.x * s, q.rect.y * s);
     let (w, h) = (q.rect.w * s, q.rect.h * s);
     let (hx, hy) = (w * 0.5, h * 0.5);
-    let (rx, ry) = (x - ox - hx, y - oy - hy);
+    let (mut rx, mut ry) = (x - ox - hx, y - oy - hy);
+    let (mut x, mut y) = (x, y);
+    if q.turn != 0.0 {
+        // Turned back into the quad's own frame: everything below draws it upright.
+        let (n, c) = q.turn.sin_cos();
+        (rx, ry) = (rx * c + ry * n, ry * c - rx * n);
+        (x, y) = (ox + hx + rx, oy + hy + ry);
+    }
     let corner = (radius_at(rx, ry, q.radii.to_array()) * s).min(hx.min(hy));
     let c = q.color.to_array();
 
@@ -526,7 +542,7 @@ fn draw_quad(q: &DrawQuad, buf: &mut [f32], width: usize, height: usize, s: f32,
     if q.kind == QuadKind::Shadow {
         pad += 3.0 * q.blur * s;
     }
-    let r = &q.rect;
+    let r = &q.turned_bounds();
     let lo = [
         (r.x * s - pad).max(q.clip[0] * s),
         (r.y * s - pad).max(q.clip[1] * s),
@@ -749,6 +765,31 @@ mod tests {
                 "radius {r}: boundary is {worst} px from the circle"
             );
         }
+    }
+
+    #[test]
+    fn a_turned_quad_is_drawn_about_its_pivot() {
+        // A flat bar turned by a quarter about its own centre stands upright; about its left end it hangs down from there.
+        let bar = |pivot: [f32; 2]| {
+            let mut l = DrawList::new(60.0, 60.0, 1.0);
+            let from = l.quads().len();
+            l.fill(Rect::new(20.0, 28.0, 20.0, 4.0), Color::WHITE, 0.0);
+            l.turn_from(from, std::f32::consts::FRAC_PI_2, pivot);
+            render(&l, Color::BLACK)
+        };
+        let centre = bar([30.0, 30.0]);
+        assert_eq!(centre.pixel(30, 21)[0], 255, "upright, above the centre");
+        assert_eq!(centre.pixel(30, 38)[0], 255, "upright, below the centre");
+        assert_eq!(centre.pixel(22, 30)[0], 0, "nothing where it lay");
+        let hanging = bar([20.0, 30.0]);
+        assert_eq!(hanging.pixel(20, 45)[0], 255, "hangs from its left end");
+        assert_eq!(hanging.pixel(35, 30)[0], 0);
+        // Clockwise: a small turn lowers the right end.
+        let mut l = DrawList::new(60.0, 60.0, 1.0);
+        l.fill(Rect::new(10.0, 28.0, 40.0, 4.0), Color::WHITE, 0.0);
+        l.turn_from(0, 0.4, [30.0, 30.0]);
+        let img = render(&l, Color::BLACK);
+        assert!(img.pixel(46, 37)[0] > 200 && img.pixel(46, 23)[0] == 0);
     }
 
     #[test]
@@ -1041,6 +1082,18 @@ mod tests {
             at(60, 5).abs_diff(at(5, 60)) <= 2,
             "symmetric within the integration error"
         );
+    }
+
+    #[test]
+    fn a_wide_tile_at_the_end_of_a_rail_runs_out_inside_itself() {
+        let mut list = DrawList::new(100.0, 4.0, 1.0);
+        list.fill(Rect::new(0.0, 0.0, 100.0, 4.0), Color::WHITE, 0.0);
+        list.run_out_right(0, 100.0, 20.0);
+        let out = SoftwareRenderer::render(&list, Color::BLACK, &Sources::default());
+        let at = |x| i32::from(out.pixel(x, 2)[0]);
+        assert_eq!(at(79), 255, "whole up to the run-out");
+        assert!((at(90) - 121).abs() <= 2, "half way: {}", at(90));
+        assert!(at(99) < 10, "gone at the end: {}", at(99));
     }
 
     #[test]

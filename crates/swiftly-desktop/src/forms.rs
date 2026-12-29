@@ -13,10 +13,11 @@ use swiftly_layout::{Align, Alignment, Axis, EdgeInsets};
 use swiftly_render::Color;
 use swiftly_ui::components::{color, focus_id};
 use swiftly_ui::icons::Icons;
+use swiftly_ui::window_rows::{self as win, metric};
 use swiftly_ui::{Action, Cx, Env, FocusLook, Motion, Node, Paint, Tones};
 
 thread_local! {
-    /// The page being built stands in the profile place: its titles sit closer to their cards (`PLACE_TITLE_BOTTOM`).
+    /// The page being built stands in the settings window: its rows, cards and heads are the window's (`window_rows`).
     static PLACE_BUILD: Cell<bool> = const { Cell::new(false) };
     static PROFILE: Cell<bool> = const { Cell::new(false) };
     /// What stands beside the page being built (see [`building_beside`]).
@@ -181,6 +182,10 @@ pub enum Trail {
     Icon(&'static str),
     /// A value and the up-down chevron (`trailingSymbol: "chevron.up.chevron.down"`): a row that opens a menu box.
     ValueUpDown(String),
+    /// A button with a verb at the end of the row (settings window): the row itself is not pressed.
+    Verb(&'static str),
+    /// The same after a value.
+    ValueVerb(String, &'static str),
     /// Any view at the end of the row (`SwiftlyRow(...) { strip }`: the segmented strips of the subtitle page).
     Node(Node),
 }
@@ -243,9 +248,9 @@ pub mod mac {
     /// Where the hairline between two rows starts: padding + icon column + gap (`SwiftlyRow.hairline`).
     pub const HAIRLINE_INSET: f32 = ROW_PAD_H + ICON_COLUMN + ROW_GAP;
     /// The group card's corner on every page (`SwiftlySettingGroup.radius(.pad)` = `Radius.group`, what the Mac app draws).
-    pub const CARD_RADIUS: f32 = 22.0;
+    pub const CARD_RADIUS: f32 = swiftly_ui::corner::GROUP;
     /// `Theme.cornerCard` (`Radius.card`): the corner of a card that is a system list.
-    pub const CARD_LISTED_RADIUS: f32 = swiftly_design::tokens_generated::touch::RADIUS_CARD;
+    pub const CARD_LISTED_RADIUS: f32 = swiftly_ui::corner::CARD;
     /// `Spacing.groupTop`: the gap above a group's title (above the card of an untitled group).
     pub const GROUP_TOP: f32 = 28.0;
     /// `Spacing.md`: the gap under a group's title.
@@ -281,7 +286,7 @@ pub mod mac {
     /// `Size.primaryHeight` and `Radius.button` of the white button.
     pub const PRIMARY: (f32, f32) = (52.0, 16.0);
     /// `Size.controlHeight` and `Radius.control` of a grey button.
-    pub const SECONDARY: (f32, f32) = (44.0, 12.0);
+    pub const SECONDARY: (f32, f32) = (44.0, swiftly_ui::corner::CONTROL);
     /// `PartsTheme.playGlyph` and `playGlyphGap`: the symbol of a button and the gap before its word.
     pub const BUTTON_GLYPH: (f32, f32) = (17.0, 8.0);
     /// The white fill of the primary button under the pointer (`PartsTheme.hoverFill`).
@@ -310,7 +315,7 @@ pub mod mac {
     /// `Size.menuIconWidth`: the column of the symbol in front of such a row's words.
     pub const MENU_ICON: f32 = 20.0;
     /// `SwiftlyMenuMetric.rowRadius` (`Radius.menu` less the box's inset of 6): the corner of a row that is lit.
-    pub const MENU_ROW_RADIUS: f32 = 14.0;
+    pub const MENU_ROW_RADIUS: f32 = swiftly_ui::corner::MENU_ROW;
 
     /// A `TextStyle` from one of the (size, weight, tracking) triples above.
     pub fn style(t: (f32, u16, f32)) -> swiftly_design::TextStyle {
@@ -548,6 +553,16 @@ fn row_inner(
     tint: Option<swiftly_design::Colour>,
     under_tint: Option<swiftly_design::Colour>,
 ) -> Node {
+    if in_place_build() {
+        let words = win::RowWords {
+            title,
+            under,
+            locked: !enabled,
+            ink: tint.map(color),
+            under_ink: under_tint.map(color),
+        };
+        return window_row(cx, icons, key, &words, trail, act);
+    }
     let mut right: Vec<Node> = Vec::new();
     // iPhone and iPad (`ValueRow`, `Shared/PlaybackSettingsView.swift`): value and chevron in the full font colour,
     // the second line 12; the Mac (`SettingRows.swift`) and the tv keep the quiet value.
@@ -683,7 +698,9 @@ fn row_inner(
             });
         }
         Trail::Node(n) => right.push(n.clone()),
-        Trail::None => {}
+        // The buttons with a verb are the settings window's (`window_row`); elsewhere the row itself is pressed.
+        Trail::ValueVerb(v, _) => right.push(quiet(v)),
+        Trail::Verb(_) | Trail::None => {}
     }
     // tv: symbol 40 in a 52 column (`TVSpec.rowSymbol`).
     // The Mac draws the 20 pt row symbol as a custom symbol on the title's font: its ink is 0.875 of the box
@@ -882,6 +899,102 @@ fn row_inner(
     }
 }
 
+/// A row of the settings window: no symbol, its control at the end. A menu or a verb is a button of its own and carries `key`; every
+/// other row that does something is pressed as a whole.
+fn window_row(
+    cx: &Cx,
+    icons: &Icons,
+    key: &str,
+    words: &win::RowWords<'_>,
+    trail: Trail,
+    act: bool,
+) -> Node {
+    use swiftly_ui::a11y::{A11yNode, Role};
+    let locked = words.locked;
+    let live = act && !locked;
+    let mut role = Role::Button;
+    let mut state = None;
+    let mut said = None;
+    let mut own = false;
+    let end = match trail {
+        Trail::None => Vec::new(),
+        Trail::Switch(on) => {
+            role = Role::Switch;
+            state = Some(on);
+            vec![win::switch(color(crate::look_glow::accent()), on, !locked)]
+        }
+        Trail::Value(v) => {
+            let n = win::value(cx, &v, locked);
+            said = Some(v);
+            vec![n]
+        }
+        Trail::ValueChevron(v) => {
+            let n = win::value(cx, &v, locked);
+            said = Some(v);
+            vec![n, win::arrow(icons, "caret-right", locked)]
+        }
+        Trail::Chevron => vec![win::arrow(icons, "caret-right", locked)],
+        Trail::Check => vec![icons.node("check", 14.0, true, color(crate::look_glow::accent()))],
+        Trail::External => vec![win::arrow(icons, "arrow-up-right", locked)],
+        Trail::Icon(name) => vec![win::arrow(icons, name, locked)],
+        Trail::ValueUpDown(v) => {
+            own = true;
+            vec![win::menu_button(cx, icons, key, words.title, &v, live)]
+        }
+        Trail::Verb(verb) => {
+            own = true;
+            vec![verb_button(cx, icons, key, verb, words.title, live)]
+        }
+        Trail::ValueVerb(v, verb) => {
+            own = true;
+            let mut end = Vec::new();
+            if !v.is_empty() {
+                end.push(win::value(cx, &v, locked));
+            }
+            end.push(verb_button(cx, icons, key, verb, words.title, live));
+            end
+        }
+        Trail::Node(n) => vec![n],
+    };
+    let row = win::row(cx, words, None, end);
+    if own {
+        return row.key(format!("{key}.row").as_str());
+    }
+    if !live {
+        return row.key(key);
+    }
+    let mut node = A11yNode::new("", role, words.title);
+    if let Some(on) = state {
+        node = node.with_toggled(on);
+    }
+    if let Some(v) = said {
+        node = node.with_value(v);
+    }
+    if let Some(u) = words.under {
+        node = node.with_hint(u);
+    }
+    win::pressed_whole(row, key, node)
+}
+
+fn verb_button(
+    cx: &Cx,
+    icons: &Icons,
+    key: &str,
+    verb: &'static str,
+    title: &str,
+    live: bool,
+) -> Node {
+    win::button(
+        cx,
+        icons,
+        key,
+        swiftly_l10n::tr(verb),
+        None,
+        Some(title),
+        live,
+    )
+}
+
 /// The hairline between two rows: inset by padding 16 + icon column 26 + gap 12.
 pub fn separator_line() -> Node {
     separator_line_at(54.0)
@@ -982,6 +1095,9 @@ pub fn card_view_at(rows: Vec<Node>, inset: f32) -> Node {
 /// The Mac group card (`SwiftlySettingGroup`, size `.mac`): surface.group, corner 12, no padding, the rows cut to the
 /// corners (the hover surface of the first and last row is square inside it), a hairline between the rows.
 pub fn card_view_mac(rows: Vec<Node>) -> Node {
+    if in_place_build() {
+        return win::card(rows);
+    }
     // `SwiftlyRow` draws its hairline as an overlay at its own top and the group pushes the first row's one out of the card
     // (negative top padding, clipped): a row is 48 pt including its line, the card is one point shorter than n rows.
     let mut col = Vec::new();
@@ -1002,21 +1118,6 @@ pub fn card_view_mac(rows: Vec<Node>) -> Node {
     )
 }
 
-/// The fill of the chosen row in a [`card_view_mac`]: the whole row, with the card's own corner at every end, at the top of the
-/// card, inside it and at its bottom alike (Mac pictures `gleich/mac/v31`, `v34`, `v35`, `v37`). `first`: the card cuts one
-/// point off this row.
-///
-/// The smooth corner reaches further along the edge than half a row, and a shape as low as a row would be drawn with a
-/// shorter one. So the upper corners come from a taller surface and the lower ones from a taller cut around it.
-pub fn chosen_row_fill(first: bool) -> Node {
-    const MORE: f32 = mac::CARD_RADIUS;
-    let top = if first { 1.0 } else { 0.0 };
-    Node::rect(color(color::SURFACE_SELECTED), mac::CARD_RADIUS)
-        .padding(ins(MORE, 0.0, -MORE, 0.0))
-        .clipped_rounded(mac::CARD_RADIUS)
-        .padding(ins(top - MORE, 0.0, 0.0, 0.0))
-}
-
 /// The Mac group card around children that bring their own lines (`SwiftlySettingGroup` with `SwiftlySheetLine`s between
 /// its rows, as the Startseite page builds it): surface.group, corner 12, the children cut to the corners, no automatic
 /// hairlines.
@@ -1024,13 +1125,10 @@ pub fn card_mac_plain(col: Vec<Node>) -> Node {
     card_cornered(col, mac::CARD_RADIUS)
 }
 
-/// [`card_mac_plain`] of the two lists of the Startseite page ("Reihen", "Genres"): a system list whose first and last row
-/// carry the card's corner (`CardEnds`, `AppearanceView.swift:492-503`).
-pub fn card_mac_listed(col: Vec<Node>) -> Node {
-    card_cornered(col, mac::CARD_LISTED_RADIUS)
-}
-
 fn card_cornered(col: Vec<Node>, radius: f32) -> Node {
+    if in_place_build() {
+        return win::card_plain(col);
+    }
     wide(
         Node::vstack(Align::Start, Some(0.0), col).clipped_rounded(radius),
         Alignment::TOP_LEADING,
@@ -1076,14 +1174,9 @@ pub fn with_row_line_at(row: Node, inset: f32) -> Node {
     )
 }
 
-/// `SwiftlyRow`'s own hairline at the top of a row (inset 56), for a row that is not the first of its card.
-pub fn with_row_line(row: Node) -> Node {
-    row.overlay(separator_line_mac(), Alignment::TOP_LEADING)
-}
-
 /// The surface of a full row under the pointer (`Theme.PressRow`): white 6 %, corners `Radius.control`.
 pub(crate) fn row_wash(n: Node) -> Node {
-    n.hover_surface(color(color::SURFACE_HOVER), dsk::RADIUS_CONTROL)
+    n.hover_surface(color(color::SURFACE_HOVER), swiftly_ui::corner::CONTROL)
 }
 
 /// A desktop group (`SettingGroup`) around a card that is already built: the title 13 regular quiet, 12 above the card
@@ -1106,6 +1199,9 @@ pub fn setting_group_card_end(
     inset: f32,
     end: Option<Node>,
 ) -> Node {
+    if in_place_build() {
+        return window_group(cx, title, top, end, card, None);
+    }
     let head = if title.is_empty() {
         Node::fixed(0.0, 0.0)
     } else {
@@ -1125,7 +1221,7 @@ pub fn setting_group_card_end(
             ),
             None => name,
         };
-        wide(line, Alignment::LEADING).padding(ins(0.0, inset, title_bottom(), inset))
+        wide(line, Alignment::LEADING).padding(ins(0.0, inset, mac::TITLE_BOTTOM, inset))
     };
     wide(
         Node::vstack(Align::Start, Some(0.0), vec![head, card]),
@@ -1134,57 +1230,17 @@ pub fn setting_group_card_end(
     .padding(ins(top, 0.0, 0.0, 0.0))
 }
 
-/// `AppearanceView.form` (`SwiftlyRow(.value, symbol:, title:)`): icon column, the title 15 semibold white, a white check at
-/// the end of the chosen one. 48 high.
-pub fn list_entry_row(
+/// A group of the settings window. `top`: 0 for a group that follows its page's head by itself, else the one gap above a group.
+fn window_group(
     cx: &Cx,
-    icons: &Icons,
-    f: &Fm,
-    key: &str,
-    symbol: &str,
     title: &str,
-    selected: bool,
+    top: f32,
+    end: Option<Node>,
+    card: Node,
+    footer: Option<&str>,
 ) -> Node {
-    // Catalyst `AppearanceView.form`: a `SwiftlyRow(.value, symbol:, title:)` whose end carries a white check when chosen
-    // ("selected means white and weight, not colour"); every row is the plain row title (15 / 600), the chosen one is not
-    // louder than the other (reference is now Catalyst build 61: both rows white, no dimming, the check white).
-    let mut kids = vec![
-        // Reference is now Catalyst build 61: the Genres' two form rows carry white symbols (the row's `foregroundStyle(Theme.font)`).
-        icons
-            .node(symbol, 17.5, true, color(color::TEXT_PRIMARY))
-            .frame(Some(mac::ICON_COLUMN), None, Alignment::CENTER),
-        text(
-            cx,
-            title,
-            mac::style(mac::TITLE),
-            color::TEXT_PRIMARY,
-            Some(1),
-            swiftly_text::Align::Start,
-        )
-        .layout_priority(1.0),
-        Node::spacer(),
-    ];
-    if selected {
-        kids.push(icons.node("check", 13.0, true, color(color::TEXT_PRIMARY)));
-    }
-    let body = Node::hstack(Align::Center, Some(mac::ROW_GAP), kids)
-        .padding(EdgeInsets::symmetric(mac::ROW_PAD_H, mac::ROW_PAD_V))
-        .flex_frame(swiftly_layout::FlexFrame {
-            min_h: Some(mac::ROW_MIN_H),
-            align: Some(Alignment::LEADING),
-            ..Default::default()
-        });
-    // `AppearanceView.row(selected:)`: the chosen entry stands one step higher (`Theme.raised`), the others on the group.
-    let body = wide(body, Alignment::LEADING);
-    let body = if selected {
-        body.background(
-            Node::rect(color(color::SURFACE_RAISED), 0.0),
-            Alignment::CENTER,
-        )
-    } else {
-        body
-    };
-    button_row(tappable_kb(body, f, key, 0.0), false)
+    let top = if top > 0.0 { metric::GROUP_TOP } else { 0.0 };
+    win::group(cx, title, end, card, footer).padding(ins(top, 0.0, 0.0, 0.0))
 }
 
 /// A row that is the label of a standard button (`Theme.PressButton` around the row) and not a list row of its own: it
@@ -1203,46 +1259,10 @@ pub fn button_row(mut row: Node, lit: bool) -> Node {
         .hover_grow()
 }
 
-/// The add row of the Startseite's lists (`AppearanceView.rails` / `genres`: a plain row, `plus` 20 in the 26 column, the
-/// title 17 medium, both in the accent, 18 in, 14 apart). `handle_space` keeps it in line with the rows that have a handle.
-pub fn add_row(cx: &Cx, icons: &Icons, f: &Fm, key: &str, title: &str, handle_space: f32) -> Node {
-    let body = Node::hstack(
-        Align::Center,
-        Some(14.0),
-        vec![
-            icons
-                .node("plus", 20.0, true, color(crate::look_glow::accent()))
-                .frame(Some(mac::ICON_COLUMN), None, Alignment::CENTER),
-            text(
-                cx,
-                title,
-                style(17.0, 500),
-                crate::look_glow::accent(),
-                Some(1),
-                swiftly_text::Align::Start,
-            )
-            .layout_priority(1.0),
-            Node::spacer(),
-        ],
-    )
-    .padding(EdgeInsets {
-        top: 0.0,
-        // Reference is now Catalyst build 61: the plus stands 2.5 pt further in (icon 474.5, word 510) than a switch row's.
-        leading: mac::ROW_PAD_H + 2.5,
-        bottom: 0.0,
-        trailing: mac::ROW_PAD_H + handle_space,
-    })
-    .flex_frame(swiftly_layout::FlexFrame {
-        min_h: Some(59.0),
-        align: Some(Alignment::LEADING),
-        ..Default::default()
-    });
-    tappable_kb(wide(body, Alignment::LEADING), f, key, 0.0)
-        .hover_surface(
-            rgba(color::TEXT_PRIMARY, swiftly_ui::feel::HOVER_SURFACE_ALPHA),
-            dsk::RADIUS_PILL,
-        )
-        .press_style(swiftly_ui::interact::PressStyle::Row)
+/// The last row of the Startseite's lists: the small button that adds one.
+pub fn add_row(cx: &Cx, icons: &Icons, key: &str, title: &str) -> Node {
+    let button = win::button(cx, icons, key, title, Some("plus"), None, true);
+    win::buttons(f32::MAX, vec![(button, 0.0)])
 }
 
 /// `SettingGroup`: the title (`GroupsTitle`, 22 bold, tracking -0.2) 10 above the card; `top` is the gap above.
@@ -1274,6 +1294,9 @@ pub fn setting_group_foot(
     inset: f32,
     footer: Option<&str>,
 ) -> Node {
+    if in_place_build() {
+        return window_group(cx, title, top, None, win::card(rows), footer);
+    }
     if f.form == Form::Desktop {
         let head = if title.is_empty() {
             Node::fixed(0.0, 0.0)
@@ -1289,7 +1312,12 @@ pub fn setting_group_foot(
                 ),
                 Alignment::LEADING,
             )
-            .padding(ins(0.0, mac::TITLE_INSET, title_bottom(), mac::TITLE_INSET))
+            .padding(ins(
+                0.0,
+                mac::TITLE_INSET,
+                mac::TITLE_BOTTOM,
+                mac::TITLE_INSET,
+            ))
         };
         let mut col = vec![head, card_view_mac(rows)];
         if let Some(foot) = footer.filter(|x| !x.is_empty()) {
@@ -1989,7 +2017,7 @@ pub fn subpage_title(cx: &Cx, title: &str) -> Node {
 
 /// The space under a tab's word. The Catalyst picture of the place's tab row stands 1.5 lower than `tabBottom` (11) says.
 fn tab_bottom() -> f32 {
-    if in_place_build() { 12.5 } else { 11.0 }
+    11.0
 }
 
 /// The Mac's tab row (`SwiftlyPageTabs`, `PageTabs.swift`): the words at 15 semibold, the open one white with a 2 pt white line
@@ -2081,7 +2109,8 @@ pub fn tab_line(tabs: Vec<Tab>, open: Option<usize>) -> Node {
             )
             .key(t.key.as_str())
             .on_tap(Action::from(t.key.as_str()))
-            .hover_wash()
+            // Only the word gets brighter under the pointer (`PageTabs.swift`), no surface behind it (F-666).
+            .hoverable()
         })
         .collect();
     let row = Node::hstack(Align::Start, Some(GAP), faces);
@@ -2216,239 +2245,72 @@ pub trait Embeds {
     fn embed_env(&mut self, _env: &Env) {}
 }
 
-fn title_bottom() -> f32 {
-    if PLACE_BUILD.with(Cell::get) {
-        PLACE_TITLE_BOTTOM
-    } else {
-        mac::TITLE_BOTTOM
-    }
-}
+/// The page margin of the settings window.
+pub const PLACE_MARGIN: f32 = metric::PAGE;
 
-/// The gap under a group's title in the profile place (the Catalyst picture: 13).
-pub const PLACE_TITLE_BOTTOM: f32 = 13.0;
-
-/// The width of the profile place's list column (`PadProfile`: `min(Theme.profileListWidth 420, max(340, 45 %))`).
-pub fn place_list_width(env: &Env) -> f32 {
-    420.0_f32.min((env.size.w * 0.45).max(340.0))
-}
-
-/// The page margin of the place's two columns (`Theme.margin(wide: true)`).
-pub const PLACE_MARGIN: f32 = 28.0;
-
-/// The gap of the place's two page columns (Startseite: Reihen | Genres, 56.5 on the Catalyst picture).
-pub const PLACE_GAP: f32 = 56.5;
-
-/// The big title of a place column (`SwiftlyHeaderTitle(.large)`: `titleTab`, 33 bold, tracking -0.48, line 38).
-pub fn place_title(cx: &Cx, title: &str) -> Node {
-    place_title_in(cx, title, color::TEXT_PRIMARY)
-}
-
-/// [`place_title`] of the place's right pane: 218/218/218 on Catalyst build 61 (the left "Profil" is 245).
-pub fn place_pane_title(cx: &Cx, title: &str) -> Node {
-    place_title_in(cx, title, PANE_TITLE)
-}
-
-fn place_title_in(cx: &Cx, title: &str, colour: swiftly_design::Colour) -> Node {
-    let t = mac::style(mac::TITLE_TAB);
-    wide(
-        crate::home::text_onest(cx, title, t, colour, Some(1), swiftly_text::Align::Start),
-        Alignment::LEADING,
-    )
-    .frame(None, Some(38.0), Alignment::LEADING)
-}
-
-/// The profile as a place over the whole window (`PadProfile`): the list column (`list`, scrolls on its own), a hairline, and
-/// the chosen page (`title`, `columns` side by side when there is room, `footer` below) with the X at the top right.
+/// A page of the settings window: `side` (the areas), the head with `title` (and the way back of a page over an area's own), `body`
+/// scrolling under it. The first group stands [`metric::PAGE_TOP`] under the head.
 #[allow(clippy::too_many_arguments)]
 pub fn place_page(
     cx: &Cx,
     icons: &Icons,
     env: &Env,
     f: &Fm,
-    list: Vec<Node>,
-    title: &str,
-    pane_back: bool,
-    columns: Vec<Vec<Node>>,
-    footer: Vec<Node>,
+    side: Node,
+    (title, back, right): (&str, bool, Option<Node>),
+    body: Vec<Node>,
     overlay: Option<Node>,
-    list_veil: f32,
 ) -> Node {
-    let lw = place_list_width(env);
-    let rw = (env.size.w - lw - 0.5).max(200.0);
-    let inner = rw - 2.0 * PLACE_MARGIN;
-    let two = !pane_back && columns.len() > 1 && inner >= 700.0;
-    let col_w = if two {
-        ((inner - PLACE_GAP) / 2.0).floor()
-    } else {
-        inner
-    };
-    let body = if two {
-        Node::hstack(
-            Align::Start,
-            Some(PLACE_GAP),
-            columns
-                .into_iter()
-                .map(|c| {
-                    Node::vstack(Align::Start, Some(0.0), c).frame(
-                        Some(col_w),
-                        None,
-                        Alignment::TOP_LEADING,
-                    )
-                })
-                .collect(),
-        )
-    } else {
-        Node::vstack(
-            Align::Start,
-            Some(0.0),
-            columns.into_iter().flatten().collect(),
-        )
-        .frame(Some(col_w), None, Alignment::TOP_LEADING)
-    };
-    let right_col = if pane_back {
-        let form = Node::vstack(
-            Align::Start,
-            Some(0.0),
-            std::iter::once(body).chain(footer).collect(),
-        )
-        .frame(Some(inner), None, Alignment::TOP_LEADING)
-        .padding(ins(0.0, 0.0, mac::PAGE_BOTTOM, 0.0));
-        let scroll =
-            Node::scroll(Axis::Vertical, None, fill_frame(form, Alignment::TOP)).key("form-scroll");
-        column_page(cx, icons, f, rw, title, scroll)
-    } else {
-        // The first group heading sits 21 points under the large title.
-        let body = body.padding(ins(-(mac::GROUP_TOP - 21.0), 0.0, 0.0, 0.0));
-        let heading = place_pane_title(cx, title).frame(Some(inner), None, Alignment::LEADING);
-        let page = std::iter::once(heading)
-            .chain(std::iter::once(body))
-            .chain(footer)
-            .collect();
-        Node::scroll(
-            Axis::Vertical,
+    let width = win::page_rect(env.size).w;
+    let col = Node::vstack(Align::Start, Some(0.0), body)
+        .frame(
+            Some(width - 2.0 * PLACE_MARGIN),
             None,
-            Node::vstack(Align::Start, Some(0.0), page)
-                .padding(ins(
-                    PLACE_TOP_PAGE,
-                    PLACE_MARGIN,
-                    mac::PAGE_BOTTOM,
-                    PLACE_MARGIN,
-                ))
-                .frame(Some(rw), None, Alignment::TOP_LEADING),
+            Alignment::TOP_LEADING,
         )
-        .key("form-scroll")
-    };
-    place_frame(
-        icons,
-        env,
-        f,
-        place_list(list, lw, list_veil),
-        right_col,
-        overlay,
-    )
-}
-
-/// The list column of the place, `lw` wide, `veil` strong at its head.
-fn place_list(list: Vec<Node>, lw: f32, list_veil: f32) -> Node {
-    // The first node of `list` is the column's title ("Profil"): it stays pinned while the rest scrolls under the head veil
-    // (`TabPage` header: `SwiftlyEdgeBlur`, its strength following the scroll), like the Catalyst picture.
-    let mut list = list;
-    let pinned = (!list.is_empty()).then(|| list.remove(0));
-    let list_head = if pinned.is_some() { 38.0 } else { 0.0 };
-    let list_col = Node::scroll(
-        Axis::Vertical,
-        None,
-        Node::vstack(
-            Align::Start,
-            Some(0.0),
-            std::iter::once(Node::fixed(0.0, list_head))
-                .chain(list)
-                .collect(),
-        )
-        // Reference is now Catalyst build 61 (list scrolled to its end): the version line stands 48.5 over the window's lower
-        // edge, ours 47.5, so the space under the list is one point more than the page's bottom padding.
         .padding(ins(
-            PLACE_TOP_LIST,
+            metric::PAGE_TOP - metric::GROUP_TOP,
             PLACE_MARGIN,
-            mac::PAGE_BOTTOM + 1.0,
+            metric::PAGE_BOTTOM,
             PLACE_MARGIN,
-        ))
-        .frame(Some(lw), None, Alignment::TOP_LEADING),
-    )
-    .key("place-list");
-    match pinned {
-        Some(title) => {
-            let veil = bar_top_veil(list_veil);
-            fill_frame(list_col, Alignment::TOP_LEADING)
-                .overlay(veil, Alignment::TOP)
-                .overlay(
-                    title
-                        .padding(ins(PLACE_TOP_LIST, PLACE_MARGIN, 0.0, PLACE_MARGIN))
-                        .frame(Some(lw), None, Alignment::TOP_LEADING),
-                    Alignment::TOP_LEADING,
-                )
-        }
-        None => list_col,
-    }
+        ));
+    let scroll = Node::scroll(Axis::Vertical, None, col).key("form-scroll");
+    let page = column_page(cx, icons, f, width, (title, back, right), scroll);
+    place_frame(icons, env, side, page, overlay)
 }
 
-/// The two columns of the place with the hairline between them, the X at the top right and `overlay` over all. Every page of the
-/// place is built with it: a node is known by its path, so the list keeps its place when the right column changes.
-fn place_frame(
-    icons: &Icons,
-    env: &Env,
-    f: &Fm,
-    list_col: Node,
-    right_col: Node,
-    overlay: Option<Node>,
-) -> Node {
-    let lw = place_list_width(env);
-    let rw = (env.size.w - lw - 0.5).max(200.0);
-    let hairline =
-        Node::rect(color(color::BORDER_HAIRLINE), 0.0).frame(Some(0.5), None, Alignment::CENTER);
-    let row = Node::hstack(
-        Align::Start,
-        Some(0.0),
-        vec![
-            fill_frame(list_col, Alignment::TOP_LEADING).frame(
-                Some(lw),
-                None,
-                Alignment::TOP_LEADING,
-            ),
-            hairline,
-            fill_frame(right_col, Alignment::TOP_LEADING).frame(
-                Some(rw),
-                None,
-                Alignment::TOP_LEADING,
-            ),
-        ],
+/// The settings window with `side` and `page` in it and `overlay` (a question, a menu) over the whole app.
+fn place_frame(icons: &Icons, env: &Env, side: Node, page: Node, overlay: Option<Node>) -> Node {
+    let window = win::window(
+        icons,
+        env.size,
+        side,
+        page,
+        ("place:close", swiftly_l10n::tr("Schließen")),
     );
-    let close =
-        glass_disc(icons, f, true, "place:close").padding(ins(PLACE_CLOSE_TOP, 0.0, 0.0, 30.5));
-    let p = fill_frame(row, Alignment::TOP_LEADING)
-        .overlay(close, Alignment::TOP_TRAILING)
-        .background(
-            Node::rect(color(color::SURFACE_BASE), 0.0),
-            Alignment::CENTER,
-        );
-    let p = fill_frame(p, Alignment::TOP_LEADING);
-    crate::desk::over(p, overlay, Alignment::CENTER)
+    crate::desk::over(window, overlay, Alignment::CENTER)
 }
 
-/// The round discs' line with the way back, the big title under it at the left (`SubpageHeader`, `stacked`, in the profile's
-/// right column), then a page that a row of another one opened, down to the window's foot. `rw`: the column's width.
-fn column_page(cx: &Cx, icons: &Icons, f: &Fm, rw: f32, title: &str, body: Node) -> Node {
+/// The window's head over `body`, which goes down to the window's foot. `rw`: the page's width.
+fn column_page(
+    cx: &Cx,
+    icons: &Icons,
+    f: &Fm,
+    rw: f32,
+    (title, way_back, right): (&str, bool, Option<Node>),
+    body: Node,
+) -> Node {
     Node::vstack(
         Align::Start,
         Some(0.0),
         vec![
-            column_head(cx, icons, f, rw, title, true),
+            column_head(cx, icons, f, rw, title, way_back, right),
             fill_frame(body, Alignment::TOP),
         ],
     )
 }
 
-/// The head of [`column_page`] alone, `way_back` with the arrow over its title.
+/// The head of a page of the settings window, `right` before the X.
 pub(crate) fn column_head(
     cx: &Cx,
     icons: &Icons,
@@ -2456,44 +2318,20 @@ pub(crate) fn column_head(
     rw: f32,
     title: &str,
     way_back: bool,
+    right: Option<Node>,
 ) -> Node {
-    let back = if way_back {
-        glass_disc(icons, f, false, "back").padding(ins(PLACE_CLOSE_TOP, PLACE_MARGIN, 0.0, 0.0))
-    } else {
-        Node::fixed(0.0, PLACE_CLOSE_TOP + PINNED_DISC)
-    };
-    let name = crate::home::text_onest(
-        cx,
-        title,
-        mac::style(mac::TITLE_SUBPAGE),
-        PANE_TITLE,
-        Some(1),
-        swiftly_text::Align::Start,
-    )
-    .frame(
-        Some((rw - 2.0 * COLUMN_TITLE_LEFT).max(40.0)),
-        Some(COLUMN_TITLE_H),
-        Alignment::LEADING,
-    )
-    .key(COLUMN_TITLE)
-    .padding(ins(
-        COLUMN_TITLE_GAP,
-        COLUMN_TITLE_LEFT,
-        PINNED_GAP,
-        COLUMN_TITLE_LEFT,
-    ));
-    Node::vstack(Align::Start, Some(0.0), vec![back, name])
+    let back = way_back.then(|| glass_disc(icons, f, false, "back"));
+    win::header(cx, rw, title, back, right).key(COLUMN_TITLE)
 }
 
-/// The place's X for a screen of its own over the right column: where [`place_frame`] has it.
-pub(crate) fn column_close(page: Node, icons: &Icons, f: &Fm) -> Node {
-    let close =
-        glass_disc(icons, f, true, "place:close").padding(ins(PLACE_CLOSE_TOP, 0.0, 0.0, 30.5));
+/// The window's X for a screen of its own over the page: where the window has it.
+pub(crate) fn column_close(page: Node, icons: &Icons) -> Node {
+    let close = win::close_disc(icons, "place:close", swiftly_l10n::tr("Schließen"));
     page.overlay(close, Alignment::TOP_TRAILING)
 }
 
-/// A page of the right column drawn by a screen of its own over that column (an opened request or report): [`column_page`] on
-/// its own ground, with the place's X where the place has it.
+/// A page of the settings window drawn by a screen of its own over the page (an opened request or report): the same head with the
+/// window's X, on the window's ground.
 pub(crate) fn hosted_page(
     cx: &Cx,
     icons: &Icons,
@@ -2503,26 +2341,24 @@ pub(crate) fn hosted_page(
     body: Node,
 ) -> Node {
     let page = fill_frame(
-        column_page(cx, icons, f, env.size.w, title, body),
+        column_page(cx, icons, f, env.size.w, (title, true, None), body),
         Alignment::TOP_LEADING,
     );
-    column_close(page, icons, f).background(
-        Node::rect(color(color::SURFACE_BASE), 0.0),
+    column_close(page, icons).background(
+        Node::rect(color(color::SURFACE_MARK), 0.0),
         Alignment::CENTER,
     )
 }
 
-/// What stands beside a page of the profile place while it is built (see [`building_beside`]).
+/// What stands beside a page of the settings window while it is built (see [`building_beside`]).
 pub(crate) struct Beside {
-    /// The place's list, its title first.
-    pub list: Vec<Node>,
-    /// The strength of the list's head veil.
-    pub list_veil: f32,
-    /// A question or a menu of the place itself, over both columns.
+    /// The areas.
+    pub side: Node,
+    /// A question or a menu of the window itself, over everything.
     pub overlay: Option<Node>,
 }
 
-/// The next [`pinned_page`] stands in the right column of the place, `beside` at its left, until the guard drops.
+/// The next [`pinned_page`] stands in the settings window, `beside` at its left, until the guard drops.
 pub(crate) fn building_beside(beside: Beside) -> impl Drop {
     struct Guard;
     impl Drop for Guard {
@@ -2534,21 +2370,14 @@ pub(crate) fn building_beside(beside: Beside) -> impl Drop {
     Guard
 }
 
-/// The width of the page being built: the place's right column while a list stands beside it, else the window.
+/// The width of the page being built: the window's page while the areas stand beside it, else the app.
 pub(crate) fn page_width(env: &Env) -> f32 {
     if BESIDE.with(|b| b.borrow().is_some()) {
-        (env.size.w - place_list_width(env) - 0.5).max(200.0)
+        win::page_rect(env.size).w
     } else {
         env.size.w
     }
 }
-
-/// Where the place's list column starts its first line (the title's line box).
-pub const PLACE_TOP_LIST: f32 = 32.0;
-/// Where the place's page column starts its title line.
-pub const PLACE_TOP_PAGE: f32 = 64.0;
-/// The top of the X.
-pub const PLACE_CLOSE_TOP: f32 = 34.0;
 
 // ---- A page one level below the place ---------------------------------------------------------------------------------
 
@@ -2559,16 +2388,10 @@ pub const PINNED_ROW_TOP: f32 = 48.0;
 pub const PINNED_ROW_H: f32 = 44.0;
 /// The room under the row (`SubpageHeader(bottom: 18)` on the wide pages).
 pub const PINNED_GAP: f32 = 18.0;
-/// The big title of a page of the right column: its line starts 2 under the disc (the disc's 44 hit area ends there), is 32
-/// high (`title.subpage`) and stands 2 left of the page margin, as the arrow's hit area does.
-const COLUMN_TITLE_GAP: f32 = 2.0;
-const COLUMN_TITLE_H: f32 = 32.0;
-const COLUMN_TITLE_LEFT: f32 = PLACE_MARGIN - 2.0;
-/// The key of that title.
+/// The key of a window page's head.
 pub(crate) const COLUMN_TITLE: &str = "column-title";
-/// Where a page of the right column starts under its title.
-pub(crate) const COLUMN_BODY_TOP: f32 =
-    PLACE_CLOSE_TOP + PINNED_DISC + COLUMN_TITLE_GAP + COLUMN_TITLE_H + PINNED_GAP;
+/// Where a page of the window starts under its head.
+pub(crate) const COLUMN_BODY_TOP: f32 = metric::HEADER;
 /// Where the page itself starts.
 pub const PINNED_BODY_TOP: f32 = PINNED_ROW_TOP + PINNED_ROW_H + PINNED_GAP;
 /// The glass disc of the way back and of the X (`SwiftlyTokens.Size.playerGlass`).
@@ -2636,9 +2459,8 @@ pub fn pinned_page(
         return place_frame(
             icons,
             env,
-            f,
-            place_list(beside.list, place_list_width(env), beside.list_veil),
-            column_page(cx, icons, f, width, title, body),
+            beside.side,
+            column_page(cx, icons, f, width, (title, true, None), body),
             Some(over),
         );
     }
@@ -2690,6 +2512,14 @@ pub fn entry_row(
     selected: bool,
     min_h: f32,
 ) -> Node {
+    if in_place_build() {
+        let words = win::RowWords {
+            title,
+            ..win::RowWords::default()
+        };
+        let trail = if selected { Trail::Check } else { Trail::None };
+        return window_row(cx, icons, key, &words, trail, true);
+    }
     tappable_kb(entry_look(cx, icons, title, selected, min_h), f, key, 0.0)
         .hover_surface(
             rgba(color::TEXT_PRIMARY, swiftly_ui::feel::HOVER_SURFACE_ALPHA),
@@ -3009,17 +2839,13 @@ macro_rules! form_io {
 pub struct HomeRowSpec<'a> {
     /// The tap key of the row (it toggles the switch when there is one).
     pub key: &'a str,
-    /// The icon; a genre has none, its name starts at the card's margin.
-    pub symbol: Option<&'a str>,
     /// The title (a name from the server is shown as it is).
     pub title: &'a str,
     /// The switch of a fixed row.
     pub switch: Option<bool>,
     /// The key of the remove cross (libraries and genres).
     pub remove: Option<String>,
-    /// The Move Up and Move Down controls: key and whether there is a row to swap with.
-    pub moves: Option<[(String, bool); 2]>,
-    /// The pan action of the drag reorder (`swiftly_ui::reorder`): the whole row on the desktop, the grip on touch.
+    /// The pan action of the drag reorder (`swiftly_ui::reorder`).
     pub drag: Option<Action>,
 }
 
@@ -3036,259 +2862,62 @@ fn home_button(icons: &Icons, f: &Fm, key: &str, name: &str, size: f32, enabled:
     }
 }
 
-/// The system list's reorder control (`.onMove`): three thin bars 16.5 wide, the handle column 40 wide plus the row's own 18
-/// (what stands before it ends 62 from the card's edge, the bars' middle 32 from it, on the Catalyst picture).
-fn drag_bars() -> Node {
-    let bar = || {
-        Node::rect(rgba(color::TEXT_PRIMARY, 0.30), 0.5).frame(
-            Some(16.5),
-            Some(1.0),
-            Alignment::CENTER,
-        )
-    };
-    Node::vstack(Align::Center, Some(2.75), vec![bar(), bar(), bar()])
-        .frame(Some(24.0), Some(28.0), Alignment::CENTER)
-        .padding(ins(0.0, 0.0, 0.0, 8.0))
-}
-
-/// The width the system's drag handle takes from a row of a list (`AppearanceView.handleColumn`, 32 on the Mac): the switches
-/// of the rows with and without a handle stand in one column.
-pub const HANDLE_COLUMN: f32 = 32.0;
-
-/// A row of the Home page group: its symbol, the title, then the switch or the cross and the two move arrows, with the Mac's
-/// drag handle on the rows that can be dragged.
+/// A row of the Home page group in the settings window: the name, the switch or the cross, the handle in its column at the end. Its
+/// keyboard way is Alt + Up / Down on the focused row.
 pub fn home_row(cx: &Cx, icons: &Icons, f: &Fm, s: &HomeRowSpec<'_>) -> Node {
-    if f.form == Form::Desktop
-        && let (Some(on), None, Some(symbol)) = (s.switch, &s.remove, s.symbol)
-    {
-        // Mac: a `SwiftlyRow(.toggle)` (the switch 31 and 14 either side: 59) and the system's handle after it, its lines 11.5
-        // from the card's edge. The row itself keeps its 18 of padding, so the switch ends 50 from the edge.
-        let row = row_kb(
-            cx,
-            icons,
-            f,
-            s.key,
-            symbol,
-            s.title,
-            None,
-            Trail::Switch(on),
-            true,
-        );
-        // The handle is laid over the row's reserved end, not a second stack cell: a single long word as the title ("Weiterschauen")
-        // made the stack hand the row only its ideal width.
-        let both = wide(
-            row.padding(ins(0.0, 0.0, 0.0, HANDLE_COLUMN)),
-            Alignment::LEADING,
-        )
-        .overlay(drag_bars(), Alignment::TRAILING);
-        return match s.drag {
-            Some(a) => wide(both, Alignment::LEADING)
-                .on_pan(Some(Axis::Vertical), a)
-                .cursor(swiftly_ui::Cursor::Grab),
-            None => wide(both, Alignment::LEADING),
-        };
-    }
-    let mut right: Vec<Node> = Vec::new();
+    use swiftly_ui::a11y::{A11yNode, Role};
+    let mut end = Vec::new();
     if let Some(on) = s.switch {
-        right.push(if f.form == Form::Desktop {
-            toggle_switch_mac(on, true)
-        } else {
-            toggle_switch(on)
-        });
+        end.push(win::switch(color(crate::look_glow::accent()), on, true));
     }
     if let Some(k) = &s.remove {
-        right.push(home_button(icons, f, k, "x", 12.0, true));
-    }
-    // A draggable row on the desktop (and its lifted copy) wears the Mac's handle; its keyboard way is Alt + Up / Down on the
-    // focused row. Rows that cannot be dragged yet keep the two arrows.
-    let handle = f.form == Form::Desktop && (s.drag.is_some() || s.key.ends_with(".ghost"));
-    if !handle && let Some([(up, can_up), (down, can_down)]) = &s.moves {
-        right.push(home_button(icons, f, up, "caret-up", 13.0, *can_up));
-        right.push(home_button(icons, f, down, "caret-down", 13.0, *can_down));
-    }
-    if let (Some(a), Form::Touch) = (s.drag, f.form) {
-        // The finger drags by the grip (a drag of the row itself scrolls the page): two columns of three dots.
-        let dot = || {
-            Node::rect(color(color::TEXT_SECONDARY), 1.5).frame(
-                Some(3.0),
-                Some(3.0),
-                Alignment::CENTER,
-            )
-        };
-        let col = || Node::vstack(Align::Center, Some(3.0), vec![dot(), dot(), dot()]);
-        right.push(
-            Node::hstack(Align::Center, Some(3.0), vec![col(), col()])
-                .frame(Some(34.0), Some(44.0), Alignment::CENTER)
-                .on_pan(Some(Axis::Vertical), a),
+        end.push(
+            home_button(icons, f, k, "x", 12.0, true)
+                .a11y_label(Role::Button, swiftly_l10n::tr("Entfernen")),
         );
     }
-    // A library or a genre is a plain row of the list (`AppearanceView.plainRow`): a library's symbol 20 in its column of 26, the
-    // name 17 medium, both in the font colour, 14 apart, 20 in from the card's edges.
-    let desk = f.form == Form::Desktop;
-    let (ink, column, name, pad, high) = if desk {
-        let high = if handle { 58.0 } else { 59.0 };
-        (
-            color::TEXT_PRIMARY,
-            mac::ICON_COLUMN,
-            style(17.0, 500),
-            20.0,
-            high,
-        )
-    } else {
-        (color::TEXT_SECONDARY, 20.0, style(15.0, 600), 12.0, 44.0)
+    let words = win::RowWords {
+        title: s.title,
+        ..win::RowWords::default()
     };
-    let mut parts = Vec::new();
-    if let Some(symbol) = s.symbol {
-        parts.push(icons.node(symbol, 20.0, true, color(ink)).frame(
-            Some(column),
-            None,
-            Alignment::CENTER,
-        ));
+    let row = win::row(cx, &words, None, end);
+    let row = match s.switch {
+        Some(on) => {
+            let node = A11yNode::new("", Role::Switch, s.title).with_toggled(on);
+            win::pressed_whole(row, s.key, node)
+        }
+        None => row
+            .key(s.key)
+            .focusable(focus_id(s.key), Some(row_focus(0.0))),
+    };
+    if s.drag.is_none() && !s.key.ends_with(".ghost") {
+        return row;
     }
-    parts.push(
-        text(
-            cx,
-            s.title,
-            name,
-            color::TEXT_PRIMARY,
-            Some(1),
-            swiftly_text::Align::Start,
-        )
-        .layout_priority(1.0),
-    );
-    parts.push(Node::spacer());
-    parts.push(Node::hstack(Align::Center, Some(8.0), right).layout_priority(2.0));
-    let body = Node::hstack(Align::Center, Some(14.0), parts)
-        .padding(ins(
-            0.0,
-            pad,
-            0.0,
-            if handle {
-                HANDLE_COLUMN + mac::ROW_PAD_H
-            } else {
-                pad
-            },
-        ))
-        .flex_frame(swiftly_layout::FlexFrame {
-            min_h: Some(high),
-            align: Some(Alignment::LEADING),
-            ..Default::default()
-        });
-    let n = wide(body, Alignment::LEADING);
-    let n = if handle {
-        n.overlay(drag_bars(), Alignment::TRAILING)
-    } else {
-        n
-    };
-    let row = if s.switch.is_some() {
-        tappable_kb(n, f, s.key, 0.0).hover_surface(rgba(color::TEXT_PRIMARY, 0.06), 0.0)
-    } else {
-        n.key(s.key)
-            .hover_surface(rgba(color::TEXT_PRIMARY, 0.06), 0.0)
-    };
-    match (s.drag, f.form) {
-        (Some(a), Form::Desktop) => row
+    // The row's own end keeps the room of the handle, whose bars lie over it.
+    let both = wide(
+        row.padding(ins(0.0, 0.0, 0.0, metric::HANDLE - metric::ROW_PAD.0)),
+        Alignment::LEADING,
+    )
+    .overlay(win::handle(), Alignment::TRAILING);
+    match s.drag {
+        Some(a) => both
             .on_pan(Some(Axis::Vertical), a)
             .cursor(swiftly_ui::Cursor::Grab),
-        _ => row,
+        None => both,
     }
-}
-
-/// `blur.bar-top` (`Tokens.generated.swift` `Blur.barTop`): the page header's veil of the Catalyst `TabPage` (the profile list's
-/// pinned "Profil"): 210 pt long, eight blur layers up to 32 pt, the tone running from 0.98 at the edge to 0 at the foot.
-const BAR_TOP_HEIGHT: f32 = 210.0;
-const BAR_TOP_BLUR: f32 = swiftly_design::look_generated::blur::BAR_TOP.sigma as f32;
-const BAR_TOP_LAYERS: u32 = 8;
-const BAR_TOP_RAMP: f32 = 1.4;
-const BAR_TOP_TONE: [(f32, f32); 9] = [
-    (0.0, 0.98),
-    (0.26, 0.96),
-    (0.38, 0.90),
-    (0.49, 0.78),
-    (0.60, 0.60),
-    (0.70, 0.40),
-    (0.80, 0.22),
-    (0.90, 0.09),
-    (1.0, 0.0),
-];
-
-/// The veil under a pinned page title (`SwiftlyEdgeBlur` with `blur.bar-top`), `strength` 0...1 following the scroll.
-pub fn bar_top_veil(strength: f32) -> Node {
-    use swiftly_layout::FlexFrame;
-    let strength = strength.clamp(0.0, 1.0);
-    let op = (strength * 3.0).clamp(0.0, 1.0);
-    if op <= 0.0 {
-        return Node::fixed(0.0, 0.0);
-    }
-    let stops: Vec<(f32, Color)> = (0..=96)
-        .map(|k| {
-            let x = k as f32 / 96.0;
-            let i = (0..BAR_TOP_TONE.len() - 1)
-                .rev()
-                .find(|&i| x >= BAR_TOP_TONE[i].0)
-                .unwrap_or(0);
-            let (a, b) = (BAR_TOP_TONE[i], BAR_TOP_TONE[i + 1]);
-            let t = ((x - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
-            (x, rgba(color::SURFACE_BASE, (a.1 + (b.1 - a.1) * t) * op))
-        })
-        .collect();
-    let top = |n: Node, h: f32| {
-        n.flex_frame(FlexFrame {
-            max_w: Some(f32::INFINITY),
-            align: Some(Alignment::TOP),
-            ..FlexFrame::default()
-        })
-        .frame(None, Some(h), Alignment::TOP)
-    };
-    let tone = top(
-        Node::rect(rgba(color::SURFACE_BASE, 0.0), 0.0).paint(Paint::Stops {
-            stops,
-            vertical: true,
-            radius: 0.0,
-        }),
-        BAR_TOP_HEIGHT,
-    );
-    let n = BAR_TOP_LAYERS as f32;
-    let mut layers: Vec<Node> = (0..BAR_TOP_LAYERS)
-        .filter_map(|k| {
-            let nominal = BAR_TOP_BLUR / (1u32 << (BAR_TOP_LAYERS - 1 - k)) as f32;
-            if nominal < 2.0 {
-                return None;
-            }
-            let blur = nominal * strength * strength;
-            let kf = k as f32;
-            let (full, end) = (
-                ((n - kf - BAR_TOP_RAMP) / n).max(0.0) * BAR_TOP_HEIGHT,
-                (n - kf) / n * BAR_TOP_HEIGHT,
-            );
-            let boxh = (end + 1.5 * blur).min(BAR_TOP_HEIGHT).ceil();
-            (blur >= 0.5).then(|| {
-                top(
-                    Node::rect(Color::new(0.0, 0.0, 0.0, 0.0), 0.0).paint(Paint::BlurFade {
-                        blur,
-                        full: full / boxh,
-                        end: end / boxh,
-                    }),
-                    boxh,
-                )
-            })
-        })
-        .collect();
-    layers.push(tone);
-    Node::zstack(Alignment::TOP, layers)
 }
 
 #[cfg(test)]
 mod field_text_tests {
     use super::*;
 
-    /// `SwiftlyWashPressStyle`: `washPressed` 0.06 of white, corners 12.
+    /// `SwiftlyWashPressStyle`: `washPressed` 0.06 of white, `SwiftlyCorner.control`.
     #[test]
     fn a_row_under_the_pointer_gets_the_wash_of_the_mac() {
         let s = row_wash(Node::fixed(10.0, 10.0)).interact.surface;
         let s = s.expect("a surface");
         assert!((s.color.a - 0.06).abs() < 0.002, "{:?}", s.color);
-        assert_eq!((s.color.r, s.radius), (1.0, 12.0));
+        assert_eq!((s.color.r, s.radius), (1.0, 16.0));
     }
 
     /// The left and right end of the text drawn in a focused field of this width, caret at the end.

@@ -10,7 +10,10 @@ use common::account;
 use common::script::{Script, host};
 use swiftly_cache::{CacheConfig, EntityCache};
 use swiftly_model::Item;
-use swiftly_vm::{Host, LegacyDetail, ViewCache};
+use swiftly_vm::{
+    Host, LegacyDetail, LegacyLibraryCall, LegacyPageArgs, ViewCache, legacy_library_json,
+    legacy_search_json,
+};
 
 fn with(cache: &ViewCache) -> Host {
     Host {
@@ -226,6 +229,56 @@ fn a_series_with_one_season_is_counted_not_named() {
     assert!(answer.get("staffelzeile").is_none(), "{answer}");
 }
 
+/// The page leaves a season without an episode out, the player's season list keeps it. When the server gives no season
+/// list, the answer says so instead of looking like a series without seasons.
+#[test]
+fn a_series_names_the_players_seasons_and_a_missing_season_list() {
+    let served = |seasons: bool| {
+        Script::new(move |r| {
+            let p = r.url.path();
+            if p.ends_with("Shows/ser/Seasons") {
+                return seasons.then(|| {
+                    common::script::list(
+                        &[
+                            serde_json::json!({"Id": "se1", "Name": "Staffel 1", "Type": "Season", "IndexNumber": 1, "ChildCount": 0}),
+                            serde_json::json!({"Id": "se2", "Name": "Staffel 2", "Type": "Season", "IndexNumber": 2, "ChildCount": 4}),
+                        ],
+                        2,
+                    )
+                });
+            }
+            if p.ends_with("/Items/ser") {
+                return Some(
+                    serde_json::json!({"Id": "ser", "Name": "Die Serie", "Type": "Series"})
+                        .to_string(),
+                );
+            }
+            Some("{\"Items\":[]}".into())
+        })
+    };
+    let answer = |net: &Arc<Script>| -> serde_json::Value {
+        let cache = ViewCache::new(EntityCache::in_memory(CacheConfig::default()).unwrap());
+        let live = LegacyDetail::new(net, &with(&cache), &account("TOKEN-A")).unwrap();
+        serde_json::from_str(&futures_executor::block_on(live.series("ser")).unwrap()).unwrap()
+    };
+    let ids = |list: &serde_json::Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let full = answer(&served(true));
+    assert_eq!(ids(&full["staffeln"]), ["se2"], "{full}");
+    assert_eq!(ids(&full["staffelnPlayer"]), ["se1", "se2"], "{full}");
+    assert!(full.get("staffelnFehlen").is_none(), "{full}");
+
+    let refused = answer(&served(false));
+    assert_eq!(refused["staffelnFehlen"], true, "{refused}");
+    assert!(refused.get("staffelnPlayer").is_none(), "{refused}");
+}
+
 /// A visit through the old facade leaves what the page learned in the account's store: after a restart (a new facade,
 /// no server) the seed has the seasons, the resume episode, the episode rows and the same head picture as the answer.
 #[test]
@@ -342,4 +395,48 @@ fn heads_and_stills_carry_their_blur_hash_when_the_server_named_one() {
     let rows = read(futures_executor::block_on(detail.episodes("s1", "se1")).unwrap());
     assert_eq!(rows[0]["bildUnschaerfe"], HASH, "{rows}");
     assert!(rows[1].get("bildUnschaerfe").is_none(), "{rows}");
+}
+
+/// F-583: the hold menu of a tile in the watchlist, a library, a genre or the search offered to put a title on the watchlist that is
+/// on it: only the home rows kept what they said of their titles. Taken off, the title is off everywhere.
+/// Red: `perl -pi -e 's/cache\.note_tiles\(ticket, items\);//' crates/swiftly-vm/src/legacy_library.rs`
+#[test]
+fn a_title_known_from_a_list_only_is_on_the_watchlist_in_its_menu() {
+    let answer = r#"{"Items":[{"Id":"m1","Name":"Die Brücke","Type":"Movie","UserData":{"IsFavorite":true,"Played":false}}],"TotalRecordCount":1}"#;
+    let who = account("TOKEN-A");
+    let args = LegacyPageArgs {
+        library: "lib".into(),
+        art: "movies".into(),
+        count: 50,
+        ..LegacyPageArgs::default()
+    };
+    for place in ["watchlist", "library", "genre", "genre page", "search"] {
+        let cache = ViewCache::new(EntityCache::in_memory(CacheConfig::default()).unwrap());
+        let host = with(&cache);
+        let net = Script::new(move |_| Some(answer.into()));
+        let call = match place {
+            "watchlist" => LegacyLibraryCall::Watchlist,
+            "genre" => LegacyLibraryCall::Genre("Drama".into()),
+            "genre page" => LegacyLibraryCall::GenrePage("Drama".into()),
+            _ => LegacyLibraryCall::Page,
+        };
+        let list = futures_executor::block_on(async {
+            if place == "search" {
+                legacy_search_json(&net, &host, &who, "brücke", &[]).await
+            } else {
+                legacy_library_json(&net, &host, &who, call, &args).await
+            }
+        })
+        .unwrap();
+        assert!(list.contains("m1"), "{place}: {list}");
+        let detail = LegacyDetail::new(&net, &host, &who).unwrap();
+        let on = || -> serde_json::Value {
+            let seed: serde_json::Value = serde_json::from_str(&detail.title_seed("m1")).unwrap();
+            seed["gemerkt"].clone()
+        };
+        assert_eq!(on(), true, "{place}");
+        // Red: `perl -pi -e 's/cache\.note_remembered\(scope, id, on\);//' crates/swiftly-vm/src/legacy_detail.rs`
+        assert_eq!(futures_executor::block_on(detail.remember("m1", false)), "");
+        assert_eq!(on(), false, "{place}: taken off");
+    }
 }

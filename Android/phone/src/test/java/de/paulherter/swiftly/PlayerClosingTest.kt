@@ -23,6 +23,7 @@ class PlayerClosingTest {
         assertFalse(veilLifts(answered = true, owed = false, failed = true, plays = false))
         // Tried again: the old answer alone is no picture either.
         assertFalse(veilLifts(answered = false, owed = true, failed = false, plays = false))
+        assertFalse(veilLifts(answered = true, owed = true, failed = false, plays = false))
         assertTrue(veilLifts(answered = false, owed = true, failed = false, plays = true))
     }
 

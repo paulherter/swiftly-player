@@ -14,6 +14,8 @@ use swiftly_net::{ErrorKind, HttpRequest, HttpResponse, HttpTransport};
 pub const DAY: i64 = 86_400;
 const SEED: [u8; 32] = [7; 32];
 const KEY_ID: u8 = 1;
+/// Places of one kind.
+const SEATS: usize = 2;
 
 /// The trust that fits the licences of this shop.
 pub fn trust() -> Trust {
@@ -31,7 +33,8 @@ pub struct Purchase {
     pub refunded: bool,
     pub sandbox: bool,
     seats: Vec<Seat>,
-    moved: HashMap<String, i64>,
+    /// When a device of a kind replaced another one.
+    moved: Vec<(String, i64)>,
     apple: bool,
 }
 
@@ -43,7 +46,19 @@ struct Seat {
     added: i64,
 }
 
+impl Seat {
+    fn listed(&self) -> Value {
+        let mut out =
+            json!({ "device_id": self.device, "platform": self.platform, "added": self.added });
+        if let Some(name) = &self.name {
+            out["name"] = name.as_str().into();
+        }
+        out
+    }
+}
+
 struct Code {
+    held: bool,
     device: String,
     platform: String,
     name: Option<String>,
@@ -159,7 +174,7 @@ impl Shop {
                     refunded: false,
                     sandbox: false,
                     seats: Vec::new(),
-                    moved: HashMap::new(),
+                    moved: Vec::new(),
                     apple: !name.starts_with("play") && !name.starts_with("web"),
                 },
             )
@@ -251,6 +266,7 @@ impl Inner {
                         name: self.name.clone().or(said),
                         expires: now + 300,
                         by: None,
+                        held: false,
                         no_web: self.no_web || v["accepts_web"] == false,
                     },
                 );
@@ -259,12 +275,29 @@ impl Inner {
                     json!({ "code": code, "expires": now + 300, "now": now }),
                 ))
             }
+            "/transfer/hold" => {
+                let code = text("code");
+                let c = self.code(&code, "")?;
+                let platform = c.platform.clone();
+                let c = self.codes.get_mut(&code).unwrap();
+                if !c.held {
+                    (c.held, c.expires) = (true, now + 1800);
+                }
+                Ok((
+                    200,
+                    json!({ "platform": platform, "expires": c.expires, "now": now }),
+                ))
+            }
             "/transfer/poll" => {
                 own(&text("device_id"))?;
                 let c = self.codes.get(&text("code")).filter(|c| c.device == caller);
                 let c = c.ok_or(no(404, "unknown_code"))?;
                 match &c.by {
                     None if c.expires <= now => Err(no(403, "expired")),
+                    None if c.held => Ok((
+                        200,
+                        json!({ "state": "waiting", "held": true, "expires": c.expires, "now": now }),
+                    )),
                     None => Ok((200, json!({ "state": "waiting" }))),
                     Some(p) if !self.seated(p, &caller) => Err(no(403, "removed")),
                     Some(p) => {
@@ -289,7 +322,7 @@ impl Inner {
             }
             "/transfer/approve" => {
                 let name = self.proof(&v["proof"])?;
-                let replace = v["move"].as_bool().ok_or(no(400, "bad_request"))?;
+                let replace = v.get("replace").and_then(Value::as_str);
                 let code = text("code");
                 let c = self.code(&code, &name)?;
                 let (device, platform) = (c.device.clone(), c.platform.clone());
@@ -299,13 +332,19 @@ impl Inner {
                     let p = self.purchases.get_mut(&name).unwrap();
                     match seat["state"].as_str().unwrap() {
                         "reserved" => return Err(no(403, "seat_reserved")),
-                        "taken" if !replace || !seat["move_after"].is_null() => {
-                            seat["error"] = "seat_taken".into();
-                            return Err((403, seat));
-                        }
                         "taken" => {
-                            p.seats.retain(|s| s.platform != platform);
-                            p.moved.insert(platform.clone(), now);
+                            let out = p.seats.iter().position(|s| {
+                                s.platform == platform && Some(&*s.device) == replace
+                            });
+                            let Some(out) = out.filter(|_| seat["move_after"].is_null()) else {
+                                let after = seat["move_after"].take();
+                                return Err((
+                                    403,
+                                    json!({ "error": "seat_taken", "move_after": after }),
+                                ));
+                            };
+                            p.seats.remove(out);
+                            p.moved.push((platform.clone(), now));
                         }
                         _ => p.seats.retain(|s| s.device != device),
                     }
@@ -325,11 +364,8 @@ impl Inner {
                     .seats
                     .iter()
                     .map(|s| {
-                        let mut out = json!({ "device_id": s.device, "platform": s.platform, "added": s.added,
-                                "this": s.device == caller });
-                        if let Some(name) = &s.name {
-                            out["name"] = name.as_str().into();
-                        }
+                        let mut out = s.listed();
+                        out["this"] = (s.device == caller).into();
                         out
                     })
                     .collect();
@@ -462,17 +498,15 @@ impl Inner {
         if p.apple && ["iphone", "ipad", "mac", "appletv"].contains(&platform) {
             return json!({ "state": "reserved" });
         }
-        match p
-            .seats
-            .iter()
-            .find(|s| s.platform == platform && s.device != device)
-        {
-            None => json!({ "state": "free" }),
-            Some(s) => {
-                let after = p.moved.get(platform).map(|m| m + 30 * DAY);
-                json!({ "state": "taken", "since": s.added, "move_after": after.filter(|a| *a > self.now) })
-            }
+        let of_kind: Vec<&Seat> = p.seats.iter().filter(|s| s.platform == platform).collect();
+        if of_kind.len() < SEATS || of_kind.iter().any(|s| s.device == device) {
+            return json!({ "state": "free" });
         }
+        // One move per place in 30 days: the older of the last two has to be over.
+        let moves = p.moved.iter().rev().filter(|(kind, _)| kind == platform);
+        let after = moves.map(|(_, at)| at + 30 * DAY).nth(SEATS - 1);
+        json!({ "state": "taken", "devices": of_kind.iter().map(|s| s.listed()).collect::<Vec<_>>(),
+                "move_after": after.filter(|a| *a > self.now) })
     }
 
     fn seated(&self, name: &str, device: &str) -> bool {

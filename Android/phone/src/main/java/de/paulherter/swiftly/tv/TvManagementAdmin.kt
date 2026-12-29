@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -96,11 +97,13 @@ internal fun TvAdminIssuesContent(app: SwiftlyApplication, takesFirst: Boolean) 
     val d = model.detail
     val waiting = model.openId
     BackHandler(enabled = d != null || waiting != null) { model.close() }
-    // Closing the thread puts the focus back on the row it was opened from.
+    // Closing the thread puts the focus back on the row it was opened from, or on the one that moved up when that row left the list.
     var opened by remember { mutableStateOf<Long?>(null) }
+    var openedAt by remember { mutableStateOf(0) }
+    val back = issueRowToReturn(model.info?.rows.orEmpty().map { it.id }, opened, openedAt)
     val returnFocus = remember { FocusRequester() }
     val onList = d == null && waiting == null
-    TvFocusOn(onList, returnFocus, on = onList && opened != null)
+    TvFocusOn(onList to back, returnFocus, on = onList && opened != null)
     if (d != null) { key(d.row.id) { TvIssueThread(d, model) }; return }
     if (waiting != null) {
         if (!model.opened) TvAnswerWait { model.close() }
@@ -114,21 +117,25 @@ internal fun TvAdminIssuesContent(app: SwiftlyApplication, takesFirst: Boolean) 
         when {
             i != null && (i.load == ListLoad.CONTENT || i.rows.isNotEmpty()) -> {
                 val first = firstFocus(ready = takesFirst)
-                val rowThere = i.rows.any { it.id == opened }
                 TvHubList {
                     TvHubPills {
                         i.pills.forEachIndexed { n, p ->
-                            val start = if (n > 0) Modifier else if (rowThere) Modifier.focusRequester(first) else Modifier.focusRequester(first).focusRequester(returnFocus)
-                            TvHubPill(p.title + " " + p.count, start, selected = p.selected, small = true) { model.pill(p.pill) }
+                            val start = if (n > 0) Modifier else if (back != null) Modifier.focusRequester(first) else Modifier.focusRequester(first).focusRequester(returnFocus)
+                            TvHubPill(p.title + " " + p.count, start, selected = p.selected, small = true) { opened = null; model.pill(p.pill) }
                         }
                     }
                     if (i.rows.isEmpty()) NoReports()
-                    i.rows.forEach { r ->
+                    i.rows.forEachIndexed { at, r ->
                         key(r.id) {
                             TvPosterRow(r.title, r.poster, listOfNotNull(r.kindWord, r.place, r.timeText).joinToString(" · "),
                                         listOfNotNull(r.statusWord, r.reporter).joinToString(" · "), if (r.isOpen) Theme.warning else Theme.fontVeryQuiet,
-                                        if (r.id == opened) Modifier.focusRequester(returnFocus) else Modifier,
-                                    gap = tvDp(gaps.titleGap), lines = tvDp(gaps.guideCellGap)) { opened = r.id; model.open(r.id) }
+                                        (if (r.id == back) Modifier.focusRequester(returnFocus) else Modifier).onFocusChanged {
+                                            // Whoever moved on from the row is not pulled back when the list reloads later.
+                                            if (it.hasFocus && opened != null) {
+                                                if (r.id == back) { opened = r.id; openedAt = at } else if (i.rows.any { row -> row.id == opened }) opened = null
+                                            }
+                                        },
+                                    gap = tvDp(gaps.titleGap), lines = tvDp(gaps.guideCellGap)) { opened = r.id; openedAt = at; model.open(r.id) }
                         }
                     }
                 }
@@ -138,6 +145,13 @@ internal fun TvAdminIssuesContent(app: SwiftlyApplication, takesFirst: Boolean) 
             else -> NoReports(Glyph.Tray)
         }
     }
+}
+
+/** The report the focus returns to (tvOS `rowToReturn`): the one that was [opened], else the one now at its place [at] or the last; null without rows. */
+internal fun issueRowToReturn(rows: List<Long>, opened: Long?, at: Int): Long? = when {
+    opened == null || rows.isEmpty() -> null
+    opened in rows -> opened
+    else -> rows[at.coerceIn(0, rows.lastIndex)]
 }
 
 @Composable

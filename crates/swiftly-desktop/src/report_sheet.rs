@@ -66,7 +66,7 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
         if let Some(l) = &info.line {
             sheet.note(cx, l, 0.0);
         }
-        sheet.gap(8.0);
+        sheet.gap(swiftly_design::tokens_generated::desktop::SPACE_SM);
     }
     let edge = ins(0.0, CLICK_EDGE, 0.0, CLICK_EDGE);
     if info.phase == ReportPhase::Sent {

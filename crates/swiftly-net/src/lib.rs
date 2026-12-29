@@ -25,6 +25,7 @@ mod reqwest_transport;
 mod scheme_policy;
 mod server_move;
 mod sign_in;
+mod starting;
 mod transport;
 
 pub use error::{
@@ -36,7 +37,7 @@ pub use http::{BodyStream, HttpRequest, HttpResponse, HttpStream, Method};
 pub use layer::TokioTimer;
 pub use layer::{
     LayerConfig, LayeredTransport, NetCounters, NetEvent, NetEventKind, NetMetrics, Priority,
-    RequestOptions, Scoped, Timer, scoped,
+    RequestOptions, Scoped, Timer, scoped, scoped_options,
 };
 pub use mock::{MockTransport, Recorded};
 pub use reach::{Reach, reach};
@@ -44,11 +45,17 @@ pub use redirects::{HopAnswer, MAX_REDIRECTS, WHOLE_WAY, follow};
 pub use refusal::{note_refusal, refusal_sentence, refusal_sentence_in};
 #[cfg(feature = "reqwest")]
 pub use reqwest_transport::{
-    ReqwestTransport, TlsOptions, TransportConfig, map_error as map_reqwest_error,
+    ReqwestTransport, TlsOptions, TransportConfig, map_error as map_reqwest_error, pem_certificates,
 };
 pub use scheme_policy::{
     HostKind, InsecureChoice, SchemeFallback, host_kind, scheme_fallback, starts_on_http,
 };
 pub use server_move::{ServerMove, same_server};
+pub use sign_in::carries_sign_in;
+pub use starting::{
+    is_starting, may_be_starting, note_start, says_starting, server_starting, starting_wait,
+};
 pub use transport::HttpTransport;
 pub use url::Url;
+
+pub use sign_in::without_sign_in;

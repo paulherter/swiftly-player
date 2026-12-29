@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.paulherter.swiftly.rustcore.PlayerStartVeil
 import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Theme
@@ -107,6 +108,9 @@ data class CardsEpisode(val id: String, val name: String, val abbreviation: Stri
  * `imageSince` in milliseconds (`SystemClock.elapsedRealtime`), `imageSince` counted from `beginning`.
  */
 data class CardsSwitch(val episode: CardsEpisode, val beginning: Long, val imageSince: Long? = null, val failed: Boolean = false)
+
+/** An episode that does not start takes its card away: it covers the picture until the first frame, and with it the page that says so. */
+internal fun cardAfterStart(card: CardsSwitch?, start: PlayerStartVeil): CardsSwitch? = if (start == PlayerStartVeil.FAILED) card?.copy(failed = true) else card
 
 /**
  * Sizes and times from `Kern.episodeCard`, lengths in dp. The TV halves them (tvOS works in 1920
@@ -313,13 +317,13 @@ fun EpisodeCard(mediaWork: PlayItem, present: Boolean, card: (width: Float, heig
             if (!parts) Column(Modifier.offset { IntOffset(k.left.roundToInt(), (k.bottom + m.spacing * density + (1f - details) * (if (calm) 0f else 6f) * density).roundToInt()) }
                     .width(with(d) { k.width.toDp() }).graphicsLayer { alpha = details },
                 verticalArrangement = Arrangement.spacedBy(if (m.tv) 4.dp else 3.dp)) {
-                val small = TextStyle(fontSize = m.small.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+                val small = TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontSize = m.small.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
                 Row(horizontalArrangement = Arrangement.spacedBy(if (m.tv) 24.dp else 12.dp)) {
                     Text(episode.abbreviation, style = small, color = Theme.fontVeryQuiet, maxLines = 1)
                     Spacer(Modifier.weight(1f))
                     Text(translated("in %lld s", mediaWork.countdownRest), style = small, color = Theme.fontVeryQuiet, maxLines = 1)
                 }
-                val name = TextStyle(fontSize = m.title.sp, fontWeight = FontWeight.SemiBold)
+                val name = TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontSize = m.title.sp, fontWeight = FontWeight.SemiBold)
                 // On TV a long title gets smaller before it is cut (tvOS `minimumScaleFactor`).
                 if (m.tv) de.paulherter.swiftly.tv.ShrinkingText(episode.name, name, Theme.font, de.paulherter.swiftly.design.SwiftlyTokens.State.nameMinScaleTv.toFloat())
                 else Text(episode.name, style = name, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)

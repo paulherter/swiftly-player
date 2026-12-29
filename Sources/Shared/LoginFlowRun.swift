@@ -89,7 +89,7 @@ final class LoginFlowRun {
     func send(_ intent: SwiftlyCore.LoginFlowIntent) {
         if case .plexPickProfile(let id) = intent { plexTurn += 1; plexProfile = id; plexProfileSwitched = false }
         // The core of the Plex run drops a connect or profile switch that is still on its way (it would save an account nobody waits for).
-        if case .back = intent, let plex { plexTurn += 1; plex.back() }
+        if case .back = intent, let plex { plexTurn += 1; plexPolling?.cancel(); plex.back() }
         if case .plexOtherAccount = intent { plexPolling?.cancel(); plex = nil; plexProfile = nil }
         state = flow.send(intent: intent)
         for effect in flow.takeEffects() { run(effect) }
@@ -218,6 +218,11 @@ final class LoginFlowRun {
             }))
             send(.quickOffered(offered: await AccountsHost.shared.quickConnectOffered(address: address)))
         } catch {
+            // An Engine that is starting refuses the old question without a reason. The core asks its own one, notes the start, and then
+            // knows this 503 (`login_flow.rs`, `with_start`).
+            if case .http(status: 503) = Self.map(error) {
+                _ = await AccountsHost.shared.check(address: base, kind: kind == .emby ? .emby : .jellyfin)
+            }
             typed.undo()
             send(.checkedFailed(mark: mark, error: Self.map(error)))
         }
@@ -314,7 +319,10 @@ final class LoginFlowRun {
 
     private func plexWait(_ flow: SwiftlyCore.PlexSignIn, turn: Int) async {
         let rest = PlexRest { [weak self] seconds in
-            Task { @MainActor in self?.send(.plexAnswered(answer: .waiting(url: nil, code: nil, secondsLeft: seconds))) }
+            Task { @MainActor in
+                guard let self, turn == self.plexTurn else { return }  // the last beat of a code that was left
+                self.send(.plexAnswered(answer: .waiting(url: nil, code: nil, secondsLeft: seconds)))
+            }
         }
         do {
             let end = try await flow.waitForToken(listener: rest)

@@ -89,7 +89,7 @@ struct TVSubtitleLookView: View {
             Text("Untertitel")
                 .font(.app(size: 44, weight: .bold))  // lint-components: allow tv type role pending (Design)
                 .foregroundStyle(Theme.font)
-            SubtitlePreview(look: trial ?? look, cornerRadius: SwiftlyTokens.TV.Radius.tile)
+            SubtitlePreview(look: trial ?? look, cornerRadius: SwiftlyTVLook.tile)
             VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                 Text("Gilt für Untertitel aus Text. Die von Blu-rays sind Bilder und bleiben, wie sie sind.")
             }

@@ -144,7 +144,6 @@ use swiftly_vm::{
 };
 
 const SECTIONS: &str = include_str!("../../../swiftly-plex/tests/fixtures/sections.json");
-const PAGE: &str = include_str!("../../../swiftly-plex/tests/fixtures/page.json");
 const MOVIE: &str = include_str!("../../../swiftly-plex/tests/fixtures/movie.json");
 
 fn plex_account() -> AccountRef {
@@ -177,16 +176,35 @@ fn param(net: &Script, path: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// A library of 130 entries, cut as the request asks. The second entry has no ratingKey.
+fn library_page(r: &swiftly_net::HttpRequest) -> String {
+    let ask = |name: &str| r.header(name).and_then(|v| v.parse::<usize>().ok());
+    let since = ask("X-Plex-Container-Start").unwrap_or(0);
+    let count = ask("X-Plex-Container-Size").unwrap_or(LIBRARY_TOTAL);
+    let entries: Vec<_> = (since..(since + count).min(LIBRARY_TOTAL))
+        .map(|i| match i {
+            0 => serde_json::json!({"ratingKey": "10", "type": "movie", "title": "One",
+                "thumb": "/library/metadata/10/thumb/1"}),
+            1 => serde_json::json!({"type": "movie", "title": "Broken"}),
+            2 => serde_json::json!({"ratingKey": "11", "type": "show", "title": "Two"}),
+            _ => serde_json::json!({"ratingKey": (100 + i).to_string(), "type": "movie",
+                "title": format!("Title {i}")}),
+        })
+        .collect();
+    serde_json::json!({"MediaContainer": {"size": entries.len(), "totalSize": LIBRARY_TOTAL,
+        "offset": since, "Metadata": entries}})
+    .to_string()
+}
+
+const LIBRARY_TOTAL: usize = 130;
+
 fn library_server() -> Arc<Script> {
     Script::new(|r| {
         let path = r.url.path();
         if path.ends_with("/library/sections") {
             Some(SECTIONS.into())
         } else if path.ends_with("/all") {
-            Some(PAGE.replace(
-                r#""title":"One""#,
-                r#""title":"One","thumb":"/library/metadata/10/thumb/1""#,
-            ))
+            Some(library_page(r))
         } else {
             Some(r#"{"MediaContainer":{"size":0}}"#.into())
         }
@@ -231,8 +249,9 @@ fn a_plex_library_loads_sorts_filters_and_pages() {
     wait_for("ready", || vm.status().status == LibraryStatus::Ready);
     // The entry without a ratingKey is dropped; the others are Plex poster tiles.
     let titles: Vec<_> = vm.grid().tiles.iter().map(|t| t.title.clone()).collect();
-    assert_eq!(titles, ["One", "Two"]);
-    assert_eq!(vm.grid().total, 7);
+    assert_eq!(titles.len(), 59);
+    assert_eq!(titles[..3], ["One", "Two", "Title 3"]);
+    assert_eq!(vm.grid().total, 130);
     assert!(vm.status().more_available);
     assert!(
         vm.grid().tiles[0]
@@ -245,8 +264,9 @@ fn a_plex_library_loads_sorts_filters_and_pages() {
 
     vm.send(LibraryIntent::LoadMore);
     wait_for("second page", || net.count("/all") == 2);
-    // The next page starts after the titles shown (the dropped entry is not counted).
-    assert_eq!(param(&net, "/all", "X-Plex-Container-Start")[1], "2");
+    // The next page starts after the titles shown (the dropped entry is not counted). The one that comes again for it stands once.
+    assert_eq!(param(&net, "/all", "X-Plex-Container-Start")[1], "59");
+    wait_for("its titles", || vm.grid().tiles.len() == 118);
 
     vm.send(LibraryIntent::SetFilter {
         filter: LibraryFilter::Unwatched,

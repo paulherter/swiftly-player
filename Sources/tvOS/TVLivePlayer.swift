@@ -19,6 +19,8 @@ struct TVLivePlayerView: View {
     let app: AppModel
     var onClose: () -> Void
 
+    /// The name of this player for what only one can hold (`PlayerClaim`).
+    @State private var claimID = UUID()
     @State private var menu = PlayerMenuSession()
     @State private var controlsVisible = true
     @State private var hideMark = 0
@@ -34,7 +36,7 @@ struct TVLivePlayerView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            SwiftlyTokens.Colors.baseBlack.color.ignoresSafeArea()
             LiveSurface(view: live.surface).ignoresSafeArea()
             PlayerScrim().swiftlyVeilFade(controlsShown || layerOpen)
             // The picture holds focus while the controls are away: Up/Down zap, a click or a side step fetches them.
@@ -70,8 +72,8 @@ struct TVLivePlayerView: View {
         .animation(Theme.motion(SwiftlyMotion.quick), value: controlsShown)
         // A failure card takes the remote focus onto its button (OK = try again); Up/Down still zap through the press recognizers.
         .background { if isFailed { ZapPresses(up: { live.zapUp() }, down: { live.zapDown() }) } }
-        .onAppear { live.vm.sendSession(intent: .visible(on: true)); show(); BackWatch.arm(back) }
-        .onDisappear { live.vm.sendSession(intent: .visible(on: false)); BackWatch.disarm() }
+        .onAppear { live.vm.sendSession(intent: .visible(on: true)); show(); BackWatch.arm(claimID, back) }
+        .onDisappear { live.vm.sendSession(intent: .visible(on: false)); BackWatch.disarm(claimID) }
         .onExitCommand { BackWatch.answered(); back() }
         .onChange(of: focus) { _, _ in if controlsShown { hideMark += 1 } }
         .onChange(of: live.phase) { _, _ in if controlsShown { hideMark += 1 } }
@@ -180,9 +182,11 @@ struct TVLivePlayerView: View {
     // MARK: - Moves
 
     @State private var opener: Target?
+    @State private var focusReturn: Task<Void, Never>?
 
     private func openMenu(_ kind: PlayerMenuKind, from target: Target) {
         opener = target
+        focusReturn?.cancel()
         menu.open(kind, player: live.player, panel: .episodes)
         focus = nil
     }
@@ -196,10 +200,20 @@ struct TVLivePlayerView: View {
     private func show(at target: Target = .channels) {
         controlsVisible = true
         hideMark += 1
-        Task { @MainActor in focus = target }
+        focusReturn?.cancel()
+        // The buttons come back with a fade: until they can hold the focus, one assignment is lost and the first button wins.
+        focusReturn = Task { @MainActor in
+            focus = target
+            for _ in 0..<8 {
+                try? await Task.sleep(for: .milliseconds(60))
+                guard !Task.isCancelled, controlsShown, focus != target else { return }
+                focus = target
+            }
+        }
     }
 
     private func hide() {
+        focusReturn?.cancel()
         controlsVisible = false
         Task { @MainActor in focus = .picture }
     }
@@ -231,11 +245,11 @@ private struct FailurePane: View {
             if let detail = text.detail { Text(detail).font(Theme.body).foregroundStyle(Theme.fontQuiet) }
             HStack(spacing: TVActionBlock<EmptyView, EmptyView>.gap) {
                 Button { live.retry() } label: { Text("Erneut versuchen") }
-                    .buttonStyle(.tv())
+                    .buttonStyle(SwiftlyButtonStyle(.secondary, size: .regular, stretches: false, radius: Theme.corner))
                     .focused($retryFocused)
                 if case .tunerBusy(_, let canEnd) = failure, canEnd, let other = live.busy?.candidates.first {
                     Button { live.endOtherSession(other.sessionId) } label: { Text("Anderen Stream beenden") }
-                        .buttonStyle(.tv())
+                        .buttonStyle(SwiftlyButtonStyle(.secondary, size: .regular, stretches: false, radius: Theme.corner))
                 }
             }
             .padding(.top, Theme.spacingAboveButtons)

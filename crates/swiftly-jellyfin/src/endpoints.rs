@@ -205,7 +205,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
 
     /// `GET Users/{userId}` (:430). `false` only for 401: the token is gone. A 403 (remote access
     /// off, access schedule, a proxy in front) says the token is still valid, and a network
-    /// error means "unknown"; both are `true`, so the account is not signed out.
+    /// error or another server's answer means "unknown"; all are `true`, so the account is not signed out.
     pub async fn session_applies_still(&self) -> bool {
         let Some(s) = self.current_session() else {
             return true;
@@ -214,7 +214,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
             return true;
         };
         match self.execute(req).await {
-            Ok(r) => r.status != 401,
+            Ok(r) => !r.refuses_sign_in(),
             Err(_) => true,
         }
     }
@@ -733,18 +733,19 @@ impl<T: HttpTransport> JellyfinClient<T> {
     // ---- User data ------------------------------------------------------------------------
 
     /// A title's playback state for this account (:794). Emby has no read-only path, so the
-    /// title itself carries the record.
+    /// title itself carries the record. A 404 is this server's ([`Self::report_later`] drops the report then).
     pub async fn user_record(&self, item_id: &str) -> Result<UserItemData, ErrorKind> {
         let s = self.require_session()?;
         if self.config.kind == ServerKind::Emby {
+            let q = Query::new().add("userId", &s.user_id);
             return self
-                .item(item_id)
+                .send_known::<Item>(self.get(&format!("Items/{item_id}"), &q)?)
                 .await?
                 .user_data
                 .ok_or_else(|| ErrorKind::Decoding("UserData fehlt".into()));
         }
         let q = Query::new().add("userId", &s.user_id);
-        self.send(self.get(&format!("UserItems/{item_id}/UserData"), &q)?)
+        self.send_known(self.get(&format!("UserItems/{item_id}/UserData"), &q)?)
             .await
     }
 
@@ -827,6 +828,17 @@ impl<T: HttpTransport> JellyfinClient<T> {
         series_id: &str,
         with_missing: bool,
     ) -> Result<Vec<Item>, ErrorKind> {
+        Ok(swiftly_model::switches::without_hollow_seasons(
+            self.seasons_answered(series_id, with_missing).await?,
+        ))
+    }
+
+    /// The seasons as the server answers them, the ones without an episode too ([`Client::seasons`] leaves those out).
+    pub async fn seasons_answered(
+        &self,
+        series_id: &str,
+        with_missing: bool,
+    ) -> Result<Vec<Item>, ErrorKind> {
         let s = self.require_session()?;
         let mut q = Query::new().add("userId", &s.user_id);
         // Without `isMissing` the server answers placeholders too; `false` leaves them out.
@@ -834,11 +846,10 @@ impl<T: HttpTransport> JellyfinClient<T> {
             q.push("isMissing", "false");
         }
         q.push("Fields", "Overview,ChildCount,RecursiveItemCount");
-        Ok(swiftly_model::switches::without_hollow_seasons(
-            self.send::<ItemsResponse>(self.get(&format!("Shows/{series_id}/Seasons"), &q)?)
-                .await?
-                .items,
-        ))
+        Ok(self
+            .send::<ItemsResponse>(self.get(&format!("Shows/{series_id}/Seasons"), &q)?)
+            .await?
+            .items)
     }
 
     /// `GET Shows/{id}/Episodes[?seasonId]` (:909). Without a season, all episodes. Only episodes that exist on disk:

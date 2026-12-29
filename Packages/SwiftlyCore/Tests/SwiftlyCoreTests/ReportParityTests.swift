@@ -82,7 +82,7 @@ import JellyfinKit
             let ticks = JellyfinClient.ticks(fromSeconds: p.seconds)
             switch message.art {
             case .start:
-                try? await client.reportCapabilities()
+                try? await client.reportCapabilities(connected: true)
                 try await client.reportStart(itemID: p.item, plan: p.plan, ticks: ticks,
                                              tracks: TrackIndices(audio: p.audio, subtitle: p.subtitle))
             case .progress(let paused):

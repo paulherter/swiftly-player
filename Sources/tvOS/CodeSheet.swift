@@ -90,7 +90,7 @@ struct CodeHost: View {
                             .frame(width: 360, height: 360)
                             // The white border belongs to the code; without it a camera reads poorly on a dark ground.
                             .padding(SwiftlyTokens.TV.Spacing.md)
-                            .background(Color.white, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.button, style: .continuous))
                             // The label never carries the address: a log link holds a secret.
                             .accessibilityLabel(Text(label))
                             .accessibilityAddTraits(.isImage)

@@ -56,9 +56,17 @@ final class TileRequest {
         var audioStreams: [MediaStream] = []
     }
 
+    /// What should be removed from this device, with the question's title as it stood when it was asked.
+    struct Removal {
+        let ids: [String]
+        let title: String
+    }
+
     var play: PlayRequest?
     var load: LoadJob?
     var loadSheetOpen = false
+    var removal: Removal?
+    var removeSheetOpen = false
     var message: String?
 }
 
@@ -66,8 +74,8 @@ final class TileRequest {
 ///
 /// Only "Continue Watching" used to have one (watched/unwatched), the other
 /// tiles none. Now every movie, series and episode tile has the same list, with a
-/// preview (image, title, year and runtime): play or resume, watched/unwatched,
-/// download, watch together, and for "Continue Watching" removal from the row.
+/// preview (image, title, year and runtime): play or resume, from the start,
+/// watched/unwatched, download, watch together, and for "Continue Watching" removal from the row.
 ///
 /// The actions themselves are the existing ones: `PlayRequest.start`,
 /// `AppModel.setWatched`, `LoadFlow`, `SharedModel.createFor`.
@@ -137,6 +145,9 @@ struct TileMenu: ViewModifier {
 
     private var isSeries: Bool { item.type == "Series" }
 
+    /// A film or episode in progress: "Fortsetzen" with "Von vorn" below it, else only "Abspielen".
+    var offersFromStart: Bool { !inPlayer && !isSeries && item.resumeFrom != nil }
+
     /// The menu's rows as their own view: `contextMenu`'s closure runs in every tile's body pass, so what the rows
     /// read (`model.downloads`, `PlayOutputs`, `SharedModel`) tied every tile to those observables. In this struct
     /// the reads happen in ITS body, which SwiftUI runs only when the menu is built.
@@ -171,11 +182,14 @@ struct TileMenu: ViewModifier {
     fileprivate var entries: some View {
         if !inPlayer {
             Button { play() } label: {
-                if !isSeries, item.resumeFrom != nil {
+                if offersFromStart {
                     Label("Fortsetzen", icon: "play.fill")
                 } else {
                     Label("Abspielen", icon: "play.fill")
                 }
+            }
+            if offersFromStart {
+                Button { play(since: 0) } label: { Label("Von vorn", icon: "gobackward") }
             }
         }
         if continueWatching {
@@ -208,7 +222,7 @@ struct TileMenu: ViewModifier {
         }
         // The TV downloads nothing; there are no downloads there.
         #if !os(tvOS)
-        if !isSeries, !inPlayer, model.downloadButtonShow, model.downloads.entries(for: item.id) == nil {
+        if !isSeries, !inPlayer, model.downloadButtonShow, !onDevice {
             Button { load() } label: {
                 Label("Laden", icon: "arrow.down.circle")
             }
@@ -245,13 +259,29 @@ struct TileMenu: ViewModifier {
                 Label("Aus Weiterschauen entfernen", icon: "minus.circle")
             }
         }
+        #if !os(tvOS)
+        if !isSeries, !inPlayer, onDevice { Self.removeDownload([item.id], model.downloads) }
+        #endif
     }
+
+    #if !os(tvOS)
+    /// The title is in the downloads, finished or not. From the list, not `entries(for:)`: that one also reads the running
+    /// progress and would rebuild an open menu with every report.
+    private var onDevice: Bool { model.downloads.entries.contains { $0.id == item.id } }
+
+    /// "Download entfernen", also the one entry of a row on the downloads page. It asks first (``TileRequest/askRemove(_:in:)``).
+    static func removeDownload(_ ids: [String], _ management: DownloadManager) -> some View {
+        Button(role: .destructive) { TileRequest.shared.askRemove(ids, in: management) } label: {
+            Label("Download entfernen", icon: "trash")
+        }
+    }
+    #endif
 
     // MARK: Actions
 
     /// Fetch fresh: the position in the list entry is often stale. For a series, the
-    /// episode you are at.
-    private func play() {
+    /// episode you are at. `since`: a start position of its own ("Von vorn"), else the remembered one.
+    private func play(since: Double? = nil) {
         let model = model, item = item
         Task {
             var target = item
@@ -269,7 +299,7 @@ struct TileMenu: ViewModifier {
                     return
                 }
             }
-            PlayRequest.start(target, freshValue: true,
+            PlayRequest.start(target, since: since, freshValue: true,
                                   model: model, prepares: .constant(false),
                                   missing: {
                                       // Instead of silence when the server has no file.

@@ -94,6 +94,7 @@ private struct SwiftlyZoomSource<ID: Hashable>: ViewModifier {
     let id: ID
     let row: String
     let explicit: Namespace.ID?
+    let notesTap: Bool
     @Environment(\.swiftlyZoomNamespace) private var scoped
     @Environment(\.swiftlyZoomPick) private var pick
     @State private var claimed = false
@@ -109,7 +110,7 @@ private struct SwiftlyZoomSource<ID: Hashable>: ViewModifier {
                 .onAppear { pick?.register(row: row, id: id) }
                 // The touched tile is the one the page grows out of and closes into, also when the same title stands in
                 // two rows (opening the lower one must not open the upper).
-                .simultaneousGesture(TapGesture().onEnded { pick?.note(row: row, id: id) })
+                .simultaneousGesture(TapGesture().onEnded { pick?.note(row: row, id: id) }, isEnabled: notesTap)
         } else {
             content
         }
@@ -160,7 +161,7 @@ private struct SwiftlyZoomDestination<ID: Hashable>: ViewModifier {
             let key = SwiftlyZoomKey(row: row ?? pick?.row(for: id) ?? "", id: id)
             // Apple's zoom and nothing else ("B it is": the page is a full-screen cover, whose zoom leaves the
             // grid beneath usable at once; the stack's zoom pop held every touch for about a second, ZoomProbe A).
-            if SwiftlyMacZoom.runs {
+            if SwiftlyMacZoom.pages {
                 content.modifier(SwiftlyMacZoomIn())
             } else {
                 content.navigationTransition(.zoom(sourceID: key, in: namespace))
@@ -903,8 +904,9 @@ extension View {
 
     /// Marks a tile as the starting point of a zoom open. `namespace` defaults to the surrounding scope's.
     /// `row` names the row or grid the tile sits in; give it wherever one title can show up twice on a page.
-    public func swiftlyZoomSource<ID: Hashable>(id: ID, row: String = "", in namespace: Namespace.ID? = nil) -> some View {
-        modifier(SwiftlyZoomSource(id: id, row: row, explicit: namespace))
+    public func swiftlyZoomSource<ID: Hashable>(id: ID, row: String = "", in namespace: Namespace.ID? = nil,
+                                                 notesTap: Bool = true) -> some View {
+        modifier(SwiftlyZoomSource(id: id, row: row, explicit: namespace, notesTap: notesTap))
     }
 
     /// Marks the picture inside a zoom source as the part that flies; the rest of the source (its caption) stands still.
@@ -929,7 +931,7 @@ extension View {
     /// scrolling content). Nothing on every other platform, where the system's own transition brings the page.
     @ViewBuilder public func swiftlyMacFadesIn() -> some View {
         #if os(iOS)
-        if SwiftlyMacZoom.runs { modifier(SwiftlyMacFadesIn()) } else { self }
+        if SwiftlyMacZoom.pages { modifier(SwiftlyMacFadesIn()) } else { self }
         #else
         self
         #endif
@@ -937,13 +939,16 @@ extension View {
 }
 
 #if os(iOS)
-/// **The Mac opens a page with a soft cross-fade** (like Apple's TV app on the Mac: no zoom, only a soft cross-fade;
-/// the way back and the share button are there at once and the content fades in). UIKit's zoom
-/// transition does not run under Mac Catalyst, and the page growing out of its tile by hand settled with a jump
-/// and closed badly. So the push itself is not animated, the old page stays under the new one (`SwiftlyMacPush`), the new
-/// page's way back and share button stand at once and its content fades in (`swiftlyMacFadesIn`). The close fades back.
+/// **A page on the Mac is never seen together with another one**: the old page goes at once, the new one fades in, only its
+/// opacity and in at most 120 ms. Two pages fading through each other read as unclean, whichever of them led. UIKit's zoom does
+/// not run under Mac Catalyst, so the push itself is not animated (`SwiftlyMacPush`); the new page's way back and share button
+/// stand at once and its content fades in (`swiftlyMacFadesIn`). The close is the same way back.
 public enum SwiftlyMacZoom {
     public static let runs = ProcessInfo.processInfo.isMacCatalystApp
+    /// Pages open and close this way: always on the Mac, on the iPad where the app asked for it (`SwiftlyMacPush.installOnPad`).
+    public static var pages: Bool { runs || onPad }
+    /// Set once, before the first page is built.
+    nonisolated(unsafe) fileprivate static var onPad = false
     /// Proof: `SWIFTLY_ZOOM_MAC_SLOW=<n>` runs the fades n times slower, so window pictures catch them on their way.
     static let slow: Double = {
         #if DEBUG
@@ -951,15 +956,9 @@ public enum SwiftlyMacZoom {
         #endif
         return 1
     }()
-    /// How long the cross-fade takes, open and close: the desktop push (`motion.push`).
-    static let seconds = SwiftlyLook.Motion.push.response * slow
-    public static let fade = SwiftlyMotion.easeInOut(seconds)
-    /// **An opening page: first the page under it fades to the ground, then the new content comes out of the ground**
-    /// (as in Apple's TV app on the Mac: to black first, then back to the page;
-    /// the way back button is there at once). The cross-fade before showed the new page's
-    /// content while it was still loading, over the old page: that read as a stutter.
-    static let out = SwiftlyLook.Motion.page.response * slow
-    static let fadeIn = SwiftlyMotion.easeOut(seconds).delay(out)
+    /// How long a page takes to come in, open and close. The one before it takes no time at all.
+    static let seconds = 0.12 * slow
+    @MainActor static var fadeIn: Animation { SwiftlyMotion.easeOut(seconds) }
     /// A proof switch of the debug build is set.
     static func proof(_ name: String) -> Bool {
         #if DEBUG
@@ -976,15 +975,16 @@ public enum SwiftlyMacZoom {
     }
 }
 
-/// **The page under an opening page stays where it was.** UIKit's own push slides the new page in and pushes the old one about 60 pt
-/// to the left (a review pass: that reads as the "von rechts" was rejected). On the Mac a push is therefore not animated by
-/// UIKit; instead the old page is laid behind the new one, whose content fades in on top, and it goes once the new page covers it.
-/// Pops fade the same way back.
+/// **Pages change without UIKit's slide**: its push brings the new page from the right and pushes the old one about 60 pt to the
+/// left. On the Mac neither push nor pop is animated by UIKit; the old page is gone with the change and the new one fades in.
 public enum SwiftlyMacPush {
+    /// The app draws one standing ground behind its stacks and its pages are see-through (Swiftly Music): the change
+    /// then paints nothing under them, before, during or after.
+    @MainActor public static var groundStands = false
     @MainActor private static var done = false
     #if DEBUG
     /// Proof (`SWIFTLY_ZOOM_MAC_LOG`): the pages of the last push and how many frames went out since.
-    @MainActor fileprivate static var watched: (old: UIView?, cover: UIView?, frames: Int, began: CFTimeInterval)?
+    @MainActor fileprivate static var watched: (old: UIView?, frames: Int, began: CFTimeInterval)?
     /// Says what each of the first frames after a push holds. The observer runs after Core Animation's own, at the end of
     /// every run-loop turn; it is in place from the start, because one added during a turn misses that turn's frame.
     @MainActor private static func watchFrames() {
@@ -994,14 +994,21 @@ public enum SwiftlyMacPush {
                 guard var now = watched else { return }
                 now.frames += 1
                 watched = now.frames < 4 ? now : nil
-                SwiftlyMacZoom.log("frame \(now.frames) after the push (+\(Int((CACurrentMediaTime() - now.began) * 1000)) ms): old page in window \(now.old?.window != nil), cover picture \(now.cover?.window != nil)")
+                SwiftlyMacZoom.log("frame \(now.frames) after the push (+\(Int((CACurrentMediaTime() - now.began) * 1000)) ms): old page in window \(now.old?.window != nil)")
             }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), watch, .commonModes)
     }
     #endif
+    /// The iPad opens its pages like the Mac: for see-through pages over one standing ground, where a zoom would show both
+    /// pages through each other.
+    @MainActor public static func installOnPad() {
+        SwiftlyMacZoom.onPad = true
+        groundStands = true
+        install()
+    }
     @MainActor public static func install() {
-        guard SwiftlyMacZoom.runs, !done else { return }
+        guard SwiftlyMacZoom.pages, !done else { return }
         done = true
         #if DEBUG
         watchFrames()
@@ -1023,128 +1030,67 @@ public enum SwiftlyMacPush {
 }
 
 extension UINavigationController {
-    /// The page that is in front now. Its view is put back under the new one for a moment: a stand-in picture of it does not
-    /// show in the app's own screenshots, and the page itself keeps rendering as it was (no slide, no gap).
+    /// The page that is in front now.
     private func swiftlyMacFront() -> UIView? {
         guard isViewLoaded, view.window != nil else { return nil }
         return topViewController?.viewIfLoaded
     }
-    /// A picture of the page in front, laid over the stack until the page itself is back under the new one.
-    /// UIKit takes the old page out when the stack is laid out, at the end of the run-loop turn, and that frame is drawn before
-    /// the hold can put the page back in the next turn: the whole content area was empty for one frame at every open
-    /// (Pruefer Mac ed4aa3416, point 6: 4 of 5 recordings).
-    private func swiftlyMacCover(_ old: UIView?) -> UIView? {
-        guard let old, !SwiftlyMacZoom.proof("SWIFTLY_ZOOM_MAC_NOCOVER"),
-              let picture = old.snapshotView(afterScreenUpdates: false) else { return nil }
-        picture.frame = old.convert(old.bounds, to: view)
-        picture.isUserInteractionEnabled = false
-        return picture
-    }
-    private func swiftlyMacHold(_ old: UIView?, cover: UIView?) {
-        guard let old else { return }
-        if let cover { view.addSubview(cover) }
+    /// The new page is in the stack, its content still invisible (`SwiftlyMacZoomIn`). The stack, the page's hosting view and the
+    /// wrapper UIKit puts it in are filled with the system's grey: until the content stands they show the app's ground.
+    private func swiftlyMacOpens(over old: UIView) {
         #if DEBUG
-        if SwiftlyMacZoom.proof("SWIFTLY_ZOOM_MAC_LOG") { SwiftlyMacPush.watched = (old, cover, 0, CACurrentMediaTime()) }
+        if SwiftlyMacZoom.proof("SWIFTLY_ZOOM_MAC_LOG") { SwiftlyMacPush.watched = (old, 0, CACurrentMediaTime()) }
         #endif
-        // The frame between UIKit taking the old page away and the hold putting it back shows this view: the app's ground,
-        // not the system's grey (Pruefer Mac 66: one empty grey frame at the open).
-        let ground = SwiftlyTokens.Colors.groundZoomHold.uiColor
+        let ground = SwiftlyMacPush.groundStands ? UIColor.clear : SwiftlyTokens.Colors.surfaceBase.uiColor
         view.backgroundColor = ground
-        // The new page's own hosting view and the wrapper UIKit puts it in are filled with the system's grey too: paint them
-        // with the ground now, in this very turn, so not even one frame of the new page shows grey before the old one is put
-        // back (Pruefer Mac 66/EMIL 1, one grey frame at the open in 3 of 3 recordings).
         let fresh = topViewController?.viewIfLoaded
         let covers = [fresh, fresh?.superview].compactMap { $0 }
-        let colors = covers.map { $0.backgroundColor }
+        let colors = covers.map { SwiftlyMacPush.groundStands ? UIColor.clear : $0.backgroundColor }
         covers.forEach { $0.backgroundColor = ground }
-        // UIKit takes the old page out of its container at the end of this run-loop turn, even for a push without animation:
-        // wait for that, then put the view back (still before the next frame is drawn).
-        let place = { [weak self] in
-            self?.swiftlyMacPlace(old, covers: covers, colors: colors)
-            // The page is back in this turn; the picture goes with the next one, so no frame is without either.
-            DispatchQueue.main.async { cover?.removeFromSuperview() }
-        }
-        #if DEBUG
-        // Proof: `SWIFTLY_ZOOM_MAC_GAP=<ms>` holds the moment between "old page out" and "old page back" open, so a window
-        // picture can show what a frame drawn in it holds (a run started by a proof hook never draws one by itself).
-        if let gap = ProcessInfo.processInfo.environment["SWIFTLY_ZOOM_MAC_GAP"].flatMap(Double.init), gap > 0 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + gap / 1000, execute: place)
-            return
-        }
-        #endif
-        DispatchQueue.main.async(execute: place)
-    }
-    private func swiftlyMacPlace(_ old: UIView, covers: [UIView], colors: [UIColor?]) {
-        SwiftlyMacZoom.log("hold: old page put back, was in window \(old.window != nil)")
-        guard old.superview !== view, topViewController?.viewIfLoaded !== old else {
-            for (cover, color) in zip(covers, colors) { cover.backgroundColor = color }
-            return
-        }
-        old.frame = view.bounds
-        old.isUserInteractionEnabled = false
-        // UIKit has faded the outgoing page to 0 for the push it was not asked to animate: show it again for the hold.
-        old.alpha = 1
-        old.layer.opacity = 1
-        old.isHidden = false
-        // The new page's own hosting view and the wrapper UIKit puts it in are filled with the system background, which hides
-        // what lies under them: clear while the old page shows through, as the growing page starts transparent.
-        covers.forEach { $0.backgroundColor = .clear }
-        view.insertSubview(old, at: 0)
-        // The old page fades to the ground first (`SwiftlyMacZoom.out`), then it goes; the new content comes after it.
-        UIView.animate(withDuration: SwiftlyMacZoom.out, delay: 0, options: .curveEaseOut) { old.alpha = 0 } completion: { [weak self] _ in
-            // Only if nobody has taken the page back meanwhile (a quick pop puts it into the stack's own container).
-            if old.superview === self?.view { old.removeFromSuperview() }
-            old.alpha = 1
-            old.isUserInteractionEnabled = true
-        }
-        // The new page's own fills come back once its content stands: before that they would show grey under it.
-        DispatchQueue.main.asyncAfter(deadline: .now() + SwiftlyMacZoom.out + SwiftlyMacZoom.seconds + 0.1) {
+        // UIKit fades the page it takes out to 0, also without an animation: it has to be there again when it comes back.
+        DispatchQueue.main.async { if old.window == nil { old.alpha = 1 } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + SwiftlyMacZoom.seconds + 0.2) {
             for (cover, color) in zip(covers, colors) { cover.backgroundColor = color }
         }
     }
-    // The two methods below are exchanged with UIKit's: calling the "swiftlyMac…" name runs the original.
+    /// The page that closed is gone; the one behind it fades in.
+    private func swiftlyMacCloses() {
+        guard let front = topViewController?.viewIfLoaded else { return }
+        SwiftlyMacZoom.log("close: the page behind fades in")
+        view.backgroundColor = SwiftlyMacPush.groundStands ? .clear : SwiftlyTokens.Colors.surfaceBase.uiColor
+        front.alpha = 0
+        // The next turn: by then UIKit has put the page behind back into the window.
+        DispatchQueue.main.async {
+            UIView.animate(withDuration: SwiftlyMacZoom.seconds, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { front.alpha = 1 }
+        }
+    }
+    // The three methods below are exchanged with UIKit's: calling the "swiftlyMac…" name runs the original.
     @objc fileprivate func swiftlyMacSetViewControllers(_ vcs: [UIViewController], animated: Bool) {
-        if animated, vcs.count < viewControllers.count, let fade = swiftlyMacFader() {
-            swiftlyMacSetViewControllers(vcs, animated: false)
-            fade()
-            return
-        }
-        guard vcs.count > viewControllers.count, let old = swiftlyMacFront() else {
+        // The page on top stays, or the finger leads it off: nothing of ours.
+        guard let old = swiftlyMacFront(), !swiftlyFingerPops, let top = vcs.last, top !== topViewController else {
             swiftlyMacSetViewControllers(vcs, animated: animated); return
         }
-        let cover = swiftlyMacCover(old)
+        let closes = viewControllers.contains(top)
+        guard animated || !closes else { swiftlyMacSetViewControllers(vcs, animated: false); return }
         swiftlyMacSetViewControllers(vcs, animated: false)
-        swiftlyMacHold(old, cover: cover)
+        if closes { swiftlyMacCloses() } else { swiftlyMacOpens(over: old) }
     }
-    /// **The close is the open backwards**: the page is taken out without a slide (Pruefer Mac 51/55: it slid off to the
-    /// right) and a picture of it fades out over the page it came from.
     @objc fileprivate func swiftlyMacPop(animated: Bool) -> UIViewController? {
-        guard animated, viewControllers.count > 1, let fade = swiftlyMacFader() else { return swiftlyMacPop(animated: animated) }
+        guard animated, viewControllers.count > 1, !swiftlyFingerPops, swiftlyMacFront() != nil else { return swiftlyMacPop(animated: animated) }
         let popped = swiftlyMacPop(animated: false)
-        fade()
+        swiftlyMacCloses()
         return popped
     }
-    /// Takes a picture of the front page now; the returned block lays it over the stack and fades it out.
-    private func swiftlyMacFader() -> (() -> Void)? {
-        guard view.window != nil, let page = topViewController?.viewIfLoaded,
-              let picture = page.snapshotView(afterScreenUpdates: false) else { return nil }
-        let frame = page.convert(page.bounds, to: view)
-        SwiftlyMacZoom.log("close: page \(frame.integral) fades out")
-        return { [weak self] in
-            guard let self else { return }
-            picture.frame = frame
-            picture.isUserInteractionEnabled = false
-            self.view.addSubview(picture)
-            UIView.animate(withDuration: SwiftlyMacZoom.seconds, delay: 0, options: .curveEaseInOut) {
-                picture.alpha = 0
-            } completion: { _ in picture.removeFromSuperview() }
-        }
+    /// The system's own way back under the finger runs: that one is UIKit's from start to end.
+    private var swiftlyFingerPops: Bool {
+        var ways = [interactivePopGestureRecognizer]
+        if #available(iOS 26.0, *) { ways.append(interactiveContentPopGestureRecognizer) }
+        return ways.contains { $0.map { $0.state == .began || $0.state == .changed } ?? false }
     }
     @objc fileprivate func swiftlyMacPush(_ vc: UIViewController, animated: Bool) {
         guard let old = swiftlyMacFront() else { swiftlyMacPush(vc, animated: animated); return }
-        let cover = swiftlyMacCover(old)
         swiftlyMacPush(vc, animated: false)
-        swiftlyMacHold(old, cover: cover)
+        swiftlyMacOpens(over: old)
     }
 }
 

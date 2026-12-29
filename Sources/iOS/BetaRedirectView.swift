@@ -22,7 +22,7 @@ struct BetaRedirectView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 96, height: 96)
-                    .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.tileWide, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: SwiftlyCorner.tileWide, style: .continuous))
                     .accessibilityHidden(true)
                 Text("Swiftly gibt es jetzt im App Store")
                     .font(.title2.weight(.bold))

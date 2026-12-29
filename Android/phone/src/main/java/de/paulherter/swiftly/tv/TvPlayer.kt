@@ -173,12 +173,14 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     @Suppress("DEPRECATION")
     val lifeRun = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
     val lifecycle = remember { AppLifecycle() }
+    // Counts up on every return to a title that Home paused.
+    val returns = remember { mutableIntStateOf(0) }
     DisposableEffect(lifeRun) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) mediaWork.backgroundReport()
             // **Home means pause.** A TV has no small window for the player to retreat to; without this VLC
             // kept playing behind the home screen, audible only. The core machine (`AppLifecycle`, the same as
-            // iOS and tvOS) decides pause and the resume on return; this shell only reports facts and acts.
+            // iOS and tvOS) decides the pause; this shell only reports facts and acts.
             // The pause is reported through VLC's `Paused`.
             if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
                 val kept = activity?.isChangingConfigurations == true || activity?.isInPictureInPictureMode == true
@@ -188,18 +190,17 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                     mediaWork.finish(close)
                     return@LifecycleEventObserver
                 }
-                val answer = lifecycle.enteredBackground(mediaWork.player.isPlaying, false, kept, lifecycleWallNow())
+                if (!kept) mediaWork.screenLeft()
+                val answer = lifecycle.enteredBackground(mediaWork.playsByItself, false, kept, lifecycleWallNow())
                 if (answer is LifecycleDecision.Pause) {
                     AppLog.writeOut("[Player] verlassen: anhalten")
-                    mediaWork.toggle()
+                    mediaWork.homePause()
                 }
             }
             if (event == androidx.lifecycle.Lifecycle.Event.ON_START) {
-                val answer = lifecycle.returned(lifecycleWallNow())
-                if (answer is LifecycleDecision.Play && !mediaWork.player.isPlaying) {
-                    AppLog.writeOut("[Player] zurueck: weiter")
-                    if (mediaWork.inGroup) mediaWork.toggle() else mediaWork.resume()
-                }
+                // **Coming back does not play by itself** (tvOS): the core's "play on" is the phone's; here the controls stand and Play is a press.
+                lifecycle.returned(lifecycleWallNow())
+                if (mediaWork.screenBack()) { returns.intValue++; AppLog.writeOut("[Player] zurueck: bleibt angehalten") }
             }
             if (event == androidx.lifecycle.Lifecycle.Event.ON_START && !mediaWork.player.isAttached()) {
                 area[0]?.let { mediaWork.player.attach(it) }
@@ -220,7 +221,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     }
     LaunchedEffect(mediaWork.plan, mediaWork.duration > 0) { mediaWork.metaDataUpdate() }
     LaunchedEffect(app.settings.techBadge, mediaWork.plan) { mediaWork.techBadgeTick(app.settings.techBadge) }
-    LaunchedEffect(wish) { mediaWork.openAndTick(wish, close) }
+    LaunchedEffect(wish, mediaWork.openTry) { mediaWork.openAndTick(wish, close) }
     // Preload seasons and the current season so the episode layer is ready on open.
     LaunchedEffect(mediaWork.plan?.itemId) {
         val p = mediaWork.plan
@@ -307,6 +308,15 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     }
 
     fun runSet(should: Boolean, source: String) {
+        // On the page "Verbindung unterbrochen" (F-654) Play is its lit button, in a group too, as `PlayItem.toggle` on the phone.
+        // Pause only keeps the film still: no controls and no focus on the bar, or no button answers the remote any more.
+        if (mediaWork.midFailed) {
+            wanted[0] = should
+            lastCommanded[0] = SystemClock.elapsedRealtime()
+            AppLog.writeOut("[Taste] $source: ${if (should) "erneut versuchen" else "bleibt angehalten"}")
+            if (should) { runCatching { remoteHandset.requestFocus() }; mediaWork.midAgain() } else mediaWork.halt()
+            return
+        }
         // **In a group this is a request** (iOS `ausfuehren`/`togglePlaying`): the button flips only when
         // the command comes back, then for everyone at once.
         if (mediaWork.inGroup) {
@@ -321,13 +331,22 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         lastCommanded[0] = SystemClock.elapsedRealtime()
         // Pause/resume means "here", not "there": a pending target is discarded.
         markDiscard()
-        // Resuming after a long pause steps back a little (`PauseJumpBack`, via `werk.resume`).
-        if (should) { mediaWork.playPressed(); mediaWork.resume() } else mediaWork.halt()
+        // Resuming after a long pause steps back a little (`PauseJumpBack`, via `resume`).
+        if (should) mediaWork.playWanted() else mediaWork.halt()
         AppLog.writeOut("[Taste] $source: ${if (should) "abspielen" else "anhalten"}")
         showItem()
         barTake()
     }
-    fun toggle(source: String) { lifecycle.userChose(); runSet(if (mediaWork.inGroup) !mediaWork.running else !wanted[0], source) }
+    // Back from Home: paused, the controls up, the focus on the bar unless something open holds it.
+    LaunchedEffect(returns.intValue) {
+        if (returns.intValue == 0 || mediaWork.midFailed) return@LaunchedEffect
+        wanted[0] = mediaWork.running
+        showItem()
+        barTake()
+    }
+    // Another episode runs now (button, key, list): the controls name it, the focus stands on the bar. From the card they stay away.
+    LaunchedEffect(mediaWork.switchedCount) { if (mediaWork.switchedCount > 0) { showItem(); barTake() } }
+    fun toggle(source: String) { lifecycle.userChose(); runSet(if (mediaWork.midFailed) true else if (mediaWork.inGroup) !mediaWork.running else !wanted[0], source) }
 
     // **Holding left/right** (mirrors tvOS `holdBegins`): the key repeat starts after about half a second;
     // from then on the film pauses and the marker runs, 10, then 30, then 90 s per second (a step faster
@@ -497,7 +516,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         layersOutput[0] = true
         seasonChosen = null
         val target = when (was) { "suche" -> buttonTracks; else -> buttonSettings }
-        if (runCatching { target.requestFocus() }.isFailure) runCatching { remoteHandset.requestFocus() }
+        if (!target.findsTarget()) runCatching { remoteHandset.requestFocus() }
         openLayer = null
         showItem()
         // While the layer is up, the buttons below are locked, so the request above has no effect.
@@ -644,7 +663,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                 if (mediaWork.startVeil == PlayerStartVeil.FAILED) {
                     // **The start failed** (error or the core's start timeout): "Das startet nicht", focus on "Erneut versuchen"
                     // (`startFailedVeil` on tvOS). Back closes as everywhere.
-                    val failure = remember { playerStartFailure() }
+                    val failure = remember { de.paulherter.swiftly.playerFailureWords(playerStartFailure(), mediaWork.formatRefused) }
                     val retryFocus = remember { FocusRequester() }
                     LaunchedEffect(Unit) { delay(80); runCatching { retryFocus.requestFocus() } }
                     TvEmpty(translated(failure.header), translated(failure.text), symbol = Glyph.Warning,
@@ -659,10 +678,13 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         // after a drop (tvOS: `timeStands || restoring`).
         val stalled = !mediaWork.midFailed && (mediaWork.restoring || (mediaWork.running && (mediaWork.buffers || mediaWork.pictureMissing)))
         var stallShown by remember { mutableStateOf(false) }
-        LaunchedEffect(stalled) { if (stalled) { delay(TvPlayerRules.STALL_MS); stallShown = true } else stallShown = false }
+        LaunchedEffect(stalled, mediaWork.imageFree) { if (stalled && mediaWork.imageFree) { delay(de.paulherter.swiftly.HOLD_LOADER_MS); stallShown = true } else stallShown = false }
         if (mediaWork.imageFree && mediaWork.cardsSwitch == null && (mediaWork.switches || (stalled && stallShown))) {
-            Box(Modifier.align(Alignment.Center)) { TvLoader(size = 43.dp) }
+            Box(Modifier.align(Alignment.Center)) { TvLoader(size = STALL_RING) }
         }
+        // A stall that lasts says so below the ring, as on the phone and the Apple TV (`rememberPlayerHold`: after eight seconds).
+        TvStallHint(de.paulherter.swiftly.rememberPlayerHold(
+            stalled && mediaWork.imageFree && mediaWork.cardsSwitch == null && !mediaWork.switches, mayHint = true))
 
         // **With the card up, the scrim dims the picture** as with open controls, and the card sits in front.
         val cardScrim by de.paulherter.swiftly.design.animateAlphaAsState(if (episodesCardPresent && mediaWork.cardsSwitch == null) 1f else 0f,
@@ -760,7 +782,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                 LaunchedEffect(Unit) {
                     if (topRequest[0]) {
                         topRequest[0] = false
-                        repeat(5) { if (runCatching { barFirst.requestFocus() }.isSuccess) return@LaunchedEffect; delay(TvTheme.focusDeadline) }
+                        repeat(5) { if (barFirst.findsTarget()) return@LaunchedEffect; delay(TvTheme.focusDeadline) }
                     }
                 }
                 }
@@ -813,12 +835,13 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         val eventBody: @Composable () -> Unit = {
             rememberedEvent[0]?.let { e -> androidx.compose.runtime.key(e.id) { GroupsEvent(e, style = TvTheme.body, symbolText = 20.dp, height = 56.dp) } }
         }
-        val eventSpot = Modifier.align(Alignment.TopCenter).padding(top = TvTheme.edgeTop + TvPlayerMetric.button + 8.dp)
+        val eventSpot = Modifier.align(Alignment.TopCenter).padding(top = TvTheme.edgeTop + TvPlayerMetric.button + TvTheme.tileSpacing)
         if (reducedMotion) SwiftlyFadeLayer(event != null, eventSpot, de.paulherter.swiftly.shared.Motion.fadeReduced()) { eventBody() }
         else AnimatedVisibility(event != null, eventSpot, enter = fadeIn(tween(180, easing = Motion.soft)), exit = fadeOut(tween(340, easing = Motion.soft))) { eventBody() }
-        // A group message (`SyncPlayError`) shown where the player's own messages appear.
+        // A group message (`SyncPlayError`): taken here, so the page below does not show it too; it stands at the top (see the end of this box).
         val sharedError = app.sharedError.value
-        LaunchedEffect(sharedError) { sharedError?.let { mediaWork.hint = it; app.sharedError.value = null } }
+        var groupNote by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(sharedError) { sharedError?.let { groupNote = it; app.sharedError.value = null } }
 
         mediaWork.hint?.let {
             Text(it, style = TvTheme.body.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center), color = Theme.font,
@@ -844,9 +867,15 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                     .offset { IntOffset(0, -(up * distance).roundToInt()) })
         }
 
+        // The page goes by itself when the server is back (F-651): its button had the focus, the remote needs it again.
+        val midFailedBefore = remember { booleanArrayOf(false) }
+        LaunchedEffect(mediaWork.midFailed) {
+            if (midFailedBefore[0] && !mediaWork.midFailed) barTake()
+            midFailedBefore[0] = mediaWork.midFailed
+        }
         // **The stream broke off** (tvOS `midFailure`): the core's words over the dimmed last picture, focus on "Erneut versuchen". Back closes.
         if (mediaWork.midFailed && mediaWork.imageFree) {
-            val failure = remember { playerMidFailure() }
+            val failure = remember { de.paulherter.swiftly.playerFailureWords(playerMidFailure(), mediaWork.formatRefused) }
             val retryFocus = remember { FocusRequester() }
             var retryHas by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) {
@@ -968,6 +997,9 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                      modifier = Modifier.weight(1f))
             }
         }
+
+        // What went wrong in "Gemeinsam schauen": the pages' strip at the top edge (tvOS `SwiftlyToast`), above everything.
+        groupNote?.let { TvHintStrip(it, Modifier.align(Alignment.TopCenter).padding(top = TvTheme.edgeTop)) { groupNote = null } }
     }
     }
     }
@@ -1021,6 +1053,23 @@ private object TvPlayerMetric {
     fun iconRail(count: Int) = button * count + buttonSpacing * (count - 1)
 }
 
+/** The ring over a stalled picture (tvOS: 86 pt). */
+private val STALL_RING = 43.dp
+
+/** "Verbindung unterbrochen" below the ring in the middle, never on it; no focus and no button (tvOS `connectionHint`). */
+@Composable
+internal fun TvStallHint(hold: de.paulherter.swiftly.PlayerHold) {
+    de.paulherter.swiftly.design.SwiftlyVisibility(hold == de.paulherter.swiftly.PlayerHold.HINT, Modifier.fillMaxSize(),
+        enter = androidx.compose.animation.fadeIn(tween(200)), exit = androidx.compose.animation.fadeOut(tween(200))) {
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.5f)
+                    .padding(top = STALL_RING / 2 + SwiftlyTokens.Spacing.xl.dp), contentAlignment = Alignment.TopCenter) {
+                de.paulherter.swiftly.ConnectionHint(TvTheme.corner)
+            }
+        }
+    }
+}
+
 /** Loading ring for the TV picture: larger than on the phone, read from three meters. */
 @Composable
 private fun TvLoader(size: androidx.compose.ui.unit.Dp) {
@@ -1047,7 +1096,7 @@ private fun TvOfferingPill(text: String, share: Double?, seconds: Int?, running:
         // **No shadows**, also not under the skip pill: a soft shadow turns to mud at three
         // meters, and it would be the only platform with shadows. Focus is the white surface alone, it does not grow (16.12.).
         val font = if (focus) Theme.reason else Theme.font
-        Row(Modifier.height(36.dp).clip(form).background(if (focus) Theme.font else Color.Black.copy(alpha = 0.55f))
+        Row(Modifier.height(36.dp).clip(form).background(if (focus) TvTheme.focusWhite else Color.Black.copy(alpha = 0.55f))
                 .drawBehind {
                     val line = 3.dp.toPx()
                     if (share != null) drawRect(offerLine, topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - line),
@@ -1194,7 +1243,7 @@ private fun TvTimeBar(app: SwiftlyApplication, position: () -> Double, duration:
 
 /** Puts focus into a layer: the first request often falls into the pass that attaches the target. */
 private suspend fun focusPut(target: FocusRequester) {
-    repeat(6) { if (runCatching { target.requestFocus() }.isSuccess) return; delay(TvTheme.focusDeadline) }
+    repeat(6) { if (target.findsTarget()) return; delay(TvTheme.focusDeadline) }
 }
 
 /** Width of a `Wahlspalte`, set by `ColumnsRail` so all columns fit. */
@@ -1251,7 +1300,7 @@ private fun LayersRow(text: String, selected: Boolean, modifier: Modifier = Modi
     FocusArea(modifier.fillMaxWidth().semantics { this.selected = selected }, magnifier = TvTheme.focusPillMagnifier,
               lift = true, liftCorner = TvTheme.corner, perform = perform) { focus ->
         Row(Modifier.fillMaxWidth().height(TvPlayerMetric.rowHeight)
-                .background(if (focus) Color.White else Color.Transparent, smoothRoundedShape(TvTheme.corner))
+                .background(if (focus) TvTheme.focusWhite else Color.Transparent, smoothRoundedShape(TvTheme.corner))
                 .padding(horizontal = TvPlayerMetric.inset),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val color = if (focus) Theme.reason else if (selected) Theme.font else Theme.fontQuiet
@@ -1291,8 +1340,8 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
     fun matching(list: List<Season>, remembered: String?) =
         list.firstOrNull { it.id == plan.seasonIdentifier }?.id ?: list.firstOrNull { it.id == remembered }?.id ?: list.firstOrNull()?.id
     val preloaded = remember(seriesIdentifier) { app.seriesCache[seriesIdentifier] }
-    var seasons by remember(seriesIdentifier) { mutableStateOf(preloaded?.seasons.orEmpty()) }
-    var selected by remember(seriesIdentifier) { mutableStateOf(preloaded?.let { matching(it.seasons, it.selected) }) }
+    var seasons by remember(seriesIdentifier) { mutableStateOf(preloaded?.playerSeasons.orEmpty()) }
+    var selected by remember(seriesIdentifier) { mutableStateOf(preloaded?.let { matching(it.playerSeasons, it.selected) }) }
     var episodes by remember(seriesIdentifier) { mutableStateOf(selected?.let { de.paulherter.swiftly.playerStrip(app.episodesCache[it]) }.orEmpty()) }
     val run = rememberCoroutineScope()
     val reveal = remember { Animatable(1f) }
@@ -1324,13 +1373,14 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
     /** The list could not be loaded and there is none to show: why, in the core's word. */
     var failed by remember(seriesIdentifier) { mutableStateOf(false) }
     var cause by remember(seriesIdentifier) { mutableStateOf<String?>(null) }
+    /** The server gave no list this time; what shows is an earlier one, and the layer asks again. */
+    var seasonsMissing by remember(seriesIdentifier) { mutableStateOf(false) }
     suspend fun load() {
         if (!hasEpisodes) return
         failed = false
         try {
-            val s = seriesRead(withContext(Dispatchers.IO) { app.rk.series(seriesIdentifier).await() })
-            app.seriesCache[seriesIdentifier] = s
-            seasons = s.seasons
+            val s = de.paulherter.swiftly.seriesForPlayer(app, seriesIdentifier)
+            seasons = s.playerSeasons; seasonsMissing = s.seasonsMissing
             if (selected == null || seasons.none { it.id == selected }) selected = matching(seasons, s.selected)
             val g = selected ?: return
             if (episodes.isEmpty()) de.paulherter.swiftly.playerStrip(app.episodesCache[g])?.let { episodes = it }
@@ -1339,7 +1389,11 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
             if (selected == g) episodes = f
         } catch (e: CancellationException) { throw e } catch (e: Exception) { cause = de.paulherter.swiftly.failureWord(e); failed = true }
     }
-    LaunchedEffect(seriesIdentifier) { load() }
+    LaunchedEffect(seriesIdentifier) {
+        load()
+        // Not after a failure that shows its reason: there the retry button asks.
+        for (wait in de.paulherter.swiftly.seasonsAskedAgain) { if (!hasEpisodes || (seasons.isNotEmpty() && !seasonsMissing) || failed) break; delay(wait); load() }
+    }
 
     // Focus on the running episode once the row is there, but not if it is already on the pill.
     LaunchedEffect(episodes.isNotEmpty(), tab) {

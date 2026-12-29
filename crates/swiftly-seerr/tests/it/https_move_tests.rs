@@ -10,7 +10,9 @@
 //! - `no_other_host_gets_the_session`: `perl -pi -e 's/^    host_of\(a\)\.is_some_and.*/    true/' <file>`
 //! - `no_answer_and_a_failing_server_give_nothing_up`: `perl -pi -e 's/unclear = true/unclear = false/' <file>`
 //! - `a_seerr_known_on_https_that_is_down_is_not_asked_over_http`: `perl -pi -e 's/Some\(known\) => waits.*/Some(_) => MoveEnd::Stays,/' <file>`
-//! - `an_old_session_never_goes_out_over_http_again`: `perl -pi -e 's/^        for \(old, new\) in .*/$&\n            if true { break; }/' <file>`
+//! - `a_session_is_not_over_while_its_move_waits`: `perl -pi -e 's/if self\.open/if false/' <file>`; its other half, that the
+//!   rest stays a refusal: `perl -pi -e 's/let open = \*waits.*/let open = true;/' <file>`
+//! - `an_old_session_never_goes_out_over_http_again`: `perl -pi -e 's/^        for \(old, new, waits\) in .*/$&\n            if true { break; }/' <file>`
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Mutex;
@@ -21,8 +23,9 @@ use swiftly_net::{
     ErrorKind, HttpRequest, HttpResponse, HttpTransport, Method, MockTransport, Url,
 };
 use swiftly_seerr::{
-    HttpsMove, MoveEnd, MovedSessions, NoCookies, RefusedMoves, SeerrAccess, SeerrMode,
-    SeerrServerConfig, SignInKind, move_refused_slot, move_to_https, needs_https_move,
+    AutoSignIn, HttpsMove, MoveEnd, MovedSessions, NoCookies, RefusedMoves, SeerrAccess,
+    SeerrClient, SeerrMode, SeerrServerConfig, SeerrSessionState, SignInKind, auto_sign_in,
+    move_refused_slot, move_to_engine, move_to_https, needs_engine_move, needs_https_move,
 };
 
 const MEDIA: &str = "https://media.example.de";
@@ -439,15 +442,15 @@ fn a_request_waits_while_the_move_is_being_decided() {
     let second = sessions.begin(&old());
 
     let mut other = request(HTTP, "connect.sid=other");
-    assert_eq!(
+    assert!(matches!(
         sessions.settle(&mut other, never).now_or_never(),
-        Some(Ok(()))
-    );
+        Some(Ok(_))
+    ));
     let mut there = request(HTTPS, OLD);
-    assert_eq!(
+    assert!(matches!(
         sessions.settle(&mut there, never).now_or_never(),
-        Some(Ok(()))
-    );
+        Some(Ok(_))
+    ));
 
     let mut late = request(HTTP, OLD);
     let over = || std::future::ready(());
@@ -462,7 +465,7 @@ fn a_request_waits_while_the_move_is_being_decided() {
     first.end(&MoveEnd::Waits(over_https()));
     assert_eq!((&mut waiting).now_or_never(), None, "the other one goes on");
     second.end(&MoveEnd::Waits(over_https()));
-    assert_eq!(block_on(waiting), Ok(()));
+    assert!(block_on(waiting).is_ok());
     assert!(held.url.as_str().starts_with(HTTPS));
 
     // No Seerr on https, and a move that was broken off: over http as before.
@@ -476,7 +479,197 @@ fn a_request_waits_while_the_move_is_being_decided() {
             Some(end) => deciding.end(&end),
             None => drop(deciding),
         }
-        assert_eq!(block_on(waiting), Ok(()));
+        assert!(block_on(waiting).is_ok());
         assert!(held.url.as_str().starts_with(HTTP));
     }
+}
+
+/// A host's transport: every request goes through the sessions.
+struct Behind<'a>(&'a MovedSessions, &'a MockTransport);
+
+impl HttpTransport for Behind<'_> {
+    async fn send(&self, mut request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        let verdict = self.0.settle(&mut request, std::future::pending).await?;
+        verdict.of(self.1.send(request).await)
+    }
+}
+
+/// Seerr on https does not know the old session and the sign-in there gets no answer: that is no end of the session. Without
+/// Seerr on https, at another refusal than that of the session itself, and with another session a refusal stays one.
+#[test]
+fn a_session_is_not_over_while_its_move_waits() {
+    let state = |sessions: &MovedSessions, net: &MockTransport, access: &SeerrAccess| {
+        block_on(SeerrClient::<_, NoCookies>::session_state(
+            &Behind(sessions, net),
+            access,
+        ))
+    };
+    for status in [401, 403] {
+        let net = MockTransport::new()
+            .route("/api/v1/status", 200, VERSION)
+            .route("/api/v1/auth/me", status, "{}")
+            .route("/api/v1/movie/77", status, "{}")
+            .route_error("/api/v1/auth/jellyfin", ErrorKind::Network { code: -1001 });
+        let sessions = MovedSessions::default();
+        let end = start(&net, &Note::default());
+        assert_eq!(end, MoveEnd::Waits(over_https()));
+        sessions.begin(&old()).end(&end);
+        assert_eq!(
+            state(&sessions, &net, &old()),
+            SeerrSessionState::Unreachable
+        );
+        // The check that signs in by itself does not ask for a password either.
+        let checked = block_on(auto_sign_in(
+            &Behind(&sessions, &net),
+            &NoCookies,
+            HTTP,
+            "tester",
+            Some(old()),
+            || panic!("no password over http"),
+            &[],
+        ));
+        assert_eq!(checked, AutoSignIn::Unreachable);
+        // What a page may not do there is a refusal as ever.
+        let page = block_on(Behind(&sessions, &net).send(request(HTTP, OLD)));
+        assert_eq!(page.map(|a| a.status), Ok(status));
+        for other in [
+            SeerrAccess::new(HTTP, "connect.sid=other", &[]),
+            over_https(),
+        ] {
+            assert_eq!(state(&sessions, &net, &other), SeerrSessionState::Invalid);
+        }
+        sessions.keep(&old(), &MoveEnd::Stays);
+        assert_eq!(state(&sessions, &net, &old()), SeerrSessionState::Invalid);
+    }
+}
+
+#[test]
+fn a_found_seerr_gives_way_to_the_engine() {
+    let found = SeerrServerConfig::found(HTTPS);
+    let typed = SeerrServerConfig::typed(HTTPS, &[]);
+    let needed = |mode, config: &Option<SeerrServerConfig>, session| {
+        needs_engine_move(mode, MEDIA, config.as_ref(), session)
+    };
+    assert!(needed(SeerrMode::Auto, &found, HTTPS));
+    assert!(!needed(SeerrMode::Manual, &found, HTTPS));
+    assert!(!needed(SeerrMode::Auto, &typed, HTTPS));
+    assert!(!needed(SeerrMode::Auto, &found, MEDIA));
+
+    let ok = HttpResponse::new(200, "{}").with_header("Set-Cookie", "connect.sid=s%3Aneu; Path=/");
+    let net = seerr(ok);
+    let end = block_on(move_to_engine(
+        &net,
+        &NoCookies,
+        MEDIA,
+        &Note::default(),
+        account,
+    ));
+    let now = moved(end);
+    assert_eq!(now.access.address, MEDIA);
+    assert_eq!(now.access.cookie, "connect.sid=s%3Aneu");
+    assert_eq!(Some(now.config), SeerrServerConfig::found(MEDIA));
+    // One sign-in at the Engine: nothing is looked for, nobody else is asked, and the old session stays out of it.
+    let seen = net.requests();
+    let urls: Vec<_> = seen.iter().map(|r| r.url.to_string()).collect();
+    assert_eq!(urls, vec![format!("{MEDIA}/api/v1/auth/jellyfin")]);
+    assert_eq!(seen[0].header("Cookie"), None);
+}
+
+#[test]
+fn an_engine_that_refuses_is_asked_once_and_one_that_is_down_again() {
+    let refusing = seerr(HttpResponse::new(401, "{}"));
+    let note = Note::default();
+    for _ in 0..2 {
+        let end = block_on(move_to_engine(&refusing, &NoCookies, MEDIA, &note, account));
+        assert_eq!(end, MoveEnd::SignInAgain);
+    }
+    assert_eq!(sign_ins(&refusing), 1);
+    // Nothing to sign in with: the page asks.
+    let end = block_on(move_to_engine(
+        &refusing,
+        &NoCookies,
+        MEDIA,
+        &Note::default(),
+        || None,
+    ));
+    assert_eq!(end, MoveEnd::SignInAgain);
+    assert_eq!(sign_ins(&refusing), 1);
+
+    let down = MockTransport::new()
+        .route_error("/api/v1/auth/jellyfin", ErrorKind::Network { code: -1004 });
+    let note = Note::default();
+    let end = block_on(move_to_engine(&down, &NoCookies, MEDIA, &note, account));
+    assert_eq!((end, note.now()), (MoveEnd::Stays, None));
+}
+
+/// The last safeguard: a delete with the number of the Seerr before never reaches the Engine; to the same Seerr on https it goes.
+#[test]
+fn no_delete_follows_a_session_to_the_engine() {
+    let delete = || {
+        let url = Url::parse(&format!("{HTTP}/api/v1/media/9/file?is4k=false")).unwrap();
+        let mut r = HttpRequest::new(Method::Delete, url);
+        r.set_header("Cookie", OLD);
+        r
+    };
+    let end = |address: &str| {
+        MoveEnd::Moved(HttpsMove {
+            access: SeerrAccess::new(address, "connect.sid=neu", &[]),
+            config: SeerrServerConfig::found(address).unwrap(),
+        })
+    };
+    let sessions = MovedSessions::default();
+    let to_engine = end(MEDIA);
+    sessions.note_engine_move(MEDIA, &to_engine);
+    sessions.keep(&old(), &to_engine);
+    assert!(sessions.follow(&mut delete()).is_err());
+    let mut read = request(HTTP, OLD);
+    assert!(sessions.follow(&mut read).is_ok());
+    assert!(read.url.as_str().starts_with(MEDIA));
+
+    let sessions = MovedSessions::default();
+    sessions.keep(&old(), &end(HTTPS));
+    let mut same = delete();
+    assert!(sessions.follow(&mut same).is_ok());
+    assert!(same.url.as_str().starts_with(HTTPS));
+}
+
+/// What the settings sync brings has no session: the own one stays at that Seerr and on https in its place, and goes nowhere else.
+/// Red: `perl -pi -e 's/if moved \|\| same_address.*/if true {/' crates/swiftly-seerr/src/https_move.rs`.
+#[test]
+fn a_synced_address_keeps_the_session_of_that_seerr_only() {
+    let held = SeerrAccess::new(HTTP, OLD, &[]);
+    let on_https = SeerrAccess::new(HTTPS, OLD, &[]);
+    let take = |address: &str, cookie: &str, held: &SeerrAccess| {
+        SeerrAccess::new(address, cookie, &[])
+            .keeping_session_of(Some(held))
+            .cookie
+    };
+    assert_eq!(take(HTTP, "", &held), OLD);
+    assert_eq!(take("http://media.example.de:5055/", "", &held), OLD);
+    assert_eq!(take(HTTPS, "", &held), OLD);
+    assert_eq!(take(HTTP, "", &on_https), "", "never back to http");
+    assert_eq!(take("https://media.example.de:5056", "", &on_https), "");
+    assert_eq!(take("https://other.example.de:5055", "", &held), "");
+    assert_eq!(take(HTTP, "connect.sid=neu", &held), "connect.sid=neu");
+    assert_eq!(
+        SeerrAccess::new(HTTP, "", &[])
+            .keeping_session_of(None)
+            .cookie,
+        ""
+    );
+}
+
+/// Versions up to 1.1.1 send their session along. Only that is another one; an address alone never is.
+/// Red: `perl -pi -e 's/!self\.cookie\.is_empty\(\) && //' crates/swiftly-seerr/src/https_move.rs`.
+#[test]
+fn only_a_session_that_came_along_is_another_one() {
+    let held = SeerrAccess::new(HTTP, OLD, &[]);
+    let other = |cookie: &str, held: Option<&SeerrAccess>| {
+        SeerrAccess::new(HTTPS, cookie, &[]).brings_another_session(held)
+    };
+    assert!(other("connect.sid=neu", Some(&held)));
+    assert!(other("connect.sid=neu", None));
+    assert!(!other(OLD, Some(&held)), "the same one on https");
+    assert!(!other("", Some(&held)));
+    assert!(!other("", None));
 }

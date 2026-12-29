@@ -63,7 +63,7 @@ extension SwiftlyStatusPage {
         // "Erneut versuchen"; the question itself lives once at the app's root (`AppModel.switchServerAsked`).
         let switchTo: (() -> Void)? = switchTo ?? { model.switchServerAsked = true }
         #endif
-        let copy = trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"))
+        let copy = trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"), at: model.session?.serverURL)
         func action(_ button: TroubleButton?) -> Action? {
             switch button {
             case .signInAgain: (title: "Neu anmelden", perform: { model.signInAgainFromPage() })
@@ -100,7 +100,8 @@ struct DisturbHint: View {
     var trouble: Trouble = .unreachable
 
     var body: some View {
-        let copy = trouble.copy(server: address ?? model?.serverAddress ?? String(localized: "Der Server"))
+        let copy = trouble.copy(server: address ?? model?.serverAddress ?? String(localized: "Der Server"),
+                                at: address == nil ? model?.session?.serverURL : nil)
         let signIn = trouble.primary == .signInAgain && model != nil
         SwiftlyStatusPage(trouble.locked ? .error : .offline, placement: .inline,
                           symbol: trouble.locked ? trouble.symbol : "externaldrive.badge.xmark",

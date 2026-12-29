@@ -1,11 +1,11 @@
 {
   "%@ hat jetzt deine Looks und Icons.": "%@ hat jetzt deine Looks und Icons.",
-  "%@. Es ersetzt das Gerät, das du am %@ verbunden hast.": "%@. Es ersetzt das Gerät, das du am %@ verbunden hast.",
+  "%@. Zwei solche Geräte sind schon verbunden. Welches soll es ersetzen?": "%@. Zwei solche Geräte sind schon verbunden. Welches soll es ersetzen?",
   "Auf diesem Gerät gibt es keinen eigenen Kauf. Scann den Code mit dem Gerät, auf dem du gekauft hast.": "Auf diesem Gerät gibt es keinen eigenen Kauf. Scann den Code mit dem Gerät, auf dem du gekauft hast.",
   "Computer": "Computer",
   "Das Gerät verliert dann seine Looks und Icons. Das kann bis zu 30 Tage dauern. Du kannst es jederzeit neu verbinden.": "Das Gerät verliert dann seine Looks und Icons. Das kann bis zu 30 Tage dauern. Du kannst es jederzeit neu verbinden.",
+  "Dein Abo ist abgelaufen.": "Dein Abo ist abgelaufen.",
   "Dein Kauf ließ sich nicht bestätigen. Stell ihn wieder her und versuch es noch mal.": "Dein Kauf ließ sich nicht bestätigen. Stell ihn wieder her und versuch es noch mal.",
-  "Dein Monatsabo ist abgelaufen.": "Dein Monatsabo ist abgelaufen.",
   "Den Code gibt es nicht. Schau noch mal aufs andere Gerät.": "Den Code gibt es nicht. Schau noch mal aufs andere Gerät.",
   "Der Code hat acht Zeichen. Schau noch mal aufs andere Gerät.": "Der Code hat acht Zeichen. Schau noch mal aufs andere Gerät.",
   "Der Code ist abgelaufen. Hol dir auf dem anderen Gerät einen neuen.": "Der Code ist abgelaufen. Hol dir auf dem anderen Gerät einen neuen.",
@@ -23,12 +23,13 @@
   "Hol dir deine Looks und Icons auch auf deinen anderen Geräten.": "Hol dir deine Looks und Icons auch auf deinen anderen Geräten.",
   "Mit einem Testkauf geht das Verbinden nicht.": "Mit einem Testkauf geht das Verbinden nicht.",
   "Noch kein Gerät verbunden": "Noch kein Gerät verbunden",
-  "So ein Gerät ist schon verbunden. Entferne es unter „Verbundene Geräte“ oder tausch es ab dem %@.": "So ein Gerät ist schon verbunden. Entferne es unter „Verbundene Geräte“ oder tausch es ab dem %@.",
+  "Scann den Code mit dem Handy.": "Scann den Code mit dem Handy.",
   "Swiftly kommt nicht an den sicheren Speicher dieses Geräts. Starte das Gerät neu.": "Swiftly kommt nicht an den sicheren Speicher dieses Geräts. Starte das Gerät neu.",
   "Tablet": "Tablet",
   "Tipp den Code ein, den dein anderes Gerät zeigt.": "Tipp den Code ein, den dein anderes Gerät zeigt.",
   "Verbinden geht gerade nicht. Prüf dein Internet und versuch es noch mal.": "Verbinden geht gerade nicht. Prüf dein Internet und versuch es noch mal.",
   "Verbunden am %@": "Verbunden am %@",
   "Verbundene Geräte": "Verbundene Geräte",
-  "Zu viele Versuche. Warte ein paar Minuten.": "Zu viele Versuche. Warte ein paar Minuten."
+  "Zu viele Versuche. Warte ein paar Minuten.": "Zu viele Versuche. Warte ein paar Minuten.",
+  "Zwei solche Geräte sind schon verbunden. Entferne eins unter „Verbundene Geräte“ oder tausch es ab dem %@.": "Zwei solche Geräte sind schon verbunden. Entferne eins unter „Verbundene Geräte“ oder tausch es ab dem %@."
 }

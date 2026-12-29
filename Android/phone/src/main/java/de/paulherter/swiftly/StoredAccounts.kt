@@ -45,6 +45,12 @@ class StoredAccounts(private val secrets: SecretStore, private val flush: () -> 
         return list.takeIf { !locked && WAITING.all(::free) }
     }
 
+    /** Whether every part could be read, also when nobody is signed in. */
+    @Synchronized fun readable(): Boolean {
+        try { read() } catch (_: SecretException) { return false }
+        return !locked && WAITING.all(::free)
+    }
+
     @Synchronized fun write(list: String?) {
         // No free entry: only new accounts are worth the first one, an entry nobody read is never just removed.
         if (locked && own.isEmpty() && list != null) own = WAITING.take(1)

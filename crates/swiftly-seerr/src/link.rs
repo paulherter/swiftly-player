@@ -5,6 +5,8 @@
 //!   address is derived from the media server's) and signs in with the media server account
 //!   (`POST auth/jellyfin`, the password remembered at the media server sign-in). No input. When the media server
 //!   is on https, only https addresses are looked at and signed in to ([`may_sign_in_by_itself`]).
+//! * Next to a Swiftly Engine nothing is looked for: it answers requests itself ([`config_at_engine`]). Another Seerr counts
+//!   there only when a person typed its address.
 //! * [`SeerrMode::Manual`]: the user types the address and the login.
 //! * Every move of the status is in [`SeerrLink::transition`]; the words (`Sucht Seerr…`, `Angemeldet als X`) are
 //!   the core's (`swiftly-vm`). The password never enters this module.
@@ -14,6 +16,7 @@
 
 use std::time::Duration;
 
+use swiftly_jellyfin::OwnHeader;
 use swiftly_net::{HttpRequest, HttpTransport, Method, Url};
 
 use crate::setup::{SeerrServerConfig, SignInCause};
@@ -216,6 +219,43 @@ pub fn may_sign_in_by_itself(
         || config.is_some_and(|c| c.is_typed() && same_address(&c.address, address))
 }
 
+/// The per-server configuration next to a Swiftly Engine at `engine`, in the automatic mode: the Engine answers requests
+/// itself, so an address the search stored becomes the Engine's own. One a person typed stays, and so does one without an
+/// origin: it is asked first, like everywhere else.
+pub fn config_at_engine(
+    engine: &str,
+    config: Option<SeerrServerConfig>,
+) -> Option<SeerrServerConfig> {
+    match config {
+        Some(c) if c.is_found() && !same_address(&c.address, engine) => {
+            SeerrServerConfig::found(engine)
+        }
+        other => other,
+    }
+}
+
+/// [`may_sign_in_by_itself`] next to a Swiftly Engine at `engine`: to the Engine itself, or to exactly the address a person
+/// typed. Nowhere else.
+pub fn may_sign_in_at_engine(
+    engine: &str,
+    config: Option<&SeerrServerConfig>,
+    address: &str,
+) -> bool {
+    same_address(engine, address)
+        || config.is_some_and(|c| c.is_typed() && same_address(&c.address, address))
+}
+
+/// Whether the stored session at `session_address` belongs to a Seerr the search found next to a Swiftly Engine at `engine`:
+/// the Engine answers requests itself, so the session gives way ([`crate::https_move::move_to_engine`]). `config` may name the
+/// Engine already (another device was first). One a person typed and one without an origin are not.
+pub fn is_found_next_to_engine(
+    engine: &str,
+    config: Option<&SeerrServerConfig>,
+    session_address: &str,
+) -> bool {
+    !same_address(engine, session_address) && config.is_some_and(SeerrServerConfig::is_found)
+}
+
 /// Whether the stored session at `session_address` is left over from a search that still accepted http: next to a media
 /// server on https, for the http address that search stored (`config`, source "found"). The address is synced: when another
 /// device has found Seerr on https already, `config` is the https one and the session here is still the old one. Such a
@@ -236,7 +276,16 @@ pub fn is_leftover_of_search(
 /// Whether Seerr answers at `address`: `GET api/v1/status` with a JSON body that names a version. An https address
 /// whose answer came from http (a redirect) is none.
 pub async fn is_seerr<T: HttpTransport>(transport: &T, address: &str) -> bool {
-    is_seerr_within(transport, address, None).await
+    asks_seerr(transport, address, &[], None).await
+}
+
+/// [`is_seerr`] with the person's own headers for this address: without them a gateway in front refuses.
+pub async fn is_seerr_behind<T: HttpTransport>(
+    transport: &T,
+    address: &str,
+    headers: &[OwnHeader],
+) -> bool {
+    asks_seerr(transport, address, headers, None).await
 }
 
 /// [`is_seerr`] with a time limit of its own.
@@ -245,11 +294,23 @@ pub(crate) async fn is_seerr_within<T: HttpTransport>(
     address: &str,
     limit: Option<Duration>,
 ) -> bool {
+    asks_seerr(transport, address, &[], limit).await
+}
+
+async fn asks_seerr<T: HttpTransport>(
+    transport: &T,
+    address: &str,
+    headers: &[OwnHeader],
+    limit: Option<Duration>,
+) -> bool {
     let Ok(url) = Url::parse(&format!("{}/api/v1/status", address.trim_end_matches('/'))) else {
         return false;
     };
     let mut request = HttpRequest::new(Method::Get, url);
     request.timeout = limit;
+    for header in headers {
+        request.set_header(&header.name, &header.value);
+    }
     match transport.send(request).await {
         Ok(a)
             if has_scheme(address, "https")
@@ -264,8 +325,30 @@ pub(crate) async fn is_seerr_within<T: HttpTransport>(
     }
 }
 
-/// The first address of [`candidates`] where Seerr answers.
+/// Whether a Swiftly Engine answers at `address` (`GET swiftly/v1/system`). For an account stored before the Engine was told
+/// apart: its kind does not say so.
+async fn is_engine<T: HttpTransport>(transport: &T, address: &str) -> bool {
+    let url = format!("{}/swiftly/v1/system", address.trim().trim_end_matches('/'));
+    let Ok(url) = Url::parse(&url) else {
+        return false;
+    };
+    let mut request = HttpRequest::new(Method::Get, url);
+    request.timeout = Some(swiftly_jellyfin::ENGINE_PROBE_DEADLINE);
+    match transport.send(request).await {
+        Ok(a) if a.status == 200 && !a.elsewhere => {
+            serde_json::from_slice::<swiftly_jellyfin::EngineSystem>(&a.body)
+                .is_ok_and(|system| system.is_engine())
+        }
+        _ => false,
+    }
+}
+
+/// The first address of [`candidates`] where Seerr answers. A Swiftly Engine at the media server's address is the answer
+/// itself; nothing else is asked then.
 pub async fn detect<T: HttpTransport>(transport: &T, media_address: &str) -> Option<String> {
+    if is_engine(transport, media_address).await {
+        return Some(media_address.trim().trim_end_matches('/').to_owned());
+    }
     for address in candidates(media_address) {
         if is_seerr(transport, &address).await {
             return Some(address);
@@ -418,6 +501,66 @@ mod tests {
         assert!(!may(None, found.as_ref(), http));
         // Without a scheme the client would try both.
         assert!(!may(secure, None, "tv.example.de:5055"));
+    }
+
+    #[test]
+    fn next_to_an_engine_only_a_typed_address_counts() {
+        let engine = "https://tv.example.de";
+        let beside = "https://tv.example.de:5055";
+        let typed = SeerrServerConfig::typed(beside, &[]);
+        let found = SeerrServerConfig::found(beside);
+        let unknown = typed
+            .clone()
+            .map(|c| SeerrServerConfig { source: None, ..c });
+        let own = SeerrServerConfig::found(engine);
+
+        assert_eq!(config_at_engine(engine, found.clone()), own);
+        for stays in [None, typed.clone(), unknown.clone(), own.clone()] {
+            assert_eq!(config_at_engine(engine, stays.clone()), stays);
+        }
+
+        let may = |config: Option<&SeerrServerConfig>, address| {
+            may_sign_in_at_engine(engine, config, address)
+        };
+        assert!(may(None, "https://tv.example.de/"));
+        assert!(may(typed.as_ref(), beside));
+        assert!(!may(None, beside));
+        assert!(!may(found.as_ref(), beside));
+        assert!(!may(unknown.as_ref(), beside));
+        assert!(!may(typed.as_ref(), "https://other.example.de"));
+
+        let gives_way = |config: Option<&SeerrServerConfig>, address| {
+            is_found_next_to_engine(engine, config, address)
+        };
+        assert!(gives_way(found.as_ref(), beside));
+        // Another device was first, and the sync brought its address.
+        assert!(gives_way(own.as_ref(), beside));
+        assert!(!gives_way(own.as_ref(), "https://tv.example.de/"));
+        assert!(!gives_way(typed.as_ref(), beside));
+        assert!(!gives_way(unknown.as_ref(), beside));
+        assert!(!gives_way(None, beside));
+    }
+
+    #[test]
+    fn an_engine_is_the_answer_itself() {
+        use futures_executor::block_on;
+        use swiftly_net::MockTransport;
+        let engine = MockTransport::new()
+            .route("/swiftly/v1/system", 200, r#"{"product":"swiftly-engine"}"#)
+            .route("api/v1/status", 200, r#"{"version":"2.0.0"}"#);
+        assert_eq!(
+            block_on(detect(&engine, "http://192.168.1.5:8096/")).as_deref(),
+            Some("http://192.168.1.5:8096")
+        );
+        assert_eq!(engine.requests().len(), 1);
+        // Another product under that path is none.
+        let other = MockTransport::new()
+            .route("/swiftly/v1/system", 200, r#"{"product":"other"}"#)
+            .route("api/v1/status", 200, r#"{"version":"2.0.0"}"#);
+        assert_eq!(
+            block_on(detect(&other, "http://192.168.1.5:8096")).as_deref(),
+            Some("http://192.168.1.5:5055")
+        );
     }
 
     #[test]

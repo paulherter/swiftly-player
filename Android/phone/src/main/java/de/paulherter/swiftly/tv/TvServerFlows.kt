@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -19,6 +22,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import de.paulherter.swiftly.ServerKind
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.knownServerEntry
+import de.paulherter.swiftly.rememberUnreadableRead
 import de.paulherter.swiftly.rustcore.LoginFlowEntry
 import de.paulherter.swiftly.toCore
 import de.paulherter.swiftly.shared.Theme
@@ -28,8 +32,21 @@ import de.paulherter.swiftly.shared.Theme
  * `finished`: signed in and connected, the session is stored already.
  */
 @Composable
-fun TvFirstStartFlow(app: SwiftlyApplication, finished: () -> Unit) =
-    TvLoginFlowPage(app, LoginFlowEntry.FirstRun, back = {}, finished = finished)
+fun TvFirstStartFlow(app: SwiftlyApplication, finished: () -> Unit) {
+    /** The server of a "Neu anmelden nötig" row that was pressed: its sign-in stands instead (phone `FirstStartFlow`). */
+    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
+    var address by rememberSaveable { mutableStateOf<String?>(null) }
+    var user by rememberSaveable { mutableStateOf<String?>(null) }
+    val refused by rememberUnreadableRead(app)
+    val kind = chosen?.let { ServerKind.from(it) }
+    if (kind != null) {
+        val known = knownServerEntry(kind, address, user, firstStart = true)
+        TvLoginFlowPage(app, known ?: LoginFlowEntry.FirstRun, back = { chosen = null }, finished = finished, startKind = if (known == null) kind.toCore() else null)
+    } else refused?.let { rows ->  // The page waits for the answer, so its focus is right from the first frame.
+        TvLoginFlowPage(app, LoginFlowEntry.FirstRun, back = {}, finished = finished, refused = rows.takeIf { it.rows.isNotEmpty() },
+                        signInAgain = { picked, at, who -> address = at; user = who; chosen = picked.raw })
+    }
+}
 
 /**
  * "Server hinzufügen" from the profile and the plus on an account of a known server (`TVAddServerFlow`). Without `kind` the kinds come

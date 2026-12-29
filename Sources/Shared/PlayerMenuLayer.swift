@@ -73,7 +73,7 @@ struct PlayerOptionsLayer: View {
                     if kind == .folgen, let folgen { folgen(session.panelTab) }
                     // The two menus of the sheet are built by hand (`PlayerMenuSheets`); their pages stay the shared levels.
                     else if kind == .settings { PlayerSettingsContent(menus: menus, canReport: canReport, session: session) { session.press($0) } }
-                    else if kind == .tracks { PlayerTracksContent(page: menus.tracks) { session.press($0) } }
+                    else if kind == .tracks { PlayerTracksContent(page: menus.tracks, pictureShown: { session.pictureShown }) { session.press($0) } }
                     else { levelView(PlayerMenuSession.root(kind), menus: menus, isRoot: true) }
                 }, pushed: { id in
                     if let level = session.level(id) { levelView(level, menus: menus, isRoot: false) }

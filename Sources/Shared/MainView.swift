@@ -177,6 +177,8 @@ struct MainView: View {
         try? await Task.sleep(for: .milliseconds(600))
         // A film began meanwhile: the link waits on.
         guard !model.playerOpen, !GiftFlow.shared.looksOpen, let route = ScannedCode.shared.take() else { return }
+        if await ScannedCode.shared.handOver(route) { return }
+        if await ScannedCode.shared.buyFirst(route) { return SupportModel.shared.open() }
         // iPad and Mac: beside the list, like every page of the profile; pushed here it would cover both columns.
         if padSidebar { ScannedCode.shared.inColumn = route }
         openPlace(.profile)
@@ -289,10 +291,18 @@ struct MainView: View {
                         if new == section { retap() } else { section = new }
                     }))
                 .environment(\.tabStillTimes, anotherTime)
+                #if os(iOS)
+                // Every page beside the sidebar carries the window's top row, the pushed ones too.
+                .environment(\.pushedTopRow, Theme.topRow(wide: wide))
+                #endif
                 // **Whoever flips the switch while on the page must not stay there.** The
                 // tab disappears, and the page would be left without a way back.
                 .onChange(of: model.downloadsAn) { _, an in
                     if !an, section == .downloads { section = .start }
+                }
+                // The sidebar's row also needs the account's right to load: without it the list is in the profile only.
+                .onChange(of: model.downloadButtonShow) { _, on in
+                    if !on, padSidebar, section == .downloads { section = .start }
                 }
                 // Live TV takes the fifth tab on a narrow bar and Downloads moves into the profile.
                 // "Anfragen" exists only while Seerr is connected.
@@ -373,32 +383,26 @@ struct MainView: View {
                               continueWatching: { hereContinueWatching($0) })
                 .zIndex(6)
 
-            // **What a tile menu ordered** (``TileMenu``): the loading sheet and a
-            // short message. Here because not every page with tiles has its own
-            // loading sheet.
-            if let job = tileRequest.load {
-                LoadFlow(opened: $tileRequest.loadSheetOpen, model: model,
-                          entries: [job.entries], title: job.title,
-                          images: job.images, qualitySelect: true,
-                          audioStreams: job.audioStreams)
-                    .zIndex(7)
-            }
-            if let message = tileRequest.message {
-                SwiftlyToast(text: message) { tileRequest.message = nil }
-                    .zIndex(8)
-            }
+            // **What a tile menu ordered** (``TileMenu``): the loading sheet, the question before a download goes and a
+            // short message. Here because not every page with tiles has its own.
+            TileRequestLayer(model: model)
+                .zIndex(7)
+            // "Hier weiterschauen" that did not work says why, as on the Apple TV and the PC.
+            TakeoverToast(takeover: takeover)
+                .zIndex(8)
+            #if targetEnvironment(macCatalyst)
+            // The menu under the profile picture, over the pages and the settings.
+            MacProfileLayer(model: model, addAccount: { toAddAccount() }, openSettings: { toSettings() })
+                .zIndex(9)
+            #endif
         }
         .environment(takeover)
         #if os(iOS)
         // "Server wechseln" of any offline page (`SwiftlyStatusPage.serverDived`): one question for every tab.
-        .overlay(alignment: .topTrailing) {
-            SwiftlySheet(opened: Binding(get: { model.switchServerAsked }, set: { model.switchServerAsked = $0 }),
-                         title: String(localized: "Server wechseln"),
-                         actions: [
-                TitleAction(symbol: "rectangle.portrait.and.arrow.right",
-                            text: "Abmelden", cautionary: true) { model.signOut() },
-            ], note: "Du kannst dich jederzeit wieder anmelden.")
-        }
+        .overlay(alignment: .topTrailing) { SwitchServerSheet(model: model) }
+        // Once for the whole shell, never per section: every visited section stays alive, so each would open a player of its own
+        // for the same live session, and the surplus ones end it.
+        .liveSessionCover(model)
         #endif
         .animation(selectionOpen ? Theme.spring : (Theme.motionReduced ? Theme.fadeReduced : SwiftlyMotion.sheetExit), value: selectionOpen)
         // A flag instead of a closure from the environment, see
@@ -819,7 +823,11 @@ struct MainView: View {
             if target == .liveTv, !model.liveTvOn { return }
             if target == .requests, !model.seerr.connected { return }
             if target == .watchlist, !model.watchlistShown { return }
-            if target == .downloads, !model.downloadsAn { return }
+            if target == .downloads, !(padSidebar ? model.downloadButtonShow : model.downloadsAn) { return }
+            #if targetEnvironment(macCatalyst)
+            // Another area of the app closes the settings window.
+            place = nil
+            #endif
             withTransaction(Transaction(animation: nil)) { section = target }
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("swiftlyMacSettings"))) { _ in toSettings() }
@@ -828,8 +836,8 @@ struct MainView: View {
     private var numberedPlaces: [(title: LocalizedStringKey, region: Region)] {
         var list: [(LocalizedStringKey, Region)] = []
         if model.liveTvOn, wide { list.append(("Live TV", .liveTv)) }
-        if model.downloadsAn { list.append(("Downloads", .downloads)) }
-        if padSidebar, model.seerr.connected { list.append(("Anfragen", .requests)) }
+        if padSidebar ? model.downloadButtonShow : model.downloadsAn { list.append(("Downloads", .downloads)) }
+        if padSidebar, model.seerr.connected { list.append(("Anfragen (Bereich)", .requests)) }
         if wide, model.watchlistShown { list.append(("Merkliste", .watchlist)) }
         return list.prefix(6).map { (title: $0.0, region: $0.1) }
     }
@@ -856,6 +864,15 @@ struct MainView: View {
         // The profile is the settings: on the iPad and the Mac it is the split (list left, page right); no page of its own.
         toProfile()
     }
+
+    #if targetEnvironment(macCatalyst)
+    /// "Konto hinzufügen" of the profile menu: the sign-in the account page opens for the same row, over that page.
+    private func toAddAccount() {
+        if GiftFlow.shared.looksOpen { return }
+        MacSettingsDoor.shared.ask(.account, path: NavigationPath([ServerRoute(preset: model.session?.serverURL, kind: model.session?.kind)]))
+        toProfile()
+    }
+    #endif
 
     private func emptyStack() {
         for i in paths.indices where !paths[i].isEmpty {
@@ -931,7 +948,6 @@ struct MainView: View {
             })
             // iPad with the sidebar (element-18): a title opens beside the sidebar, in the section's own stack, so the
             // sidebar stays; and it grows out of the tapped tile like on the phone, not from the middle.
-            .liveSessionCover(model)
             #if DEBUG
             .modifier(LiveTourHook(model: model, section: $section))
             .task {
@@ -1870,7 +1886,7 @@ extension Notification.Name {
 #endif
 
 /// Hands the place opener down and presents the place sheet.
-private struct PlaceSheetHost: ViewModifier {
+struct PlaceSheetHost: ViewModifier {  // internal: the gate (SupportOverProfileTests) puts the support page over it
     let model: AppModel
     @Binding var place: SheetPlace?
     @Binding var path: NavigationPath
@@ -1883,7 +1899,23 @@ private struct PlaceSheetHost: ViewModifier {
         content
             // The page under the profile keeps snowing while it opens and closes; the profile itself has none (`PlaceStack`).
             .environment(\.placeOpener, opener)
-            #if os(iOS)
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            .onChange(of: place != nil, initial: true) { _, over in SupportModel.shared.overPlace = over }
+            #endif
+            #if targetEnvironment(macCatalyst)
+            // The Mac's settings are a window over the app, which stays as it is behind them.
+            .accessibilityHidden(place != nil)
+            .overlay {
+                ZStack {
+                    if let place {
+                        PlaceStack(model: model, place: place, path: $path, cover: $cover, full: true) { self.place = nil }
+                            .transition(MacSettingsTransition())
+                    }
+                }
+                .animation(SwiftlyMotion.animation(.menu, reduceMotion: Theme.motionReduced, exit: place == nil), value: place == nil)
+            }
+            .onChange(of: place) { _, now in if now == nil { reset() } }
+            #elseif os(iOS)
             .swiftlySystemSheet(item: Binding(get: { full ? nil : place }, set: { place = $0 }), onDismiss: reset) { shown in
                 PlaceStack(model: model, place: shown, path: $path, cover: $cover, full: false) { place = nil }
             }
@@ -1935,8 +1967,14 @@ struct PlaceStack: View {  // internal: the gate (Tests/GatesIOS) shows the prof
         Group {
             if wide, place == .profile {
                 // **No stack here** (F-344): the two columns bring their own (`PadProfile`), and SwiftUI ignores a stack inside a stack.
+                #if targetEnvironment(macCatalyst)
+                MacSettingsView(model: model, close: close)
+                    .environment(\.titleOpener, opener)
+                    .environment(\.placeClose, nil)
+                #else
                 ProfileView(model: model)
                     .environment(\.titleOpener, opener)
+                #endif
             } else {
                 // The lift after a long press is not a tap (`SwiftlyPressGate`), as in the tab stacks.
                 NavigationStack(path: Binding(get: { path }, set: { new in
@@ -1955,7 +1993,12 @@ struct PlaceStack: View {  // internal: the gate (Tests/GatesIOS) shows the prof
                 .environment(\.placePush, push)
             }
         }
+        // On the Mac the settings lie under the window's own flows (`MainView`).
+        .modifier(CoverFlows(model: model, off: ProcessInfo.processInfo.isMacCatalystApp))
         .titleCover(model: model, item: $cover)
+        #if !targetEnvironment(macCatalyst)
+        .supportSheet(model: model, overPlace: true)
+        #endif
         .swiftlyZoomScope()
         .environment(\.placeClose, PlaceClose(close: close))
         .environment(\.seasonSnowAllowed, false)
@@ -2056,3 +2099,16 @@ private struct SidebarZoomUnclip: UIViewRepresentable {
 }
 #endif
 
+/// Why "Hier weiterschauen" did not work, over whichever page is open (`TakeoverModel.error`); it goes by itself.
+struct TakeoverToast: View {
+    let takeover: TakeoverModel
+
+    var body: some View {
+        ZStack {
+            if let error = takeover.error {
+                SwiftlyToast(text: error) { takeover.error = nil }
+            }
+        }
+        .animation(Theme.reveal, value: takeover.error)
+    }
+}

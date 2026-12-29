@@ -152,7 +152,7 @@ pub const HOVER_SURFACE_ALPHA: f32 = 0.06;
 /// Corner radius of the hover surface of rows and buttons; sidebar rows use [`SIDEBAR_HOVER_RADIUS`]. Source: D section 5.
 pub const HOVER_SURFACE_RADIUS: f32 = 10.0;
 /// Corner radius of the sidebar row hover surface. Source: D section 5, known.
-pub const SIDEBAR_HOVER_RADIUS: f32 = 8.0;
+pub const SIDEBAR_HOVER_RADIUS: f32 = crate::corner::SIDE_ROW;
 /// Milliseconds the pointer rests on a tile before it asks the server (prefetch hint). Source: `MacComponents.swift:441-446`, known.
 pub const HOVER_REST_MS: f64 = 150.0;
 /// Scale of a pressed button or tile (`SwiftlyTokens.State.pressedScale`); it does not dim (`pressedOpacity` is 1).
@@ -210,6 +210,8 @@ pub const BOX_EXPAND_SCALE: f32 = 0.96;
 pub const DROPDOWN_WIDTH: f32 = 190.0;
 /// Corner radius of a menu or dropdown panel. Source: estimated (Mac `leap` panels use 12; native menus 10).
 pub const MENU_RADIUS: f32 = 12.0;
+/// Corner radius of a lit row in such a panel: its rows are 28 high, the soft 16 of a full row would make them pills.
+pub const MENU_ITEM_RADIUS: f32 = crate::corner::SMALL;
 /// Height of one menu row. Source: estimated from the native menu (AppKit rows are 22 pt, ours 28 for pointer + touch).
 pub const MENU_ROW_HEIGHT: f32 = 28.0;
 /// Gap between a menu and its button. Source: `MacComponents.swift:1375` "y 38" on a 34 pt chip, so 4 pt.

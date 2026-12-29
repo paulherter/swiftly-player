@@ -851,6 +851,26 @@ pub struct TitleInfo {
     pub media: Option<MediaInfo>,
 }
 
+impl TitleInfo {
+    /// A series that ended: no episode comes any more.
+    pub fn is_over(&self) -> bool {
+        matches!(
+            self.tmdb_status.as_deref(),
+            Some("Ended" | "Canceled" | "Cancelled")
+        )
+    }
+
+    /// Nothing of what a card shows changes any more: a film that is out, a series that ended.
+    pub fn is_settled(&self, today: &str) -> bool {
+        if self.art == "tv" {
+            return self.is_over();
+        }
+        self.release_date
+            .as_deref()
+            .is_some_and(|d| !d.is_empty() && d <= today)
+    }
+}
+
 impl RawTitle {
     pub(crate) fn into_info(self, art: &str) -> TitleInfo {
         let date = self

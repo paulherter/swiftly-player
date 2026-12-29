@@ -100,10 +100,23 @@ extension SeerrCore {
     typealias Hub = SwiftlyCore.SeerrHub
 
     /// The hub for a stored connection. Without one (`nil`) the hub is an empty one: `available()` is
-    /// false and every screen draws nothing.
+    /// false and every screen draws nothing. `engines`: the servers known as Swiftly Engines, told before the hub exists.
     @MainActor
-    static func hub(access: JellyfinKit.SeerrAccess?, library: JellyfinSeerrLibrary) -> Hub {
-        Hub(model: access.map(model), locale: AppCore.language, library: library)
+    static func hub(access: JellyfinKit.SeerrAccess?, library: JellyfinSeerrLibrary, engines: [String]) -> Hub {
+        AppCore.shared.raw.seerrNoteEngines(addresses: engines)
+        return Hub(model: access.map { model($0, core: AppCore.shared.raw) }, locale: AppCore.language, library: library)
+    }
+
+    /// The media server of the account a hub belongs to; the core offers "Vom Server löschen" by it.
+    @MainActor
+    static func tell(_ hub: Hub, mediaServer session: JellyfinKit.Session) {
+        let kind: SwiftlyCore.ServerKind = switch session.kind {
+        case _ where session.showsEngine: .swiftly
+        case .jellyfin: .jellyfin
+        case .plex: .plex
+        case .emby: .emby
+        }
+        hub.setMediaServer(address: session.serverURL.absoluteString, kind: kind)
     }
 }
 

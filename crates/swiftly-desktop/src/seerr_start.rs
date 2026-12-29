@@ -62,9 +62,14 @@ impl SeerrStart {
         Arc::clone(&self.moved)
     }
 
+    /// Whether no later look took this one's place.
+    fn runs(&self, round: u64) -> bool {
+        self.round.load(Ordering::SeqCst) == round
+    }
+
     /// The round is decided; a newer one stays closed.
     fn end(&self, round: u64) {
-        if self.round.load(Ordering::SeqCst) == round {
+        if self.runs(round) {
             self.deciding.send_replace(false);
         }
     }
@@ -83,6 +88,11 @@ impl SeerrStart {
             let _ = taking.wait_for(|on| !*on).await;
             let _ = deciding.wait_for(|on| !*on).await;
         }
+    }
+
+    /// Whether it is decided whom the requests go to (tests).
+    pub fn is_decided(&self) -> bool {
+        !self.undecided()
     }
 
     /// Whether requests wait now. `taking` is read first: it ends only after `deciding` has begun.
@@ -117,8 +127,8 @@ impl HttpTransport for Seated {
     async fn send(&self, mut request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
         self.start.wait().await;
         let limit = || tokio::time::sleep(swiftly_seerr::MOVE_WAIT);
-        self.start.moved.settle(&mut request, limit).await?;
-        self.net.send(request).await
+        let verdict = self.start.moved.settle(&mut request, limit).await?;
+        verdict.of(self.net.send(request).await)
     }
 }
 
@@ -153,6 +163,10 @@ pub(crate) struct Move {
     account: String,
     plex_token: Option<String>,
     config_key: String,
+    /// The media server is a Swiftly Engine: the session gives way to it.
+    engine: bool,
+    /// The person uses a Seerr account of its own there: only the session itself moves.
+    own_account: bool,
 }
 
 impl Move {
@@ -170,20 +184,29 @@ impl Move {
             Some(Value::Str(s)) => Some(s),
             _ => None,
         };
-        swiftly_seerr::needs_https_move(
-            SeerrMode::from_setting(mode.as_deref()),
-            Some(&account.server),
-            config.as_ref(),
-            &old.address,
-        )
-        .then(|| Move {
+        let mode = SeerrMode::from_setting(mode.as_deref());
+        let (media, config) = (&account.server, config.as_ref());
+        let engine = core.lives_at_engine(&account);
+        // Requests are off there: nothing to go to, and nothing is given up for it.
+        if engine && core.seerr_engine.said() == Some(false) {
+            return None;
+        }
+        let needed = if engine {
+            swiftly_seerr::needs_engine_move(mode, media, config, &old.address)
+        } else {
+            swiftly_seerr::needs_https_move(mode, Some(media), config, &old.address)
+        };
+        needed.then(|| Move {
             core: Arc::clone(core),
+            // The Engine answers with the account itself.
+            own_account: !engine && core.seerr_own_account(&account, &old.address),
             old,
             plex_token: core.plex_account_token(),
             account: account.key,
             media: account.server,
             user: account.name,
             config_key,
+            engine,
         })
     }
 
@@ -196,28 +219,48 @@ impl Move {
             core: Arc::clone(core),
         };
         let config = LiveSeerr::config_of(core);
-        let net = Shared(core.strict_net()?);
+        // The Engine is the account's own server and is asked the way the app always asks it.
+        let net = Shared(if self.engine {
+            Arc::clone(&core.net)
+        } else {
+            core.strict_net()?
+        });
         let deciding = core.seerr_start.moved.begin(&self.old);
-        let end = swiftly_seerr::move_to_https(
-            &net,
-            &NoCookies,
-            &self.media,
-            config.as_ref(),
-            &self.old,
-            &refused,
-            || {
-                // The rule asks only for a Seerr on https, so neither leaves the device over http.
-                if let Some(token) = self.plex_token.clone() {
-                    return Some(SignInKind::Plex { token });
-                }
-                let password = core.seerr_password(&self.media, &self.user)?;
-                Some(SignInKind::Jellyfin {
-                    user: self.user.clone(),
-                    password,
-                })
-            },
-        )
-        .await;
+        // The rule asks only a Seerr on https or the Engine itself, so neither goes anywhere else.
+        let credentials = || {
+            if self.own_account {
+                return None;
+            }
+            if let Some(token) = self.plex_token.clone() {
+                return Some(SignInKind::Plex { token });
+            }
+            let password = core.seerr_password(&self.media, &self.user)?;
+            Some(SignInKind::Jellyfin {
+                user: self.user.clone(),
+                password,
+            })
+        };
+        let end = if self.engine && core.seerr_engine.said() == Some(true) {
+            // The Engine takes the account's own token: nobody signs in there, and the found session goes.
+            MoveEnd::SignInAgain
+        } else if self.engine {
+            swiftly_seerr::move_to_engine(&net, &NoCookies, &self.media, &refused, credentials)
+                .await
+        } else {
+            swiftly_seerr::move_to_https(
+                &net,
+                &NoCookies,
+                &self.media,
+                config.as_ref(),
+                &self.old,
+                &refused,
+                credentials,
+            )
+            .await
+        };
+        if self.engine {
+            core.seerr_start.moved.note_engine_move(&self.media, &end);
+        }
         deciding.end(&end);
         // Another account, a sign-in by hand or a disconnect came in between.
         let (account, stored) = core.seerr_now();
@@ -226,6 +269,10 @@ impl Move {
         }
         let moved = match end {
             MoveEnd::Moved(moved) => moved,
+            // An Engine that has not said whether it has requests takes nothing away.
+            MoveEnd::SignInAgain if self.engine && core.seerr_engine.said() != Some(true) => {
+                return None;
+            }
             MoveEnd::SignInAgain => {
                 core.seerr_drop();
                 return None;
@@ -330,21 +377,49 @@ impl KeyValueStore for Taking {
 /// The app starts or another account becomes active; call it before anything of Seerr is built.
 pub fn start(core: &Arc<Core>) {
     core.seerr_suffix_renew();
+    clear_left_over(core);
+    look(core, true);
+}
+
+/// What an earlier version left of people who signed out goes. At every start, also with nobody signed in.
+pub(crate) fn clear_left_over(core: &Arc<Core>) {
     let (secrets, settings) = (Arc::clone(&core.secrets), Arc::clone(&core.settings));
+    let cache = core.host().cache;
     core.spawn(async move {
         clear_stray_passwords(&secrets, &*settings);
+        if let Some(cache) = cache {
+            crate::sign_out::keep_seerr_answers(&*secrets, &settings, &cache);
+        }
     });
-    look(core, true);
 }
 
 /// Decides about the stored session of the account in front. `fresh`: for a start; without a move nothing waits any more
 /// then. After a sync a move that is still under way goes on.
-fn look(core: &Arc<Core>, fresh: bool) {
+pub(crate) fn look(core: &Arc<Core>, fresh: bool) {
     let _one = core
         .seerr_start
         .looking
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    if core.account_at_engine() && (fresh || core.seerr_engine.said().is_none()) {
+        // A Swiftly Engine first says whether it has requests at all; until then none goes out, not to a Seerr either.
+        let round = core.seerr_start.begin();
+        let opens = Opens(Arc::clone(&core.seerr_start), round);
+        let core = Arc::clone(core);
+        Arc::clone(&core).spawn(async move {
+            let _ = tokio::time::timeout(swiftly_seerr::MOVE_WAIT, core.requests_ask()).await;
+            if !core.seerr_start.runs(round) {
+                return;
+            }
+            match Move::needed(&core) {
+                Some(job) => drop(job.run().await),
+                None => core.seerr_start.used.store(false, Ordering::SeqCst),
+            }
+            drop(opens);
+            LiveSeerr::prove(&core).await;
+        });
+        return;
+    }
     let Some(job) = Move::needed(core) else {
         if fresh {
             core.seerr_start.skip();

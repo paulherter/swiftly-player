@@ -352,10 +352,10 @@ private fun trickplayDetailRead(json: String): TrickplayDetail? = JSONObject(jso
  */
 internal suspend fun episodesPreload(app: SwiftlyApplication, seriesIdentifier: String, seasonIdentifier: String?) {
     try {
-        val series = seriesRead(withContext(Dispatchers.IO) { app.rk.series(seriesIdentifier).await() })
-        app.seriesCache[seriesIdentifier] = series
-        if (series.seasons.isEmpty()) return
-        val season = series.seasons.firstOrNull { it.id == seasonIdentifier } ?: series.seasons.firstOrNull { it.id == series.selected } ?: series.seasons.first()
+        val series = seriesForPlayer(app, seriesIdentifier)
+        val seasons = series.playerSeasons
+        if (seasons.isEmpty()) return
+        val season = seasons.firstOrNull { it.id == seasonIdentifier } ?: seasons.firstOrNull { it.id == series.selected } ?: seasons.first()
         val episodes = episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(seriesIdentifier, season.id).await() })
         app.episodesCache[season.id] = episodes
     } catch (e: CancellationException) { throw e } catch (_: Exception) {}
@@ -428,10 +428,44 @@ class PlayItem(
     }
 
     /** Stop from outside (TV: Home, sleep timer) without waiting for a running stop. */
-    fun halt() = nowOrAfter("Pause") { player.pause() }
+    fun halt() { comeBack.staysStill(); nowOrAfter("Pause") { player.pause() } }
+
+    /** Home paused it ([homePause], TV only): nothing starts the title again until Play. */
+    private var homeHeld = false
+    /** The stream has to be opened again, which waits for Play while [homeHeld]. */
+    private var rebuildOwed = false
+    /**
+     * **A pause that does not come from the picture's own button** (call, headphones, lock screen, dashboard, handing over). Between a break
+     * and the page the engine rests: `isPlaying` is false there although the title goes on once the network is back, so the wish decides.
+     */
+    private fun quiet() { comeBack.staysStill(); if (player.wantsPlay) player.pause() }
+    /** Pause from the lock screen or the dashboard; in a group it stays a request to everyone. */
+    private fun pauseAsked() {
+        when {
+            player.isPlaying -> toggle()
+            inGroup -> { comeBack.staysStill(); if (player.wantsPlay && !midFailed) app.rk.syncPlayPleaseToggle(true) }
+            else -> halt()
+        }
+    }
+    /** Whether sound comes or would come by itself: playing, waiting for data, or paused only by a short loss of the audio focus. */
+    val playsByItself: Boolean get() = player.isPlaying || focusPause || startVeil == PlayerStartVeil.OPENING || (imageFree && !midFailed && player.wantsPlay)
+    /** The app is off the screen (TV only, [screenLeft]). */
+    private var away = false
+    fun screenLeft() { away = true; comeBack.staysStill() }
+    /** Back on the screen: whether the title stands paused because of Home. */
+    fun screenBack(): Boolean { away = false; return homeHeld }
+    /** **Home on TV**: paused until Play. Neither the audio focus nor the network coming back starts it behind the home screen, nor a title still opening. */
+    fun homePause() {
+        homeHeld = true; focusPause = false; focusGate.userChose()
+        // A rebuild on its way waits for Play too: until then nothing is loading.
+        if (restoring) { restoring = false; waitsNetwork = false; rebuildOwed = true }
+        halt()
+    }
 
     /** Play on exactly here (no step back), e.g. after a held-key seek has jumped. */
-    fun playOn() = nowOrAfter("Weiter") { player.play() }
+    fun playOn() = nowOrAfter("Weiter") { playHere() }
+    /** Every way to go on that is not [resume]: a stream owed a new opening gets it now. */
+    private fun playHere() { if (rebuildOwed) midAgain() else player.play() }
 
     var plan by mutableStateOf<PlayPlan?>(null); private set
     /** The top bar's facts (title, meta, episode) from the core's stored copy, there from the first frame; the plan replaces it (`PlayerPage`). */
@@ -447,25 +481,57 @@ class PlayItem(
      */
     var startVeil by mutableStateOf(PlayerStartVeil.OPENING); private set
     private var startedAt = SystemClock.elapsedRealtime()
+    /** When "Erneut versuchen" was pressed for this title, null once a title opens afresh. */
+    private var retriedAt: Long? = null
     private fun startMoves(event: PlayerStartVeilEvent) {
         val next = playerStartVeilStep(startVeil, event)
+        val pressed = retriedAt
+        if (event == PlayerStartVeilEvent.RETRY) retriedAt = SystemClock.elapsedRealtime()
+        else if (next == PlayerStartVeil.FAILED && startVeil != next && pressed != null) {
+            // The refusal can be back within a few frames: the same page stood there again and the button looked dead. The loader shows first.
+            val left = retryLoaderLeft(pressed, SystemClock.elapsedRealtime())
+            if (left > 0) { run.launch { delay(left); if (retriedAt == pressed) startMoves(event) }; return }
+        }
         if (next != startVeil) { AppLog.writeOut("[Player] Start $startVeil -> $next ($event)"); startVeil = next; if (next == PlayerStartVeil.FAILED) screenKeep.failed() }
+        cardsSwitch = cardAfterStart(cardsSwitch, next)
     }
+    private val opening = TitleOpening()
+    /** Counts up when the title is to be opened anew: the player's effect runs [openAndTick] again. */
+    val openTry: Int get() = opening.tries
+    /**
+     * **This device cannot decode the picture and the server gave no conversion.** Both error pages then name that instead of the connection, and
+     * "Erneut versuchen" asks the server for a conversion again: the same file would only be refused once more.
+     */
+    var formatRefused by mutableStateOf(false); private set
     /** "Erneut versuchen": same title, same position, fresh setup (`startNewTry` on Apple). */
     fun startAgain() {
+        // The server gave no plan and the tick never ran: ask again from the beginning ([openAndTick]).
+        if (opening.again()) {
+            AppLog.writeOut("[Player] Öffnen erneut versucht")
+            homeHeld = false; hint = null
+            startMoves(PlayerStartVeilEvent.RETRY)
+            startedAt = SystemClock.elapsedRealtime()
+            return
+        }
         val p = plan ?: return
+        homeHeld = false; rebuildOwed = false
         AppLog.writeOut("[Player] Start erneut versucht")
         startMoves(PlayerStartVeilEvent.RETRY)
         startedAt = SystemClock.elapsedRealtime()
         hint = null
         showsImage[0] = false
+        // The core answers "gone" by its time limit alone, and that limit may be over by now: this start is uncovered by a picture or a running
+        // clock only. Without this a retry that was refused again ended in a black player instead of its page.
+        veilOwed = true
+        if (formatRefused) { run.launch { decoderRetry(position) }; return }
         run.launch { mediaOpen(p.url, position.takeIf { it > 1 }) }
     }
     /** The stream broke off after the first picture and nothing brought it back (iOS `phase == .failed`): the page over the last picture, on every device. */
     var midFailed by mutableStateOf(false); private set
-    /** Playback gave up after the first picture: the page over the last picture. */
-    private fun midGivesUp() {
+    /** Playback gave up after the first picture: the page over the last picture. [comesBack]: it goes on by itself once the server answers. */
+    private fun midGivesUp(comesBack: Boolean) {
         AppLog.writeOut("[Player] Wiedergabe abgerissen bei ${lastGoodPoint.toInt()} s")
+        comeBack.brokeOff(comesBack)
         midFailed = true
         screenKeep.failed()
     }
@@ -477,20 +543,44 @@ class PlayItem(
         if (midFailed) return
         AppLog.writeOut("[Netz] $reason: aufgegeben")
         restoring = false; waitsNetwork = false; pictureMissing = false
+        val wanted = player.wantsPlay
         pictureWait.rest()
         stopNow("aufgegeben")
         running = false; buffers = false
         position = lastGoodPoint
-        midGivesUp()
+        midGivesUp(comesBack = wanted)
+    }
+    private var comeBack = ComeBack()
+    private var serverAsked: kotlinx.coroutines.Job? = null
+    private fun comeBackDue(): Boolean = comeBack.due(
+        if (midFailed) ComeBack.Shown.BROKEN else if (player.isPlaying && !restoring && pictureWait.counts(SystemClock.elapsedRealtime())) ComeBack.Shown.PLAYS
+        else ComeBack.Shown.OTHER, SystemClock.elapsedRealtime() / 1000.0)
+    /** Whether anyone can be looking: behind a locked screen or another app nothing starts by itself, in the small window it does. */
+    private fun watched(): Boolean = (context.activity() as? androidx.lifecycle.LifecycleOwner)?.lifecycle?.currentState
+        ?.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) != false
+    /** Once per tick: **a film whose stream broke off plays on where it was once its server answers again** ([ComeBack], F-651). */
+    private fun comeBackCheck() {
+        val p = plan ?: return
+        if (ended[0] || fromSlab() || !comeBackDue() || !watched() || serverAsked?.isActive == true) return
+        serverAsked = run.launch {
+            val answers = withContext(Dispatchers.IO) { StreamServer.answers(p.url) }
+            // Asked again after the answer: meanwhile the viewer may have paused, closed or pressed the button.
+            if (!answers || ended[0] || switches || plan !== p || !comeBackDue() || !watched()) return@launch
+            comeBack.tried(SystemClock.elapsedRealtime() / 1000.0)
+            AppLog.writeOut("[Player] Server antwortet wieder: der Film läuft von selbst weiter ab ${lastGoodPoint.toInt()} s")
+            midAgain()
+        }
     }
     /** The time that counts while the stream brings nothing: the last picture's, or the jump's. */
-    private val timeHeld: Boolean get() = restoring || midFailed || (imageFree && !fromSlab() && !pictureWait.counts(SystemClock.elapsedRealtime()))
+    private val timeHeld: Boolean get() = restoring || rebuildOwed || midFailed || (imageFree && !fromSlab() && !pictureWait.counts(SystemClock.elapsedRealtime()))
     /** "Erneut versuchen" on that page: loads again at the last good second (iOS `midRetry`). */
     fun midAgain() {
         val p = plan ?: return
+        homeHeld = false; rebuildOwed = false
         AppLog.writeOut("[Player] Wiedergabe erneut versucht ab ${lastGoodPoint.toInt()} s")
         midFailed = false
         hint = null
+        if (formatRefused) { run.launch { decoderRetry(lastGoodPoint) }; return }
         // A download has no stream to watch; for a stream the watch clears it once the clock runs again.
         restoring = !fromSlab()
         end[0] = false
@@ -564,7 +654,9 @@ class PlayItem(
         }
     }
     /** Play pressed while the chain is held: someone is there, the core lets the held episode hand over. */
-    fun playPressed() { if (!chainHeld) return; AppLog.writeOut("[Kette] weiter"); chainHeld = false; app.rk.playbackPresent() }
+    fun playPressed() { if (!chainHeld) return; AppLog.writeOut("[Kette] weiter"); chainHeld = false; hint = null; app.rk.playbackPresent() }
+    /** Play as a wish of its own, not a toggle (the TV's OK and its play key). */
+    fun playWanted() = playAnswered(chainHeld, handOver = ::playPressed, goOn = ::resume)
     fun controlsChanged(opened: Boolean) {
         present()
         overlay = app.rk.controlsChanged(opened)
@@ -776,7 +868,7 @@ class PlayItem(
                 }
                 PlayerEngine.Event.Paused -> { running = false; standstill.rest(SystemClock.elapsedRealtime()); app.rk.runStateReported(false, pointNow()); tickWake.trySend(Unit) }
                 PlayerEngine.Event.Stopped -> running = false
-                PlayerEngine.Event.Frame -> showsImage[0] = true
+                PlayerEngine.Event.Frame -> { showsImage[0] = true; formatRefused = false }
                 is PlayerEngine.Event.Buffering -> buffers = e.percent < 100f
                 // **A dropped connection looks like end of file** (mirrors `stateSwitched` on iOS): if the last
                 // good position is well before the end, it was a dead stream, not the end.
@@ -813,18 +905,21 @@ class PlayItem(
                         // connection (`teardown` below asks the core).
                         ErrorStep.ServerConverts -> {
                             AppLog.writeOut("[Media3] Dekoder lehnt den Titel ab (${code?.name}${if (code?.audio == true) ", Ton" else ""}): neuer Versuch als Umwandlung")
+                            formatRefused = code?.audio != true
                             run.launch { decoderRetry(spot) }
                             return@onEvents
                         }
                         ErrorStep.GiveUp -> {}
                     }
+                    // The conversion was refused as well: still the format, not the connection.
+                    if (pictureRefused(code)) formatRefused = true
                     AppLog.writeOut("[Media3] Fehler ${code?.name ?: "?"}${if (imageFree) "" else " vor dem ersten Bild"}")
                     // A dead stream is rebuilt (`teardown`); otherwise the viewer is told.
                     if (!teardown("Fehler", decoderFailure = code?.decoder == true)) {
                         // Before the first picture the start has failed: the veil says so with a way out.
                         if (!imageFree) startMoves(PlayerStartVeilEvent.ENGINE_ERROR)
                         else if (code?.decoder == true && !code.audio) hint = translated("Dieses Videoformat wird auf diesem Gerät nicht unterstützt.")
-                        else midGivesUp()
+                        else midGivesUp(comesBack = code?.decoder != true && player.wantsPlay)
                     }
                 }
             }
@@ -854,13 +949,14 @@ class PlayItem(
         player.onEvents(null)
         player.detach()
         player.media3Down()
+        StreamForwarder.gemeinsam.letGo(this)
         removed = true
     }
 
     fun installSession() {
         session.setCallback(object : MediaSession.Callback() {
             override fun onPlay() { if (!player.isPlaying) toggle() }
-            override fun onPause() { if (player.isPlaying) toggle() }
+            override fun onPause() { pauseAsked() }
             override fun onSeekTo(pos: Long) { vault(pos / 1000.0) }
             override fun onFastForward() { vault(position + preS) }
             override fun onRewind() { vault(position - backS) }
@@ -870,8 +966,11 @@ class PlayItem(
     }
 
     fun sessionCleanUp() {
-        PlaybackService.from(context)
-        app.mediaToken = null
+        // The next film may be up already (F-614): notification and lock screen are its own then.
+        if (endsMediaSession(app.mediaToken, session.sessionToken)) {
+            PlaybackService.from(context)
+            app.mediaToken = null
+        }
         screenKeep.failed()
         session.isActive = false
         session.release()
@@ -927,6 +1026,8 @@ class PlayItem(
      * (`SwitchAnswer.Switched.paused`): the new stream is loaded and shown, not started. Every other start plays.
      */
     fun launch(new: PlayPlan, since: Double?, paused: Boolean = false) {
+        // The refusal belongs to the plan before: a conversion that loses its connection, or another title, is not told as a format.
+        formatRefused = false
         // Another title takes the picture away from a finger that is still down: the hold ends first.
         holdEnd()
         // Delay: the same title or series keeps it, otherwise null (iOS `episodeApply`).
@@ -941,13 +1042,16 @@ class PlayItem(
         // An offset the viewer set for this title wins over the one carried over from the same series.
         app.rk.menuOffsetRemembered(app.store.rememberValue(UT_OFFSET_JE_TITLE) ?: "{}", new.itemId)?.let { subtitleDelay = it.toInt() }
         plan = new
+        // [homeHeld] stays: a title whose answer comes after Home is loaded and waits for Play.
+        rebuildOwed = false
         // What the core chose, for the live matrix and the Technik view's source (no address: it carries the token).
         AppLog.writeOut("[Plan] ${new.itemId} ${new.method} dv=${new.dolbyVision} hls=${new.url.contains(".m3u8")} from=${since ?: 0.0}")
         run.launch { trickplayLoad() }
         run.launch { chapterLoad() }
         imageFree = false
-        startVeil = PlayerStartVeil.OPENING
+        startVeil = PlayerStartVeil.OPENING; retriedAt = null
         midFailed = false
+        serverAsked?.cancel(); comeBack = ComeBack()
         pictureWait.newTitle(); pictureMissing = false
         startedAt = SystemClock.elapsedRealtime()
         showsImage[0] = false
@@ -993,6 +1097,7 @@ class PlayItem(
         filesPrepare()
         // Behind a proxy, the forwarder (OkHttp) fetches the stream with the user's own headers.
         // Without headers the URL stays as it is.
+        StreamForwarder.gemeinsam.hold(this)
         val address = StreamForwarder.gemeinsam.address(url)
         if (address != url) AppLog.writeOut("[Player] Strom ueber den Weiterleiter")
         // On the side, without waiting: how the device reaches the server. Log only (`NetworkProbe`).
@@ -1017,7 +1122,7 @@ class PlayItem(
             (if (dv7NoDecoder) " · das Gerät hat keinen Profil-7-Dekoder" else if (dvNoDecoder) " · das Gerät hat keinen Dolby-Vision-Dekoder" else if (dvFirstFrameFailed) " · kein Bild mit Dolby Vision" else ""))
         player.media3Configure(retryPassthrough ?: app.settings.passthrough, dvOff, app.settings.bufferLevel, app.settings.multiChannelAudio)
         player.openMedia3(address, since, subtitles, subtitleFormats)
-        if (paused) player.pause() else player.play()
+        if (paused || homeHeld) player.pause() else player.play()
         // The speed the viewer set (shown in the UI) goes on now.
         if (tempo != 1f) player.rateSet(tempo)
     }
@@ -1062,7 +1167,7 @@ class PlayItem(
         ended[0] = true
         watchedReport(spot)
         app.playbackEnd(spot)
-        nowOrAfter("Pause") { if (player.isPlaying) player.pause() }
+        nowOrAfter("Pause") { quiet() }
         val ok = Handoff.handIn(app, context, videoArea, target, plan, Motion.reduced(context)) {
             stopNow("Abgabe")
             close()
@@ -1079,10 +1184,10 @@ class PlayItem(
     suspend fun handOver(target: PlayOutputChoice, close: () -> Unit) {
         if (givesOff) return
         val spot = pointNow()
-        val wasRunning = player.isPlaying
-        nowOrAfter("Pause") { if (player.isPlaying) player.pause() }
+        val wasRunning = player.wantsPlay && !midFailed
+        nowOrAfter("Pause") { quiet() }
         if (!app.playOnHandOver(target, spot)) {
-            if (wasRunning) nowOrAfter("Weiter") { if (!player.isPlaying) player.play() }
+            if (wasRunning) nowOrAfter("Weiter") { if (!player.isPlaying) playHere() }
             return
         }
         if (!handIn(target.name, close)) finish(close)
@@ -1114,6 +1219,9 @@ class PlayItem(
         stopNow("Schliessen")
         close()
     }
+
+    /** Bumps when another episode took over without the card: the TV player brings its controls up (tvOS `wakeControls`). */
+    var switchedCount by mutableIntStateOf(0); private set
 
     suspend fun nextEpisode(fromCard: Boolean = false) = changeTo("", "Nächste Folge konnte nicht geladen werden.", fromCard = fromCard)
 
@@ -1208,12 +1316,17 @@ class PlayItem(
      * the player opens it at the same position. Without a transcode (the server cannot or may not) or after a second
      * refusal the start fails as it would have: the veil offers the way out.
      */
+    private var refusedTitle: String? = null
     private suspend fun decoderRetry(at: Double) {
         if (switches || ended[0]) return
         switches = true
         val spot = at.coerceAtLeast(0.0)
         try {
-            val answer = SwitchAnswer.read(withContext(Dispatchers.IO) { app.rk.decoderRetry(spot).await() })
+            // Once per title the core turns a refusal into a conversion; after that it knows the title as refused and a new plan asks for one again.
+            val answer = SwitchAnswer.read(withContext(Dispatchers.IO) {
+                (if (refusedTitle == plan?.itemId) app.rk.qualitySwitch(spot) else app.rk.decoderRetry(spot)).await()
+            })
+            refusedTitle = plan?.itemId
             app.toStop(answer.pending)
             app.logWrite()
             val new = (answer as? SwitchAnswer.Switched)?.plan?.let { playPlanRead(it) }
@@ -1226,7 +1339,7 @@ class PlayItem(
                 AppLog.writeOut("[Media3] Kein Umwandlungsplan: ${if (imageFree) "Wiedergabe" else "Start"} scheitert")
                 if (!ended[0]) {
                     if (!imageFree) startMoves(PlayerStartVeilEvent.ENGINE_ERROR)
-                    else midGivesUp()
+                    else midGivesUp(comesBack = false)
                 }
             }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -1263,6 +1376,8 @@ class PlayItem(
     private suspend fun changeTo(id: String, failure: String, since: Double? = null, fromCard: Boolean = false) {
         if (switches || ended[0]) return
         switches = true
+        // Chosen on the screen it plays; a card that ran out behind the home screen waits for Play.
+        homeHeld = away
         // **From the card: it zooms to the full picture** and covers the change. Not in a group, not for a
         // freely chosen episode. The swap happens only once it covers the picture (`swap`).
         val episode = plan?.nextEpisode
@@ -1290,6 +1405,7 @@ class PlayItem(
                     if (new != null && !ended[0]) {
                         stopNow("Folgenwechsel")
                         launch(playPlanRead(new), since)
+                        if (cardsSwitch == null) switchedCount++
                         cardsSwitch?.let { AppLog.writeOut("[Karte] Tausch nach ${SystemClock.elapsedRealtime() - it.beginning} ms") }
                     } else if (new == null && !ended[0]) {
                         // The core already moved on to the new title; without its plan the old file would keep
@@ -1447,8 +1563,9 @@ class PlayItem(
             .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener { art ->
                 when (art) {
-                    AudioManager.AUDIOFOCUS_LOSS -> { focusPause = false; focusGate.userChose(); nowOrAfter("Pause") { if (player.isPlaying) player.pause() } }
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (playerFree && player.isPlaying) {
+                    AudioManager.AUDIOFOCUS_LOSS -> { focusPause = false; focusGate.userChose(); nowOrAfter("Pause") { quiet() } }
+                    // A call while the page "Verbindung unterbrochen" stands: the film does not start into it.
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (midFailed) comeBack.staysStill() else if (playerFree && player.wantsPlay) {
                         focusPause = true
                         focusGate.enteredBackground(true, false, false, de.paulherter.swiftly.rustcore.lifecycleWallNow())
                         player.pause()
@@ -1456,7 +1573,7 @@ class PlayItem(
                     AudioManager.AUDIOFOCUS_GAIN -> if (focusPause) {
                         focusPause = false
                         val answer = focusGate.returned(de.paulherter.swiftly.rustcore.lifecycleWallNow())
-                        if (answer is de.paulherter.swiftly.rustcore.LifecycleDecision.Play) nowOrAfter("Weiter") { if (!player.isPlaying) player.play() }
+                        if (answer is de.paulherter.swiftly.rustcore.LifecycleDecision.Play) nowOrAfter("Weiter") { if (!player.isPlaying) playHere() }
                     }
                 }
                 AppLog.writeOut("[Ton] Audiofokus ${focusName(art)}")
@@ -1481,7 +1598,7 @@ class PlayItem(
             if (i?.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
             AppLog.writeOut("[Ton] Ausgang weg, angehalten")
             focusPause = false
-            nowOrAfter("Pause") { if (player.isPlaying) player.pause() }
+            nowOrAfter("Pause") { quiet() }
         }
     }
     private var headerListenerSignedIn = false
@@ -1626,6 +1743,8 @@ class PlayItem(
     private fun newConnect(reason: String) {
         val p = plan ?: return
         if (ended[0] || switches || midFailed || fromSlab() || lastGoodPoint <= 1) return
+        // Paused, by Home or by the viewer: opened again with Play, never by the network alone.
+        if (homeHeld || !player.wantsPlay) { restoring = false; waitsNetwork = false; rebuildOwed = true; AppLog.writeOut("[Netz] $reason, wartet auf Play"); return }
         // Already here: the UI says what is going on, and the tick holds the good position.
         restoring = true
         if (!networkReachable) {
@@ -1706,8 +1825,7 @@ class PlayItem(
         if (!running) {
             val held = chainHeld
             playPressed()
-            // The held chain's Play hands over to the next episode (the core's next tick); VLC must not replay the ended one.
-            if (held) { hint = null; return }
+            if (held) return // see [playAnswered]
         }
         // In a group the button only flips when the command comes back, then for everyone at the same time.
         if (inGroup) { app.rk.syncPlayPleaseToggle(running); return }
@@ -1723,6 +1841,10 @@ class PlayItem(
      * start position is not set yet) and not in a group.
      */
     fun resume() {
+        // Held before its first picture: the start gets its full time again.
+        if (homeHeld && !imageFree) startedAt = SystemClock.elapsedRealtime()
+        homeHeld = false
+        if (rebuildOwed) { midAgain(); return }
         // At the end of the film Play starts it over (iOS `CorePlaybackBackend.resume`: `if ended { reload(at: 0) }`); Media3 stands
         // in STATE_ENDED there and a plain play() does nothing.
         FilmEnd.playFrom(end[0])?.let { start ->
@@ -2058,7 +2180,7 @@ class PlayItem(
             val o = JSONObject(raw)
             when (o.optString("art")) {
                 // libVLC: `play()` and `pause()` set the state, they do not toggle.
-                "weiter" -> nowOrAfter("Weiter") { player.play() }
+                "weiter" -> nowOrAfter("Weiter") { playHere() }
                 "anhalten" -> halt()
                 "springen" -> jumpReally(o.optDouble("wert", position))
                 // The group watches something else: switch in the open player, from the group's position.
@@ -2081,7 +2203,7 @@ class PlayItem(
         // The tick reports "ready" only when the picture is up.
         mark = runCatching { withContext(Dispatchers.IO) { app.rk.syncPlayConnect(wish.id).await() } }.getOrDefault(0L)
         if (mark > 0) run.launch { stepRun(mark) }
-        try {
+        val opened = opening.run({ startMoves(PlayerStartVeilEvent.ENGINE_ERROR) }) {
             // **Disk before any server**; in flight mode a timeout would wait otherwise.
             val slab = app.downloads.file(wish.id)
             val entries = app.downloads.entries(wish.id)
@@ -2096,10 +2218,8 @@ class PlayItem(
             // Rebuilt after process death: the core's chain holds (no automatic episode), and the title waits for the viewer.
             if (startsPaused(wish)) app.rk.playbackScreenLost()
             launch(playPlanRead(answer), wish.since, paused = startsPaused(wish))
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {
-            hint = translated("Die Folge konnte nicht geladen werden.")
-            return
         }
+        if (!opened) return
         var onlyTime = false
         val closeState = app.playerClose.intValue
         while (true) {
@@ -2126,7 +2246,7 @@ class PlayItem(
                 for (i in 0 until a.length()) {
                     val b = a.getJSONObject(i)
                     when (b.optString("art")) {
-                        "pause" -> if (player.isPlaying) toggle()
+                        "pause" -> pauseAsked()
                         "weiter" -> if (!player.isPlaying) toggle()
                         "umschalten" -> toggle()
                         // **Another device takes over** (the notice came shortly before): the picture leaves as a card
@@ -2148,6 +2268,7 @@ class PlayItem(
             // During the change the tick is silent; the old stream's time would already belong to the new episode.
             if (switches) { sharedReport(wish); continue }
             if (!pictureCheck() && !firstFrameCheck()) streamCheck()
+            comeBackCheck()
             delayCatchUp()
             val length = (player.length / 1000.0).coerceAtLeast(0.0)
             // During the rebuild the last good position, not VLC's time: after a drop that jumps to the end.
@@ -2157,7 +2278,7 @@ class PlayItem(
             val answer = JSONObject(app.rk.playbackTick(
                 if (timeHeld) maxOf(length, duration) else length, reported, showsImage[0], player.isPlaying,
                 player.audioTracksCount > 0, atPush, app.settings.introOutroAutomatic))
-            if (startVeil == PlayerStartVeil.OPENING && !imageFree && cardsSwitch == null &&
+            if (startVeil == PlayerStartVeil.OPENING && !imageFree && !homeHeld &&
                 SystemClock.elapsedRealtime() - startedAt > playerStartTimeoutSeconds() * 1000)
                 startMoves(PlayerStartVeilEvent.TIMED_OUT)
             val answered = answer.optBoolean("ladeschirmWeg")
@@ -2185,10 +2306,11 @@ class PlayItem(
             if (!atPush && answer.has("position")) position = answer.getDouble("position")
             // A file whose header has no length (a cue-less MKV) reports none: the core's answer then carries the item's known runtime.
             if (!(restoring || midFailed) || length > 0) duration = if (length > 0) length else answer.optDouble("dauer", 0.0).takeIf { it > 0 } ?: length
-            tickPace = answer.optLong("tickMs", 250L).coerceIn(250L, 10_000L)
+            // On the page "Verbindung unterbrochen" the server is looked for: no slow tick there.
+            tickPace = if (midFailed) 250L else answer.optLong("tickMs", 250L).coerceIn(250L, 10_000L)
             // Paused for the core's idle timeout: the media foreground service ends (it returns on play).
             if (answer.optBoolean("idle")) PlaybackService.from(context)
-            if (imageFree && position > 0) app.playPoint = PlayRequest(plan?.itemId ?: wish.id, position, if ((plan?.itemId ?: wish.id) == wish.id) wish.sourceID else "")
+            if (imageFree && position > 0 && !ended[0]) app.playSlot.playing(wish, PlayRequest(plan?.itemId ?: wish.id, position, if ((plan?.itemId ?: wish.id) == wish.id) wish.sourceID else ""))
             sessionReport()
             // If the card was up, it zooms into the picture on expiry (`toNextEpisode(fromCard: cardBefore)`).
             val cardBefore = overlay == CoreWords.Einblendung.CARD
@@ -2357,7 +2479,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
     BackHandler(enabled = menuSession.kind != null) { menuSession.close() }
 
     // Open, then the tick.
-    LaunchedEffect(wish) { if (wish != null) mediaWork.openAndTick(wish, close) }
+    LaunchedEffect(wish, mediaWork.openTry) { if (wish != null) mediaWork.openAndTick(wish, close) }
     // **Display rate to the film, at most 60 Hz** (`PlayerEngine.displayRateKeep`). Once a second: cheap when
     // nothing changed, and it catches a rebuilt surface (small window, episode change).
     LaunchedEffect(wish) {
@@ -2741,7 +2863,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
                         secondQuietButton = if (liveFailure is de.paulherter.swiftly.rustcore.LiveTuneFailure.TunerBusy && liveFailure.canEnd && other != null)
                             translated("Anderen Stream beenden") to { live.endOtherSession(other.sessionId) } else null)
                 } else if (mediaWork.startVeil == PlayerStartVeil.FAILED) {
-                    val failure = remember { playerStartFailure() }
+                    val failure = remember { playerFailureWords(playerStartFailure(), mediaWork.formatRefused) }
                     PlayerErrorPage(translated(failure.header), translated(failure.text),
                         primaryButton = translated(failure.primary) to { mediaWork.startAgain() },
                         quietButton = translated(failure.quiet) to { mediaWork.finish(close) })
@@ -2768,7 +2890,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
 
         // **The stream broke off** (iOS `midFailure`): the start's error page with the core's words for it, over the dimmed last picture.
         PlayerFade(!isLive && mediaWork.midFailed && !smallWindow, SwiftlyMotion.Role.Select) {
-            val failure = remember { playerMidFailure() }
+            val failure = remember { playerFailureWords(playerMidFailure(), mediaWork.formatRefused) }
             Box(Modifier.fillMaxSize().drawBehind { drawPlayerVeil(1f, 200.dp.toPx(), 260.dp.toPx()) }) {
                 PlayerErrorPage(translated(failure.header), translated(failure.text),
                     primaryButton = translated(failure.primary) to { mediaWork.midAgain() },
@@ -2861,7 +2983,9 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
                 val footShown by remember { derivedStateOf { controlsCoverage > 0.002f } }
                 Column(Modifier.fillMaxWidth().graphicsLayer { alpha = controlsCoverage.coerceIn(0f, 1f) }) {
                     // The timeline first, the pills under it (iOS `footer`: `titleFooter`, then `buttonRow`).
-                    if (isLive) Box(Modifier.fillMaxWidth().height(PlayerMetric.bar).measureControlsTop(barTop)) {
+                    // The live row is as tall as its two lines: held at the bar's height, the line about what comes next squeezed the times down
+                    // onto the pills (iOS `liveFooter` has no height of its own either).
+                    if (isLive) Box(Modifier.fillMaxWidth().heightIn(min = PlayerMetric.bar).measureControlsTop(barTop)) {
                         // Live: no timeline to grab; the programme's range, how far it is and the time left (the core's channel row).
                         if (footShown) LiveTimeRow(liveRow)
                     } else Box(Modifier.fillMaxWidth().height(PlayerMetric.bar).measureControlsTop(barTop).padding(horizontal = PlayerMetric.page)) {
@@ -2983,7 +3107,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         }
 
         // "Problem melden" only where Seerr offers it (the core's title menu rule: a connection and the right to report).
-        val reportOffered by produceState(false, app.seerrStored()) { value = !isLive && seerrReportEntry(app) != null }
+        val reportOffered by produceState(false, app.seerrAccess()) { value = !isLive && seerrReportEntry(app) != null }
         // **The menus**: the core builds every level; the box hangs from the button that opened it.
         val menusNow = { if (live != null) liveMenus(app, live, handOver) else playerMenus(app, mediaWork, menuSession, handOver, seasonList, seasonShown) }
         val menuPress: (de.paulherter.swiftly.rustcore.PlayerMenuAction) -> Unit = { a -> if (live != null) livePress(app, live, handOver, a) else playerMenuPress(app, mediaWork, menuSession, run, close, handOver, { seasonChosen = it }, { unfoldLayer("suche") },
@@ -3266,8 +3390,8 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
     fun matching(list: List<Season>, remembered: String?) =
         list.firstOrNull { it.id == seasonIdentifier }?.id ?: list.firstOrNull { it.id == remembered }?.id ?: list.firstOrNull()?.id
     val preloaded = remember(seriesIdentifier) { app.seriesCache[seriesIdentifier] }
-    var seasons by remember(seriesIdentifier) { mutableStateOf(preloaded?.seasons.orEmpty()) }
-    var selected by remember(seriesIdentifier) { mutableStateOf(preloaded?.let { matching(it.seasons, it.selected) }) }
+    var seasons by remember(seriesIdentifier) { mutableStateOf(preloaded?.playerSeasons.orEmpty()) }
+    var selected by remember(seriesIdentifier) { mutableStateOf(preloaded?.let { matching(it.playerSeasons, it.selected) }) }
     // The rows by season, and the season whose row stands: a chosen season keeps the old row until its episodes are there. `null` until
     // the first row, which stands at once; only a change of season fades over.
     val rows = remember(seriesIdentifier) { mutableStateMapOf<String, List<Episode>>() }
@@ -3287,18 +3411,23 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 
-    LaunchedEffect(seriesIdentifier) {
-        if (!hasEpisodes) return@LaunchedEffect
+    /** The server gave no list this time; what shows is an earlier one, and the layer asks again. */
+    var seasonsMissing by remember(seriesIdentifier) { mutableStateOf(false) }
+    suspend fun load() {
         try {
-            val s = seriesRead(withContext(Dispatchers.IO) { app.rk.series(seriesIdentifier).await() })
-            app.seriesCache[seriesIdentifier] = s
-            seasons = s.seasons
+            val s = seriesForPlayer(app, seriesIdentifier)
+            seasons = s.playerSeasons; seasonsMissing = s.seasonsMissing
             if (selected == null || seasons.none { it.id == selected }) selected = matching(seasons, s.selected)
-            val g = selected ?: return@LaunchedEffect
+            val g = selected ?: return
             if (rows[g].isNullOrEmpty()) playerStrip(app.episodesCache[g])?.takeIf { it.isNotEmpty() }?.let { show(g, it) }
             val f = episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, g).await() })
             if (selected == g) show(g, f)
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+    }
+    LaunchedEffect(seriesIdentifier) {
+        if (!hasEpisodes) return@LaunchedEffect
+        load()
+        for (wait in seasonsAskedAgain) { if (seasons.isNotEmpty() && !seasonsMissing) break; delay(wait); load() }
     }
 
     LaunchedEffect(seasons, selected) { onSeasons(seasons, selected) }
@@ -3686,6 +3815,9 @@ internal fun PlayerHintLine(hint: String?, modifier: Modifier = Modifier, alpha:
              modifier = modifier.fillMaxWidth().padding(horizontal = PlayerMetric.page).graphicsLayer { this.alpha = alpha() })
     }
 }
+
+/** The held chain's Play hands over to the next episode (the core's next tick); VLC must not replay the ended one. */
+internal fun playAnswered(chainHeld: Boolean, handOver: () -> Unit, goOn: () -> Unit) { if (chainHeld) handOver() else goOn() }
 
 /** Whether the controls (and so the hint line) are up: the held chain ("Schaust du noch?") keeps them up until Play. */
 internal fun controlsUpFor(visible: Boolean, chainHeld: Boolean): Boolean = visible || chainHeld

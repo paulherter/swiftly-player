@@ -54,11 +54,14 @@ struct MoodLoader<ContentBody: View>: View {
                 if alreadyPresent != tones { tones = alreadyPresent }
                 return
             }
-            let new = await ImageTone.shared.tones(for: url)
+            var new = await ImageTone.shared.tones(for: url)
             guard !Task.isCancelled else { return }
+            // The picture did not load: its BlurHash keeps the colour.
+            if new.isEmpty, ImageTone.shared.remembered(for: url) == nil { new = ImageTone.tones(blurHash: blurHash) }
+            let arrived = new
             // A screen-high gradient that fades in costs the page sliding in some frames (Mac: `InTravel`);
             // it comes when the page has settled.
-            InTravel.land { withAnimation(arrivalFades ? Self.reveal : nil) { tones = new } }
+            InTravel.land { withAnimation(arrivalFades ? Self.reveal : nil) { tones = arrived } }
         }
     }
 }

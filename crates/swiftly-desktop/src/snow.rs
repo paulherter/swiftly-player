@@ -15,8 +15,9 @@ const STEP: f64 = 1000. / 60.;
 /// The moment of the snow's clock the still picture (reduced motion) shows.
 const STILL: f64 = 4.0;
 
+/// The snow of one window.
 #[derive(Default)]
-pub(crate) struct Snow {
+pub struct Snow {
     /// Seconds the snow has fallen while shown.
     clock: f64,
     /// The app time (ms) of the last frame while running; `None` after a pause, so the paused time never counts.
@@ -71,10 +72,11 @@ fn draw(list: &mut DrawList, f: &SnowFlake, x: f32, y: f32, turn: f32) {
 
 impl Snow {
     /// Holds the clock: the next frame goes on from the same place.
-    pub(crate) fn pause(&mut self) {
+    pub fn pause(&mut self) {
         self.last = None;
     }
-    pub(crate) fn focus(&mut self, focused: bool) {
+    /// The window came to the front or left it: behind others the snow stands.
+    pub fn focus(&mut self, focused: bool) {
         self.background = !focused;
         self.pause();
     }
@@ -82,25 +84,38 @@ impl Snow {
     /// keeps the call sites.
     pub(crate) fn moved(&mut self, _now: f64) {}
     /// Reduced motion: one still snow picture instead of none.
-    pub(crate) fn set_still(&mut self, still: bool) {
+    pub fn set_still(&mut self, still: bool) {
         if still != self.still {
             self.still = still;
             self.pause();
         }
     }
-    pub(crate) fn wake(&self, now: f64) -> Option<f64> {
+    /// When the next picture is due; `None` while the snow stands or is not shown.
+    pub fn wake(&self, now: f64) -> Option<f64> {
         self.last
             .filter(|_| !self.background && !self.still)
             .map(|_| now + STEP)
     }
 
     /// Draws the two layers into `list`, a page and its ground. Returns the quads of the page between them.
-    pub(crate) fn paint(&mut self, list: &mut DrawList, left: f32, now: f64) -> Range<usize> {
+    pub fn paint(&mut self, list: &mut DrawList, left: f32, now: f64) -> Range<usize> {
+        self.paint_under(list, left, usize::MAX, now)
+    }
+
+    /// [`Snow::paint`] for a list that goes on over the page: the first `page` quads are the page and its ground, and the
+    /// ones after them (a player, a menu) lie over both layers.
+    pub fn paint_under(
+        &mut self,
+        list: &mut DrawList,
+        left: f32,
+        page: usize,
+        now: f64,
+    ) -> Range<usize> {
         let width = list.width() - left;
         let floor = list.height().min(SNOW_REACH);
         if width <= 0. || floor <= 0. {
             self.pause();
-            return 0..list.quads().len();
+            return 0..page.min(list.quads().len());
         }
         if !self.background && !self.still {
             if let Some(last) = self.last {
@@ -117,6 +132,7 @@ impl Snow {
             .filter(|(_, _, y, _)| *y < floor)
             .collect();
         let before = list.quads().len();
+        let page = page.clamp(before.min(1), before);
         list.push_clip(Rect::new(left, 0., width, floor));
         for (f, x, y, turn) in flakes.iter().filter(|f| !f.0.crystal) {
             draw(list, f, *x, *y, *turn);
@@ -126,12 +142,15 @@ impl Snow {
         // The page's root background is the first quad. The flakes behind go under all children; the crystals in front
         // (below) stay at the end, over the content.
         list.quads_mut()[before.min(1)..].rotate_right(added);
-        let content = before.min(1) + added..before + added;
+        let content = before.min(1) + added..page + added;
+        let behind = list.quads().len();
         list.push_clip(Rect::new(left, 0., width, floor));
         for (f, x, y, turn) in flakes.iter().filter(|f| f.0.crystal) {
             draw(list, f, *x, *y, *turn);
         }
         list.pop_clip();
+        let added = list.quads().len() - behind;
+        list.quads_mut()[content.end..].rotate_right(added);
         content
     }
 }
@@ -171,6 +190,22 @@ mod tests {
                 .filter(|q| q.kind != QuadKind::Image)
                 .all(|q| q.clip == [220., 0., 1200., 600.])
         );
+    }
+
+    #[test]
+    fn what_lies_over_the_page_lies_over_both_layers() {
+        let mut snow = Snow::default();
+        let mut list = DrawList::new(1200., 900., 1.);
+        let frame = Rect::new(0., 0., 1200., 900.);
+        list.fill(frame, Color::WHITE, 0.);
+        list.image(frame, [0., 0., 1., 1.], Color::WHITE, 0.);
+        list.fill(Rect::new(300., 800., 600., 80.), Color::WHITE, 40.);
+        let content = snow.paint_under(&mut list, 220., 2, 4_000.);
+        let q = list.quads();
+        assert_eq!(content.len(), 1);
+        assert_eq!(q[content.start].kind, QuadKind::Image);
+        assert!(q.len() > content.end + 1, "crystals over the page");
+        assert_eq!(q[q.len() - 1].rect.w, 600., "the player over all of it");
     }
 
     fn frame(snow: &mut Snow, width: f32, left: f32, now: f64) -> Vec<[f32; 2]> {

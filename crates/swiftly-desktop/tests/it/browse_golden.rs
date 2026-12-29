@@ -14,11 +14,13 @@ use swiftly_ui::{Cx, Dir, Env, Idiom, NavKey};
 use swiftly_vm::{LibraryIntent, LibraryStatus, SearchKind, SearchStatus};
 
 const FRAME_MS: f64 = 1000.0 / 60.0;
-// The goldens are written on Linux. Other systems may differ: 12 levels (seen: up to 10 from font hinting). On macOS the
+// The goldens are written on Linux; other systems than macOS allow 2 levels. On macOS the
 // icon edges rounded through the system libm differ by a few pixels (measured 2026-11-13: 0.003-0.007 % of the pixels,
 // up to 10 levels), so there a difference above 2 levels may touch at most 0.05 % of the pixels and none may exceed 16
 // levels (a real layout change moves far more pixels and fails; see `forms_golden`).
-const TOLERANCE: u8 = if cfg!(target_os = "macos") { 16 } else { 12 };
+const TOLERANCE: u8 = if cfg!(target_os = "macos") { 16 } else { 2 };
+/// Two pictures that must differ do so by more than this many levels.
+const MOVED: u8 = 12;
 const MAC_PIXEL_SHARE: f64 = 0.0005;
 
 struct Form {
@@ -140,10 +142,7 @@ mod lib_t {
         }
         let scrolled = shot_by(&mut s, &mut now, 100.0);
         check(&format!("library_{}_scrolled", f.name), &scrolled);
-        assert!(
-            scrolled.diff(&rest).0 > TOLERANCE,
-            "the grid did not scroll"
-        );
+        assert!(scrolled.diff(&rest).0 > MOVED, "the grid did not scroll");
         // menus
         let mut m = screen(f, &Kind::Movies, Scenario::Ready);
         let mut t = 0.0;

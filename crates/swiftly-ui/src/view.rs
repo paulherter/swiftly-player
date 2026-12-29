@@ -210,6 +210,10 @@ pub enum Paint {
         /// End in turns (0..1).
         to: f32,
     },
+    /// Upright lines with round ends whose lengths a clock of the app changes from picture to picture, without a new tree.
+    Lines(Rc<crate::lines::Lines>),
+    /// Draws nothing: notes how many quads lie under this place, so that the app can put quads of its own between two layers.
+    Here(Rc<std::cell::Cell<Option<usize>>>),
     /// An analytic shadow of the node's rounded rectangle.
     Shadow {
         /// Shadow parameters.
@@ -431,8 +435,12 @@ pub struct Node {
     pub clip_radius: f32,
     /// Fade pictures and their ground toward the left and bottom of this frame.
     pub fade_top_right: bool,
+    /// A layer over the whole window ([`Node::over_window`]).
+    pub over_window: bool,
     /// A vertical scroll view whose ends run out into the ground it lies on ([`Node::scroll_fade`]).
     pub scroll_fade: Option<ScrollFade>,
+    /// A rail that runs out before its right end ([`Node::rail_end`]).
+    pub rail_end: f32,
     /// Target opacity; changes animate with [`Node::motion`].
     pub opacity: f32,
     /// Target scale about the centre; changes animate with [`Node::motion`].
@@ -449,6 +457,8 @@ pub struct Node {
     pub interact: crate::interact::Interact,
     /// Pivot of `scale` in the node's unit square; `None` is the centre. A panel grows out of the corner at its button.
     pub scale_anchor: Option<(f32, f32)>,
+    /// Turn in degrees clockwise and its pivot in the node's unit square, animated with `motion` ([`Node::turned`]).
+    pub turn: Option<(f32, (f32, f32))>,
     /// How the node takes part in a fade over a dark veil.
     pub fade_role: FadeRole,
     /// Scale and opacity a node starts from when it first appears; it animates to its declared values with `motion`.
@@ -500,7 +510,9 @@ impl Node {
             clip: false,
             clip_radius: 0.0,
             fade_top_right: false,
+            over_window: false,
             scroll_fade: None,
+            rail_end: 0.0,
             opacity: 1.0,
             scale: 1.0,
             motion: Motion::Instant,
@@ -509,6 +521,7 @@ impl Node {
             scope: None,
             interact: crate::interact::Interact::default(),
             scale_anchor: None,
+            turn: None,
             fade_role: FadeRole::Plain,
             appear: None,
             exit: None,
@@ -882,6 +895,15 @@ impl Node {
         self
     }
 
+    /// Turned by `degrees` clockwise about the point `(ax, ay)` of the node's unit square (it may lie outside), SwiftUI's
+    /// `rotationEffect`. A new angle is reached with the node's motion. Only the picture turns: clips, frosted glass and
+    /// the place for clicks stay upright.
+    #[must_use]
+    pub fn turned(mut self, degrees: f32, ax: f32, ay: f32) -> Node {
+        self.turn = Some((degrees, (ax, ay)));
+        self
+    }
+
     /// How the node's opacity acts while controls and their dark veil fade together ([`FadeRole`]).
     #[must_use]
     pub fn fade_role(mut self, role: FadeRole) -> Node {
@@ -893,6 +915,14 @@ impl Node {
     #[must_use]
     pub fn appear_from(mut self, scale: f32, opacity: f32) -> Node {
         self.appear = Some((scale, opacity));
+        self
+    }
+
+    /// A layer over the whole window: an open menu or a sheet. What the window draws once over all its pages (the top row) goes
+    /// below it, and clicks belong to the layer (`DrawList::holds_window`).
+    #[must_use]
+    pub fn over_window(mut self) -> Node {
+        self.over_window = true;
         self
     }
 
@@ -949,6 +979,14 @@ impl Node {
     #[must_use]
     pub fn scroll_fade(mut self, fade: ScrollFade) -> Node {
         self.scroll_fade = Some(fade);
+        self
+    }
+
+    /// A horizontal rail runs out over its last `depth` points instead of being cut there, pixel by pixel and over any ground
+    /// (`WideRailEnd` on the Mac).
+    #[must_use]
+    pub fn rail_end(mut self, depth: f32) -> Node {
+        self.rail_end = depth;
         self
     }
 
@@ -1020,6 +1058,13 @@ impl Node {
         }
         self
     }
+    /// Nothing in this subtree gets smaller while it is held, whatever its press style: colours, surfaces, hover, focus and taps
+    /// stay as they are. For an app whose design has no press scale: it wraps its whole window once.
+    #[must_use]
+    pub fn without_press_scale(mut self) -> Node {
+        self.interact.press_still = true;
+        self
+    }
     /// A surface behind the node that fades in with hover, keyboard focus, a pressed `Row` and the selected state: the
     /// Mac's white 6 % `hoverArea`.
     #[must_use]
@@ -1059,6 +1104,13 @@ impl Node {
     #[must_use]
     pub fn hoverable(mut self) -> Node {
         self.interact.hoverable = true;
+        self
+    }
+    /// Fades in (`true`) or out (`false`) with the pointer on the nearest node above that tracks it. Only the picture changes,
+    /// the tree stays: a row of covers under a moving pointer costs no new layout. A click goes to it either way.
+    #[must_use]
+    pub fn under_pointer(mut self, shows: bool) -> Node {
+        self.interact.under_pointer = Some(shows);
         self
     }
     /// Animates the hover amount with `motion` instead of `feel::hover()`.

@@ -33,7 +33,7 @@ private struct TVGiftPresentation: ViewModifier {
     let model: AppModel
     @Bindable private var flow = GiftFlow.shared
 
-    private var blocked: Bool { model.playerOpen || SupportModel.shared.presented || flow.pagesAboveStart > 0 }
+    private var blocked: Bool { flow.blocked(model) }
 
     func body(content: Content) -> some View {
         content
@@ -231,7 +231,7 @@ private struct TVWhatsNew: View {
                 .padding(SwiftlyTokens.TV.Spacing.md)
                 .frame(maxWidth: 1100)
                 .background(Theme.groupsArea,
-                            in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: SwiftlyTVLook.card, style: .continuous))
                 .padding(.top, SwiftlyTokens.TV.Spacing.lg)
                 .accessibilityElement(children: .combine)
             }
@@ -257,7 +257,7 @@ private struct TVWhatsNew: View {
     private func row(_ item: WhatsNewLine) -> some View {
         HStack(alignment: .center, spacing: SwiftlyTokens.TV.Spacing.md) {
             Image(icon: item.symbol)
-                .font(.app(size: 34))  // lint-components: allow tv type role pending (Design)
+                .font(.app(size: SwiftlyTokens.TV.Metrics.catFont))  // lint-components: allow tv type role pending (Design)
                 .symbolRenderingMode(.monochrome)
                 .foregroundStyle(Theme.fontQuiet)
                 .frame(width: 52, height: 52)
@@ -373,7 +373,7 @@ private struct TVLooksPage: View {
                 // A poster stand-in that shows the look: the picture area takes the accent, the
                 // lines below are the title. Plain grey tiles on the grey card read as empty.
                 VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
-                    RoundedRectangle(cornerRadius: Theme.cornerTile - 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: SwiftlyTVLook.button, style: .continuous)
                         .fill(LinearGradient(colors: [Theme.accent.opacity(0.55), Theme.accent.opacity(0.15)],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(height: 70)
@@ -390,7 +390,7 @@ private struct TVLooksPage: View {
                 }
                 .padding(SwiftlyTokens.TV.Spacing.xs)
                 .frame(width: 200, height: 136, alignment: .topLeading)
-                .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
+                .background(Theme.area, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.poster, style: .continuous))
             }
             Text("Weiterschauen")
                 .font(Theme.small)
@@ -401,7 +401,7 @@ private struct TVLooksPage: View {
         }
         .padding(SwiftlyTokens.TV.Spacing.md)
         .background(Theme.groupsArea.opacity(0.7),
-                    in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: SwiftlyTVLook.card, style: .continuous))
         .accessibilityHidden(true)
     }
 
@@ -493,7 +493,7 @@ private struct TVLooksPage: View {
             accentRow(selection, look: look, wearable: wearable)
         }
         .padding(SwiftlyTokens.TV.Spacing.xs)
-        .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
+        .background(Theme.area, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.group, style: .continuous))
         .frame(maxWidth: 1300)
         // The focus section spans the page, so Down from any look finds it (the box is narrower than the row of looks).
         .frame(maxWidth: .infinity)
@@ -521,7 +521,7 @@ private struct TVLooksPage: View {
     private func glowRow(_ selection: LookSelection, look: Look) -> some View {
         HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
             Text("Startseiten-Schein")
-                .font(.app(size: 30, weight: .medium))  // lint-components: allow tv type role pending (Design)
+                .font(.app(size: SwiftlyTokens.TV.Metrics.body, weight: .medium))  // lint-components: allow tv type role pending (Design)
                 .foregroundStyle(Theme.font)
             Spacer(minLength: 40)
             HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
@@ -557,7 +557,7 @@ private struct TVLooksPage: View {
         if SupportModel.shared.isSupporter {
             HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 Text("Akzentfarbe")
-                    .font(.app(size: 30, weight: .medium))  // lint-components: allow tv type role pending (Design)
+                    .font(.app(size: SwiftlyTokens.TV.Metrics.body, weight: .medium))  // lint-components: allow tv type role pending (Design)
                     .foregroundStyle(Theme.font)
                 Spacer(minLength: 40)
                 HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
@@ -661,7 +661,7 @@ struct TVLookEntryItem: View {
                     }
                     Spacer(minLength: 40)
                     Image(icon: "chevron.right")
-                        .font(.app(size: 24, weight: .semibold))  // lint-components: allow tv type role pending (Design)
+                        .font(.app(size: SwiftlyTokens.TV.Metrics.capFont, weight: .semibold))  // lint-components: allow tv type role pending (Design)
                         .tvRowInk(Theme.fontVeryQuiet, quiet: true)
                         .accessibilityHidden(true)
                 case .none:
@@ -669,7 +669,7 @@ struct TVLookEntryItem: View {
                     Text("Looks")
                     Spacer(minLength: 40)
                     Image(icon: "chevron.right")
-                        .font(.app(size: 24, weight: .semibold))  // lint-components: allow tv type role pending (Design)
+                        .font(.app(size: SwiftlyTokens.TV.Metrics.capFont, weight: .semibold))  // lint-components: allow tv type role pending (Design)
                         .tvRowInk(Theme.fontVeryQuiet, quiet: true)
                         .accessibilityHidden(true)
                 }

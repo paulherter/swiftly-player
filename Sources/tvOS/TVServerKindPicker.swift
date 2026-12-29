@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **Which server: the first page of the app, and the first page of "Server hinzufügen".**
 ///
@@ -129,7 +130,7 @@ struct TVKindCardStyle: ButtonStyle {  // lint-components: allow tv focus style,
                         Theme.groupsArea
                         Theme.focusArea.opacity(focus ? 1 : 0)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: SwiftlyTVLook.card, style: .continuous))
                 }
                 .opacity(released ? 1 : TVSpec.pickerDimWaitingOpacity)
                 .scaleEffect(configuration.isPressed ? TVSpec.pressScale

@@ -40,7 +40,7 @@ pub struct EngineSystem {
     /// Version text of the server, informational.
     #[serde(default)]
     pub version: Option<String>,
-    /// The admin switch "Anfragen"; missing means on.
+    /// Whether requests work there: a source is connected and the admin did not switch "Anfragen" off. Missing means no.
     #[serde(default)]
     pub requests_enabled: Option<bool>,
 }
@@ -51,9 +51,9 @@ impl EngineSystem {
         self.product.as_deref() == Some(ENGINE_PRODUCT)
     }
 
-    /// Whether the shells show the Requests tab, row and search results. Default true.
+    /// Whether the shells show the Requests tab, row and search results: only an Engine that says so has requests.
     pub fn requests_on(&self) -> bool {
-        self.requests_enabled.unwrap_or(true)
+        self.requests_enabled.unwrap_or(false)
     }
 
     /// Whether the Engine lists `feature`.
@@ -121,10 +121,13 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// # Errors
     /// As [`Self::detect`].
     pub async fn detect_moved(&self) -> Result<(Detected, Option<ServerMove>), ErrorKind> {
-        if let Ok((system, moved)) = self.engine_system_moved().await
-            && system.is_engine()
-        {
-            return Ok((Detected::Engine(system), moved));
+        match self.engine_system_moved().await {
+            Ok((system, moved)) if system.is_engine() => {
+                return Ok((Detected::Engine(system), moved));
+            }
+            // An Engine, but it cannot say more yet: the old question brings the same.
+            Err(e) if swiftly_net::is_starting(&e) => return Err(e),
+            _ => {}
         }
         let (info, moved) = self.check_reachability_moved().await?;
         Ok((Detected::Classic(info), moved))

@@ -17,8 +17,8 @@ use swiftly_vm::GroupRow;
 // measured 2026-11-13 on macOS against the Linux goldens, 0.001-0.010 % of the pixels differ by up to 13 levels, all on
 // icon edges (plug, chevrons, search glass, clock), never on text or fills. So on macOS a difference above 2 levels may
 // touch at most 0.05 % of the pixels and none may exceed 16 levels (a real layout change moves far more pixels and
-// fails). Other systems keep the 12 level tolerance (seen: up to 10 levels from font hinting) without a pixel limit.
-const TOLERANCE: u8 = if cfg!(target_os = "macos") { 16 } else { 12 };
+// fails). Other systems allow 2 levels.
+const TOLERANCE: u8 = if cfg!(target_os = "macos") { 16 } else { 2 };
 const MAC_PIXEL_SHARE: f64 = 0.0005;
 
 fn check(name: &str, img: &RgbaImage) {

@@ -109,12 +109,7 @@ fun SupportPromptWatcher(app: SwiftlyApplication, ask: () -> Unit, thanks: () ->
             support.noticeOpen.value = true
         }
     }
-    LaunchedEffect(support.thanksDue.value) {
-        if (!support.thanksDue.value) return@LaunchedEffect
-        support.thanksDue.value = false
-        delay(400)
-        thanks()
-    }
+    de.paulherter.swiftly.OnceDue(support.thanksDue, false, ready = idle) { delay(400); thanks }
 }
 
 // MARK: - Sheet parts both flavors use

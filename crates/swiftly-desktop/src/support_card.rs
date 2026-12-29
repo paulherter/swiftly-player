@@ -144,9 +144,100 @@ impl SupportCard {
         }
     }
 
+    /// Whether this device has the support.
+    #[cfg(feature = "share")]
+    pub fn supports(&self) -> bool {
+        self.store.status().is_supporter()
+    }
+
+    /// Whether the rare support hint is due on Start now (`SupportModel.evaluate`, the rules are the core's
+    /// [`SupportPrompt`]). It is noted the moment it appears: closing it needs no answer, the next one is 60 days away.
+    #[cfg(feature = "share")]
+    pub fn ask_due(&self, now: Timestamp, playing: bool, seconds_since_launch: f64) -> bool {
+        use swiftly_support::support::{PromptContext, SupportPlatform, SupportPrompt};
+        let mut history = self.store.prompt_history();
+        let due = SupportPrompt::decide(
+            &PromptContext {
+                now,
+                status: self.store.status(),
+                usage: self.store.usage(),
+                history: &history,
+                is_playing: playing,
+                seconds_since_launch,
+                platform: if cfg!(windows) {
+                    SupportPlatform::Windows
+                } else {
+                    SupportPlatform::Linux
+                },
+            },
+            Calendar::UTC,
+        )
+        .shows_card;
+        if due {
+            history.record_notice_shown(now);
+            let _ = self.store.set_prompt_history(&history);
+        }
+        due
+    }
+
     /// The player closed: the time counted so far is stored.
     pub fn stopped(&mut self, now: Timestamp) {
         self.counter.playback_stopped(now);
         let _ = self.store.save(&mut self.counter);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: Timestamp = 1_790_000_000.0;
+
+    /// One start of `version` on the settings file of `dir`: the title of the "Was ist neu" sheet that comes up, if any.
+    fn started(dir: &std::path::Path, version: &str) -> Option<String> {
+        let settings = Arc::new(JsonFileStore::open(dir.join("s.json")).expect("store"));
+        let card = SupportCard::new(settings, NOW);
+        let (out, entry) = card.gift_evaluate(version, NOW, 3.0, false, &GiftFlow::default());
+        match out.outcome {
+            swiftly_support::gift_flow::GiftOutcome::WhatsNew { .. } => {
+                Some(entry.expect("a sheet has its entry").title.en)
+            }
+            _ => None,
+        }
+    }
+
+    fn dir(name: &str) -> crate::testdir::TestDir {
+        crate::testdir::TestDir::new(&format!("swiftly-whats-new-{name}"))
+    }
+
+    #[test]
+    fn an_update_from_1_1_1_shows_the_sheet_once() {
+        let dir = dir("update");
+        // A fresh install of 1.1.1 stays quiet and notes its version.
+        assert_eq!(started(&dir, "1.1.1"), None);
+        assert_eq!(
+            started(&dir, "1.2.0").as_deref(),
+            Some("Live TV and a new design")
+        );
+        assert_eq!(started(&dir, "1.2.0"), None, "the next start");
+        assert_eq!(started(&dir, "1.2.0"), None, "and the one after");
+    }
+
+    /// A beta of 1.2.0 without the file noted 1.2.0 as seen: the finished version has nothing to tell there, and a fresh
+    /// install neither.
+    #[test]
+    fn a_beta_of_1_2_0_and_a_fresh_install_show_nothing() {
+        let dir_beta = dir("beta");
+        assert_eq!(started(&dir_beta, "1.1.1"), None);
+        let settings = Arc::new(JsonFileStore::open(dir_beta.join("s.json")).expect("store"));
+        settings
+            .set(LAST_SEEN_KEY, Value::Str("1.2.0".to_owned()))
+            .expect("noted by the beta");
+        drop(settings);
+        assert_eq!(started(&dir_beta, "1.2.0"), None);
+        assert_eq!(started(&dir_beta, "1.2.0"), None);
+        let dir_fresh = dir("fresh");
+        assert_eq!(started(&dir_fresh, "1.2.0"), None);
+        assert_eq!(started(&dir_fresh, "1.2.0"), None);
     }
 }

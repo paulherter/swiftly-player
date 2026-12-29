@@ -180,6 +180,20 @@ fn server_host(address: &str) -> String {
         .unwrap_or_else(|| text.to_owned())
 }
 
+/// The error of a call to the server at `address`. The shells hand over the status alone; what a 503 of a starting server
+/// said is put back from the core's note of it.
+fn with_start(error: ErrorKind, address: &str) -> ErrorKind {
+    match error {
+        ErrorKind::Http { status: 503, .. } if swiftly_net::server_starting(address) => {
+            ErrorKind::Http {
+                status: 503,
+                body: Some(r#"{"code":"starting"}"#.to_owned()),
+            }
+        }
+        other => other,
+    }
+}
+
 /// Seconds as "4:32" (negative counts as 0).
 fn mm_ss(seconds: i64) -> String {
     let s = seconds.max(0);
@@ -814,6 +828,9 @@ impl LoginFlow {
             }),
             Step::Insecure { .. } => tr.t("Verbindung ist nicht verschlüsselt"),
             Step::Certificate { cause, .. } => tr.t(certificate_texts(*cause).0),
+            Step::Unreachable { cause, .. } if swiftly_net::is_starting(cause) => {
+                tr.t("Der Server startet gerade")
+            }
             // The server answered, with an error status: that is not "unreachable".
             Step::Unreachable {
                 cause: ErrorKind::Http { .. },
@@ -873,6 +890,9 @@ impl LoginFlow {
                 &[Arg::Str(host.clone())],
             )),
             Step::Certificate { cause, .. } => Some(tr.t(certificate_texts(*cause).1)),
+            Step::Unreachable { cause, .. } if swiftly_net::is_starting(cause) => {
+                Some(tr.t("Versuch es gleich nochmal."))
+            }
             Step::Unreachable { cause: ErrorKind::Http { status, .. }, .. } => Some(tr.t_args(
                 "Er antwortet mit Fehler %@. Prüf die Adresse oder versuch es später noch mal.",
                 &[Arg::Str(status.to_string())],
@@ -1748,6 +1768,7 @@ impl LoginFlow {
             }
             Event::CodeStarted(result) => {
                 self.code_asked = false;
+                let result = result.map_err(|e| with_start(e, &self.address));
                 if result.is_ok() {
                     self.code_problem = None;
                 }
@@ -1931,7 +1952,7 @@ impl LoginFlow {
                     }
                 }
                 self.step = Step::Unreachable {
-                    cause: error,
+                    cause: with_start(error, &address),
                     address,
                 };
             }
@@ -1940,6 +1961,7 @@ impl LoginFlow {
     }
 
     fn signed_in(&mut self, result: Result<Session, ErrorKind>) -> Vec<Effect> {
+        let result = result.map_err(|e| with_start(e, &self.address));
         let problem = result.as_ref().err().and_then(|e| self.problem_text(e));
         let side_approved = self.side_active() && *self.code_wait.state() == WaitState::Approved;
         match (&mut self.step, result) {

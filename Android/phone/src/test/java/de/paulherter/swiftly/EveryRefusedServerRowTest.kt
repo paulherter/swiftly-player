@@ -5,7 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import de.paulherter.swiftly.tv.TvSignInAgainStartContent
+import de.paulherter.swiftly.tv.TvSignInAgainRows
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -33,7 +33,7 @@ class EveryRefusedServerRowTest {
 
     @Test fun theTvListsBothAndEachPressOpensItsOwnServer() {
         val tapped = mutableStateOf<String?>(null)
-        rule.setContent { TvSignInAgainStartContent(core) { _, address, _ -> tapped.value = address } }
+        rule.setContent { androidx.compose.foundation.layout.Column { TvSignInAgainRows(core) { _, address, _ -> tapped.value = address } } }
         for (row in core.rows) {
             rule.onNodeWithText(row.under).performClick()
             assertEquals(row.address, tapped.value)

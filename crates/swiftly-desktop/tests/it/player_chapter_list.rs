@@ -94,6 +94,7 @@ fn the_chapter_list_golden() {
         "size"
     );
     let (max, share) = img.diff(&golden);
+    common::keep_drawn("player_desktop_chapters", &img, max);
     assert!(
         common::golden_ok(max, share),
         "chapter list differs by {max} ({:.4} % of the pixels)",

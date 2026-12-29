@@ -377,7 +377,7 @@ pub enum SetupEvent {
     Signed(SeerrAccess),
     /// A sign-in failed.
     Failed(SignInCause),
-    /// The admin wants to change the address.
+    /// The admin wants to change the address, or a connected person wants to sign in to another Seerr. Nothing is disconnected.
     EditAddress,
     /// "Trennen".
     Disconnect,
@@ -518,7 +518,9 @@ impl SeerrSetup {
                 | S::Failed {
                     entry: AddressEntry::Known { editable: true, .. },
                     ..
-                },
+                }
+                // Next to what answers now anybody may name a Seerr of their own, as in the manual mode.
+                | S::Connected { .. },
                 E::EditAddress,
             ) => S::NotConnected {
                 entry: AddressEntry::Ask,

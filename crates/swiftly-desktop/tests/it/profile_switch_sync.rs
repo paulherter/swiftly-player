@@ -122,6 +122,7 @@ impl HostHttp for Server {
 struct Device {
     core: Arc<Core>,
     server: Arc<Server>,
+    kind: ServerKind,
     _rt: tokio::runtime::Runtime,
 }
 
@@ -142,6 +143,11 @@ const SOON: Duration = Duration::from_secs(10);
 impl Device {
     /// Anna and ben are signed in, anna last. Nothing is stored, nobody is in front yet and no sync runs.
     fn bare() -> Device {
+        Device::bare_at(ServerKind::Jellyfin)
+    }
+
+    /// [`Self::bare`] on a server of this kind.
+    fn bare_at(kind: ServerKind) -> Device {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -154,6 +160,7 @@ impl Device {
         let d = Device {
             core: Arc::new(core),
             server,
+            kind,
             _rt: rt,
         };
         d.sign_in(BEN);
@@ -192,7 +199,7 @@ impl Device {
                 user_id: who.into(),
                 user_name: who.into(),
                 server_url: MEDIA.into(),
-                kind: ServerKind::Jellyfin,
+                kind: self.kind,
             }),
         );
         save_bundles(&*self.core.secrets, &all);
@@ -304,6 +311,35 @@ impl Device {
             }
         }
     }
+}
+
+/// The accounts of a Swiftly Engine lie in the Jellyfin bundle: they stay what they are in the list, and their settings go to
+/// the server and come from it like everywhere else.
+#[test]
+fn a_swiftly_engine_syncs_the_settings() {
+    if ran_as_child("a_swiftly_engine_syncs_the_settings") {
+        return;
+    }
+    let d = Device::bare_at(ServerKind::Swiftly);
+    d.front(ANNA);
+    let list = d.core.accounts_list();
+    assert_eq!(list.len(), 2);
+    for e in &list {
+        assert_eq!(e.kind, ServerKind::Swiftly);
+        // Settings and downloads hang on these two: the same as before the list knew the kind.
+        assert_eq!(e.key, key(&e.name));
+        assert_eq!(e.suffix, format!("|{MEDIA}"));
+        assert!(e.kind.is_jellyfin_wire(), "the settings sync asks for it");
+    }
+    settings_run::start_sync(Arc::clone(&d.core));
+    d.read_by(ANNA, 0);
+    d.set("tonSprache", Value::Str(ANNA.into()));
+    d.until_doc(ANNA, "tonSprache", ANNA);
+    d.visit(BEN);
+    d.set("tonSprache", Value::Str(BEN.into()));
+    d.until_doc(BEN, "tonSprache", BEN);
+    d.visit(ANNA);
+    assert_eq!(d.now("tonSprache"), Some(Value::Str(ANNA.into())));
 }
 
 /// Nobody changed anything: nothing is written, not even the same values with a new change time.

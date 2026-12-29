@@ -38,9 +38,14 @@ public struct SwiftlyNotice: View {
     private let actionTitle: LocalizedStringKey?
     private let actionGlyph: Image?
     private let action: (() -> Void)?
+    private let actionLoading: Bool
     private let closeGlyph: Image?
     private let closeLabel: LocalizedStringKey
     private let close: (() -> Void)?
+    /// A tap on the card itself (picture and texts). It stands beside the two buttons, never around them: an accessibility
+    /// activation of a button inside such an area reached the area instead.
+    private let tap: (() -> Void)?
+    private let tapValue: String
 
     /// The card.
     /// - Parameters:
@@ -48,12 +53,14 @@ public struct SwiftlyNotice: View {
     ///   - caption: a small word under the line.
     ///   - badge: how many cards a closed stack holds (front card only).
     ///   - picture: the poster, already clipped to nothing; the card rounds it.
+    ///   - actionLoading: the action runs: a spinner stands for its word, no second tap.
     ///   - hasPicture: `false` when the title has no poster: the slot collapses, the text starts at the card's padding.
     public init<Picture: View>(card title: String, caption: LocalizedStringKey? = nil, badge: Int? = nil,
                                hasPicture: Bool = true,
                                @ViewBuilder picture: () -> Picture,
-                               actionTitle: LocalizedStringKey, actionGlyph: Image? = nil, action: @escaping () -> Void,
-                               closeGlyph: Image, closeLabel: LocalizedStringKey, close: @escaping () -> Void) {
+                               actionTitle: LocalizedStringKey, actionGlyph: Image? = nil, actionLoading: Bool = false, action: @escaping () -> Void,
+                               closeGlyph: Image, closeLabel: LocalizedStringKey, close: @escaping () -> Void,
+                               tapValue: String = "", tap: (() -> Void)? = nil) {
         self.mode = .card
         self.title = title
         self.caption = caption
@@ -63,9 +70,12 @@ public struct SwiftlyNotice: View {
         self.actionTitle = actionTitle
         self.actionGlyph = actionGlyph
         self.action = action
+        self.actionLoading = actionLoading
         self.closeGlyph = closeGlyph
         self.closeLabel = closeLabel
         self.close = close
+        self.tap = tap
+        self.tapValue = tapValue
     }
 
     /// The quiet line. `text` is a fixed word the app looks up, or a server text with `verbatim`.
@@ -79,9 +89,12 @@ public struct SwiftlyNotice: View {
         self.actionTitle = nil
         self.actionGlyph = nil
         self.action = nil
+        self.actionLoading = false
         self.closeGlyph = nil
         self.closeLabel = ""
         self.close = nil
+        self.tap = nil
+        self.tapValue = ""
     }
 
     public var body: some View {
@@ -114,30 +127,16 @@ public struct SwiftlyNotice: View {
     }
 
     private var card: some View {
-        let shape = RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous)
         return HStack(alignment: .center, spacing: SwiftlyTokens.Spacing.md) {
-            if let picture {
-                picture
-                    .frame(width: SwiftlyNoticeMetric.picture.width * scale, height: SwiftlyNoticeMetric.picture.height * scale)
-                    .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous))
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
-                Text(verbatim: title)
-                    .partText(SwiftlyTokens.TypeScale.labelNotice)
-                    .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                if caption != nil || badge != nil { captionLine }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            facts
             // The one way on stands at the card's trailing edge, under the close button, so the card is filled
             // across its width and stays as low as the picture (no third line for the button).
             if let actionTitle, let action {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     SwiftlyButton(actionTitle, glyph: actionGlyph,
-                                  style: SwiftlyButtonStyle(.quiet, size: .compact, stretches: false, typeface: typeface),
+                                  style: SwiftlyButtonStyle(.quiet, size: .compact, stretches: false, loading: actionLoading, typeface: typeface),
                                   action: action)
                 }
                 .fixedSize(horizontal: true, vertical: false)
@@ -160,6 +159,38 @@ public struct SwiftlyNotice: View {
             }
         }
         .contentShape(shape)
+    }
+
+    /// Picture and texts: what the card says, and the area its own tap covers.
+    @ViewBuilder private var facts: some View {
+        let row = HStack(alignment: .center, spacing: SwiftlyTokens.Spacing.md) {
+            if let picture {
+                picture
+                    .frame(width: SwiftlyNoticeMetric.picture.width * scale, height: SwiftlyNoticeMetric.picture.height * scale)
+                    .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous))
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
+                Text(verbatim: title)
+                    .partText(SwiftlyTokens.TypeScale.labelNotice)
+                    .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if caption != nil || badge != nil { captionLine }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let tap {
+            row
+                .contentShape(Rectangle().inset(by: -SwiftlyNoticeMetric.padding * scale))
+                .onTapGesture(perform: tap)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityValue(Text(verbatim: tapValue))
+                .accessibilityAction(.default, tap)
+        } else {
+            row
+        }
     }
 
     private var captionLine: some View {

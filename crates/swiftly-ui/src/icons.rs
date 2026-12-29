@@ -661,6 +661,21 @@ impl Icons {
         }
     }
 
+    /// The image behind [`picture`](Self::picture), for a part that places it itself (`crate::support`).
+    pub fn picture_id(
+        &self,
+        key: &str,
+        src: &[u8],
+        src_w: u32,
+        src_h: u32,
+        pt: f32,
+    ) -> Option<ImageId> {
+        let px = ((pt * self.scale.get()).round() as u32).max(8);
+        self.kept((key.to_owned(), px), px, px, || {
+            resample_rgba(src, src_w, src_h, px, px)
+        })
+    }
+
     /// [`picture`](Self::picture) for a picture that is not square: `w_pt` x `h_pt` points, resampled once to whole device pixels.
     pub fn picture_box(
         &self,
@@ -683,6 +698,19 @@ impl Icons {
             Some(id) => Node::image(id, pw as f32 / s, ph as f32 / s, 0.0),
             None => Node::fixed(w_pt, h_pt),
         }
+    }
+
+    /// The activity spinner, `pt` points square in `tint`: the spoke `head` is bright, the ones behind it fade.
+    pub fn spinner(&self, head: usize, pt: f32, tint: Color) -> Node {
+        let spokes = (0..SPOKES)
+            .map(|k| {
+                let behind = (head % SPOKES + SPOKES - k) % SPOKES;
+                let share = 1.0 - behind as f32 / SPOKES as f32 * 0.85;
+                self.spoke(k, pt, tint.faded(share))
+            })
+            .collect();
+        let middle = swiftly_layout::Alignment::CENTER;
+        Node::zstack(middle, spokes).frame(Some(pt), Some(pt), middle)
     }
 
     /// Spoke `i` of the activity spinner, `pt` points square, in `tint`.

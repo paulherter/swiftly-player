@@ -20,6 +20,8 @@ final class PlayerFrame: UIHostingController<AnyView> {
     private(set) static weak var active: PlayerFrame?
 
     private var ended: (() -> Void)?
+    /// The request this frame shows (`PlayerCover`); nil for live TV.
+    private var request: UUID?
     /// The model that raises its end counter only after this frame's dismissal has ended (`AppModel.playerDismissal`).
     weak var dismissalWatcher: AppModel?
     /// The one close state (open / turning back / closing with its attempt count / gone). From the close on, the frame
@@ -62,6 +64,12 @@ final class PlayerFrame: UIHostingController<AnyView> {
     /// `keepTurning` has its next look planned.
     private var netRuns = false
     private var turnWatch: Task<Void, Never>?
+    private var landscapeFixed = false
+    /// Turns iOS refused although nothing on our side stood against them, and the turns made with a window of their own (`TurnWindow`).
+    private var refusals = 0
+    private var helped = 0
+    /// Asked to close while the window for the turn is up.
+    private var closeWaits = false
     /// **The pages under the player, hidden while the window is sideways** (point 6). A title page
     /// is a full-screen cover, which leaves the page under it (the tab root) in the window: when the player turns the window,
     /// that page is laid out sideways behind the player, and a single frame of gap on the device shows it. Hidden from before
@@ -92,7 +100,10 @@ final class PlayerFrame: UIHostingController<AnyView> {
         guard phase == .turning else { return }
         PlayerCloseLog.write("turn back runs \(coordinator.transitionDuration) s · animations \(UIView.areAnimationsEnabled)")
         // Animations are off (`turnBack`): the turn is applied in one step; the completion follows right away.
-        coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.turned("rotation applied") }
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            // Turned by the window of its own: that one goes first and reports then.
+            if !TurnWindow.running { self?.turned("rotation applied") }
+        }
     }
 
     /// The side the player turns to on open: the one the phone is held on; upright or flat, the home side right. Nil when
@@ -201,6 +212,7 @@ final class PlayerFrame: UIHostingController<AnyView> {
         scene.requestTurn(turnInSide) { [weak self] error in
             AppLog.writeOut("[Rahmen] quer abgelehnt: \(error.localizedDescription)")
             SwiftlyRecedeLog.write("turn in refused: \(error.localizedDescription)")
+            self?.countRefusal(error, scene)
             self?.reportRefusal(scene)
         }
         Task { @MainActor [weak self] in
@@ -228,16 +240,18 @@ final class PlayerFrame: UIHostingController<AnyView> {
     /// **A landscape-fixed player must end up sideways**: the safety net for a player that is still upright after the present and
     /// its one ask (the system refused it), when the app comes back to the front, or that had no window when it was presented.
     private func keepTurning(_ why: String) {
-        guard !turnsIn, let scene = view.window?.windowScene else { return }
+        guard !turnsIn, !TurnWindow.running, let scene = view.window?.windowScene else { return }
         let landscape = scene.interfaceOrientation.isLandscape
         guard Self.asksAgain(landscape: landscape, asks: lateAsks, allowed: Orientierung.shared.allowed,
                              closing: closes) else { return }
+        if turnInWithHelp(scene) { return }
         lateAsks += 1
         netRuns = true
         AppLog.writeOut("[Rahmen] noch hochkant · erneut quer (\(why), \(lateAsks))")
         Self.refreshChain(scene)
         scene.requestTurn(turnInSide) { [weak self] error in
             AppLog.writeOut("[Rahmen] quer abgelehnt (spät): \(error.localizedDescription)")
+            self?.countRefusal(error, scene)
             if let self, self.lateAsks == 1 { AppLog.writeOut("[Rahmen] Ablehnung spät: " + Self.orientationReport(scene, frame: self)) }
         }
         Task { @MainActor [weak self] in
@@ -245,6 +259,37 @@ final class PlayerFrame: UIHostingController<AnyView> {
             self?.netRuns = false
             self?.keepTurning(why)
         }
+    }
+
+    /// A page on its way in or out: iOS refuses every turn meanwhile, and that passes.
+    private var moving: Bool {
+        transitionCoordinator != nil || presentingViewController?.transitionCoordinator != nil || presentedViewController?.transitionCoordinator != nil
+    }
+
+    private func countRefusal(_ error: any Error, _ scene: UIWindowScene) {
+        guard TurnWindow.denied(error), TurnWindow.helps(refusals: 2, allowed: Orientierung.shared.allowed, inFront: TurnWindow.inFront(scene),
+                                                         card: HandoffStage.shared.active, moving: moving) else { return }
+        refusals += 1
+    }
+
+    /// **The window itself is locked** (F-425): asking again changes nothing, a window of its own turns the scene. At most twice until
+    /// the app comes back to the front.
+    private func turnInWithHelp(_ scene: UIWindowScene) -> Bool {
+        guard helped < 2, landscapeFixed,
+              TurnWindow.helps(refusals: refusals, allowed: Orientierung.shared.allowed, inFront: TurnWindow.inFront(scene),
+                               card: HandoffStage.shared.active, moving: moving) else { return false }
+        if hiddenPages.isEmpty { hidePages() }
+        let count = refusals
+        guard TurnWindow.turn(view.window, to: turnInSide, why: "\(count)-mal abgelehnt", ended: { [weak self] in
+            // Whether it stays sideways without the window: another look, which asks again if not.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(300))
+                self?.keepTurning("nach dem Hilfsfenster")
+            }
+        }) else { return false }
+        helped += 1
+        refusals = 0
+        return true
     }
 
     /// **The last safety net, whatever the cause** (F-425). `turnIn` and `keepTurning` only run once the present reports its end
@@ -275,7 +320,7 @@ final class PlayerFrame: UIHostingController<AnyView> {
 
     private func turnAnyway(_ scene: UIWindowScene, after seconds: Int) {
         // An ask is under way and reports within 250 ms; the next look sees what came of it.
-        guard !turnsIn else { return }
+        guard !turnsIn, !TurnWindow.running else { return }
         AppLog.writeOut("[Rahmen] Wächter · nach \(seconds) s noch hochkant · Halte: \(Orientierung.shared.holdsText) · Rahmen: \(turnText)"
                         + " · " + Self.orientationReport(scene, frame: self))
         #if DEBUG || DEVLOG
@@ -338,6 +383,8 @@ final class PlayerFrame: UIHostingController<AnyView> {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.lateAsks = 0
+                    self.refusals = 0
+                    self.helped = 0
                     self.keepTurning("aktiv")
                 }
             }
@@ -405,11 +452,95 @@ final class PlayerFrame: UIHostingController<AnyView> {
 
     /// The player that waits for a pulled page, until it opens or is called off.
     private static var waiting: UUID?
+    /// Ends the live session whose player waits there; a page takes its request back itself.
+    private static var waitingLiveEnded: (() -> Void)?
 
     /// Closes the player on screen, or calls off the one still waiting for a pulled page.
     static func closeActive() {
-        waiting = nil
+        callOffPulled()
         active?.close()
+    }
+
+    /// **A press on Play while the player before still closes** (F-614). The page under the leaving player takes the touch by then,
+    /// so the press counts: it waits here and opens once the old player is gone. The last press wins.
+    private struct AfterClose {
+        /// A page's request, or for a player without one (live TV) an id for this place alone.
+        let request: UUID
+        let ofAPage: Bool
+        let open: @MainActor () -> Void
+        let ended: () -> Void
+    }
+    private static var afterClose: AfterClose?
+    /// Orders from another device that replace the player right now (`PlayRequest.closeRunning`): they open next, nothing else.
+    private static var ordersReplacing = 0
+
+    /// An order from another device takes the place of the player: a press that waits for the same moment gives way.
+    static func orderReplaces(_ running: Bool) {
+        ordersReplacing += running ? 1 : -1
+        if running { callOffAfterClose() }
+    }
+
+    /// The account changed: a player that still waits belongs to the one before.
+    static func callOffWaiting() {
+        callOffPulled()
+        callOffAfterClose()
+    }
+
+    private static func callOffPulled() {
+        let ended = waitingLiveEnded
+        waiting = nil
+        waitingLiveEnded = nil
+        ended?()
+    }
+
+    private static func callOffAfterClose() {
+        guard let gone = afterClose else { return }
+        afterClose = nil
+        gone.ended()
+    }
+
+    /// The live session ended while its player still waited: a player that is to come must not show a session that is over.
+    static func callOffWaitingLive() {
+        if afterClose?.ofAPage == false { callOffAfterClose() }
+    }
+
+    /// A page's request is gone: it no longer waits, and its player closes. The request of a player that is over ends late,
+    /// it never closes the next one.
+    static func requestGone(_ request: UUID?) {
+        if let request {
+            if afterClose?.request == request { afterClose = nil }
+            if let shown = active, shown.request != request { return }
+        }
+        closeActive()
+    }
+
+    private static func openAfterClose(_ next: AfterClose, leaving: PlayerFrame?) {
+        callOffAfterClose()
+        afterClose = next
+        AppLog.writeOut("[Rahmen] Öffnen wartet auf den schließenden Player")
+        // Its page lets go of the remote control and the sound a moment after the frame is gone.
+        let model = leaving?.dismissalWatcher
+        Task { @MainActor [weak model] in
+            let asked = CACurrentMediaTime()
+            var goneAt: CFTimeInterval?
+            while afterClose?.request == next.request {
+                let now = CACurrentMediaTime()
+                if active == nil {
+                    let since = goneAt ?? now
+                    goneAt = since
+                    if (model?.remoteCommand == nil && !UprightGate.holds && !TurnWindow.running) || now - since > 2.5 {
+                        afterClose = nil
+                        next.open()
+                        return
+                    }
+                } else if now - asked > 5 {
+                    AppLog.writeOut("[Rahmen] Öffnen verworfen · der Player davor schließt nicht")
+                    callOffAfterClose()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
     }
 
     private static func pulledPage(from root: UIViewController) -> UIViewController? {
@@ -418,24 +549,57 @@ final class PlayerFrame: UIHostingController<AnyView> {
         return page
     }
 
-    static func showItem(_ content: AnyView, landscapeFixed: Bool, calm: Bool = false,
+    static func showItem(_ content: AnyView, landscapeFixed: Bool, calm: Bool = false, request: UUID? = nil,
                        file: String = #fileID, line: Int = #line, ended: @escaping () -> Void) {
         // A frame UIKit no longer presents (dropped dismiss) must not block every later player.
         if let stale = active, stale.presentingViewController == nil { active = nil }
-        guard active == nil,
-              let scene = UIApplication.shared.connectedScenes
+        if let shown = active {
+            // A page that appears again reports its request once more. The one on screen, and the one that waits already, stand:
+            // taking them for a new press would end them.
+            if let request, request == shown.request || request == afterClose?.request { return }
+            if !shown.isOpen, ordersReplacing == 0 {
+                openAfterClose(AfterClose(request: request ?? UUID(), ofAPage: request != nil, open: {
+                    showItem(content, landscapeFixed: landscapeFixed, calm: calm, request: request, file: file, line: line, ended: ended)
+                }, ended: ended), leaving: shown)
+                return
+            }
+            AppLog.writeOut("[Rahmen] Öffnen verworfen · Player davor \(shown.isOpen ? "offen" : "schließt") · Ersatz \(ordersReplacing > 0)")
+            // Neither a page's request nor a live session stays behind without a player.
+            DispatchQueue.main.async { ended() }
+            return
+        }
+        // The app is just being brought upright by a window of its own, the key one for that moment; the player belongs on the app's.
+        if TurnWindow.running {
+            if let request, request == afterClose?.request { return }
+            openAfterClose(AfterClose(request: request ?? UUID(), ofAPage: request != nil, open: {
+                showItem(content, landscapeFixed: landscapeFixed, calm: calm, request: request, file: file, line: line, ended: ended)
+            }, ended: ended), leaving: nil)
+            return
+        }
+        // Whatever opens now is the last word.
+        callOffAfterClose()
+        TurnWindow.nextPlayer()
+        guard let scene = UIApplication.shared.connectedScenes
                 .compactMap({ $0 as? UIWindowScene }).first,
-              var top = scene.keyWindow?.rootViewController else { return }
+              var top = scene.keyWindow?.rootViewController else {
+            AppLog.writeOut("[Rahmen] Öffnen verworfen · kein Fenster")
+            if request == nil { DispatchQueue.main.async { ended() } }
+            return
+        }
         // **A page under the finger** (pulled down, swiped back) has not decided yet whether it leaves. UIKit drops a present
         // that comes meanwhile: no player, and the app stayed sideways until a restart. The player waits for the finger, and for a
         // page let go until it is back in its place; a page that leaves is handled below.
         if let pulled = pulledPage(from: top)?.transitionCoordinator, pulled.isInteractive || pulled.isCancelled {
-            let wish = waiting ?? UUID()
+            callOffPulled()
+            let wish = UUID()
             waiting = wish
+            if request == nil { waitingLiveEnded = ended }
             AppLog.writeOut("[Rahmen] Öffnen wartet auf eine gezogene Seite")
             let again: @MainActor () -> Void = {
                 guard waiting == wish else { return }
-                showItem(content, landscapeFixed: landscapeFixed, calm: calm, file: file, line: line, ended: ended)
+                waiting = nil
+                waitingLiveEnded = nil
+                showItem(content, landscapeFixed: landscapeFixed, calm: calm, request: request, file: file, line: line, ended: ended)
             }
             if pulled.isInteractive {
                 pulled.notifyWhenInteractionChanges { _ in DispatchQueue.main.async { again() } }
@@ -444,7 +608,7 @@ final class PlayerFrame: UIHostingController<AnyView> {
             }
             return
         }
-        waiting = nil
+        callOffPulled()
         // Never on a controller that is on its way out: a title cover closing (zoom back after a swipe, ~1 s) took the
         // player presented on it along when it left, so the phone turned and no player came.
         var leaving = false
@@ -476,6 +640,8 @@ final class PlayerFrame: UIHostingController<AnyView> {
         PlayerOpenProbe.write("mark build done \(CACurrentMediaTime())")
         #endif
         frameRect.ended = ended
+        frameRect.request = request
+        frameRect.landscapeFixed = landscapeFixed
         frameRect.modalPresentationStyle = .fullScreen
         // **Cross-fade instead of slide.** Sliding happens in the player's coordinate
         // system: in landscape it came in "from the bottom" - from the left in
@@ -546,6 +712,13 @@ final class PlayerFrame: UIHostingController<AnyView> {
         PlayerCloseLog.write("close")
         SwiftlyRecedeLog.write("close")
         AppLog.writeOut("[Rahmen] Schließen · schon dabei \(closes) · Übergang \(transitionCoordinator != nil)")
+        // A turn to landscape under way runs to its end first, with the player and its mask as they are; then the way back.
+        if isOpen, TurnWindow.running {
+            guard !closeWaits else { return }
+            closeWaits = true
+            TurnWindow.whenGone { [weak self] in self?.close() }
+            return
+        }
         // **Turn back first, fade out afterwards.** Dismissing and turning in one transition drew the app behind the fading
         // player in landscape and rotated it to portrait, so the whole app shrank and turned while the player left. The frame turns while it still covers the screen; the dismissal starts once the window is upright.
         let turnsFirst = Self.closeTurnsFirst && (view.window?.windowScene?.interfaceOrientation.isLandscape ?? false)
@@ -595,14 +768,38 @@ final class PlayerFrame: UIHostingController<AnyView> {
         // with animations off until the rotation's completion, it is applied in one step. `turned` switches them on again.
         UIView.setAnimationsEnabled(false)
         setNeedsUpdateOfSupportedInterfaceOrientations()
-        view.window?.windowScene?.requestTurn(.portrait) { error in
-            PlayerCloseLog.write("turn back refused: \(error.localizedDescription)")
-        }
+        // Brought sideways by a window of its own: only one of its own brings it back.
+        if let scene = view.window?.windowScene, scene === TurnWindow.owes, turnBackWithHelp("Rückweg") { return }
+        askTurnBack(first: true)
         // A frame that never gets its `viewWillTransition` leaves after the cap.
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
-            self?.turned("cap")
+            if !TurnWindow.running { self?.turned("cap") }
         }
+    }
+
+    /// The ask for portrait. Refused twice while nothing moves, the window got locked during the film: then with help, too.
+    private func askTurnBack(first: Bool) {
+        guard let scene = view.window?.windowScene else { return }
+        scene.requestTurn(.portrait) { [weak self] error in
+            PlayerCloseLog.write("turn back refused: \(error.localizedDescription)")
+            guard let self, self.landscapeFixed, TurnWindow.denied(error), self.turnsBackStill(scene) else { return }
+            guard first else { _ = self.turnBackWithHelp("Rückweg 2-mal abgelehnt"); return }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(50))
+                if let self, self.turnsBackStill(scene) { self.askTurnBack(first: false) }
+            }
+        }
+    }
+
+    private func turnsBackStill(_ scene: UIWindowScene) -> Bool {
+        phase == .turning && !TurnWindow.running && scene.interfaceOrientation.isLandscape
+            && TurnWindow.inFront(scene) && !HandoffStage.shared.active && !moving
+    }
+
+    /// The fade-out waits for it, at most `TurnWindow.limit`; then the player closes as it always did.
+    private func turnBackWithHelp(_ why: String) -> Bool {
+        TurnWindow.turn(view.window, to: .portrait, why: why) { [weak self] in self?.turned("Hilfsfenster") }
     }
 
     /// The frame is upright (or the cap hit): now the fade-out, with the content coming back under it.
@@ -755,6 +952,7 @@ final class PlayerFrame: UIHostingController<AnyView> {
         guard let ended else { return }
         self.ended = nil
         if PlayerFrame.active === self { PlayerFrame.active = nil }
+        TurnWindow.rightUp()
         ended()
     }
 }
@@ -771,6 +969,9 @@ private final class UprightGate: NSObject {
     private weak var window: UIWindow?
     private var link: CADisplayLink?
     private let started = CACurrentMediaTime()
+    private static weak var holding: UprightGate?
+    /// A window is held right now, and a turn is on its way that ends it (an iPad turns nothing).
+    static var holds: Bool { holding != nil && Orientierung.landscapeLockPossible }
 
     static func holdIfSideways(_ window: UIWindow?) {
         guard let window, let scene = window.windowScene, scene.interfaceOrientation.isLandscape else {
@@ -790,6 +991,7 @@ private final class UprightGate: NSObject {
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         gate.link = link
+        holding = gate
     }
 
     private func upright(_ window: UIWindow) -> Bool {
@@ -805,8 +1007,10 @@ private final class UprightGate: NSObject {
     private func release(_ why: String) {
         link?.invalidate()
         link = nil
+        Self.holding = nil
         window?.isUserInteractionEnabled = true
         PlayerCloseLog.write("released · \(why)")
+        if why == "cap" { TurnWindow.stillSideways(window?.windowScene) }
     }
 }
 
@@ -1086,16 +1290,17 @@ private struct PlayerCover<ContentBody: View>: ViewModifier {
 
     func body(content: Content) -> some View {
         // The same frame on iPhone and iPad: a cross-fade, never the system cover's slide from below. The mask is all four on an iPad, so nothing turns.
-        content.onChange(of: wish?.id, initial: true) { _, id in
+        content.onChange(of: wish?.id, initial: true) { old, id in
             if let opened = wish, id != nil {
                 // The frame is its own UIKit hierarchy: the app's sheet and toast look (words, typeface, icons) must be
                 // set again here, or a sheet the player hosts says "Cancel" and draws system icons.
                 PlayerFrame.showItem(AnyView(coverContent(opened).appOverlayLook()), landscapeFixed: landscapeFixed,
-                                    calm: HandoffStage.shared.active, file: file, line: line) {
-                    wish = nil
+                                    calm: HandoffStage.shared.active, request: opened.id, file: file, line: line) {
+                    // Only its own request: a press during the close has put the next one here already (F-614).
+                    if wish?.id == opened.id { wish = nil }
                 }
             } else {
-                PlayerFrame.closeActive()
+                PlayerFrame.requestGone(old)
             }
         }
     }

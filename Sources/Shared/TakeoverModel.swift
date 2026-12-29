@@ -133,6 +133,7 @@ final class TakeoverModel {
         answered = [:]
         adopting = nil
         takesOver = false
+        error = nil
     }
 
     func finish() {
@@ -141,6 +142,8 @@ final class TakeoverModel {
         _ = try? flow?.step(event: .finish)
         flow = nil
         offerings = []
+        // A film that opens takes the toast away before its time is up; the message must not come back after the film.
+        error = nil
     }
 
     /// What one run of the flow collected for its caller.
@@ -162,7 +165,7 @@ final class TakeoverModel {
         // Whoever is watching does not ask: the core decides (`tick`).
         var run = Run()
         await pump(.tick(playerRuns: PlayState.playerRuns,
-                         signedIn: model.remoteServer != nil && model.session != nil),
+                         signedIn: model.swiftlyConnect && model.remoteServer != nil && model.session != nil),
                    model: model, run: &run)
     }
 
@@ -199,11 +202,11 @@ final class TakeoverModel {
                 return .askFailed(error: "\(error)")
             }
         case .reportCapabilities:
-            try? await model.remoteServer?.reportCapabilities()
+            try? await model.remoteServer?.reportCapabilities(connected: model.swiftlyConnect)
         case .offer(let ids):
             // Only a different answer is set: every assignment wakes each reader, and the 5 s poll gave the same list again
             // and again; on the TV each such redraw rebuilt an open long-press menu (it flickered).
-            let fresh = ids.compactMap { answered[$0] }
+            let fresh = model.swiftlyConnect ? ids.compactMap { answered[$0] } : []
             if fresh != offerings { offerings = fresh }
             #if DEBUG
             // Live runs (`-SwiftlyLiveTakeover`): tap the badge once, as soon as something is offered.
@@ -216,7 +219,7 @@ final class TakeoverModel {
             ended = Set(ids)
             endedCount += 1
         case .publishSessions:
-            if let user = model.session?.userID { PlayOutputs.shared.take(lastAnswer, user: user) }
+            if model.swiftlyConnect, let user = model.session?.userID { PlayOutputs.shared.take(lastAnswer, user: user) }
         case .preload:
             cardImagePreload(model)
         case .log(let line):
@@ -280,6 +283,7 @@ final class TakeoverModel {
                      model: AppModel) async -> (item: Item, since: Double, plan: PlaybackPlan)? {
         guard let title = session.running, model.remoteServer != nil, !takesOver, flow != nil else { return nil }
         takesOver = true
+        error = nil
         defer { takesOver = false; adopting = nil }
         adopting = session
         answered[session.id] = session
@@ -320,11 +324,13 @@ final class TakeoverModel {
         }
     }
 
-    /// `error` used to land nowhere; the views do not read it. They display
-    /// `errorMessage`.
-    private func errorShow(_ text: String, model: AppModel) {
+    /// **Where the message shows.** iPhone, iPad and Mac show `error` over the page (`TakeoverToast`). There `errorMessage` belongs
+    /// to the sign-in pages: the message never showed, and stood on the next sign-in instead. The Apple TV's page shows `errorMessage`.
+    func errorShow(_ text: String, model: AppModel) {
         error = text
+        #if !os(iOS)
         model.errorMessage = text
+        #endif
     }
 
     /// The same, but directly as a finished ``PlayRequest``.
@@ -359,6 +365,9 @@ final class PlayOutputs {
     private(set) var targets: [RemoteSession] = []
 
     private init() {}
+
+    /// Swiftly Connect went off: no other device is offered.
+    func clear() { targets = [] }
 
     /// From the takeover poll.
     func take(_ sessions: [RemoteSession], user: String) {
@@ -395,8 +404,8 @@ final class PlayOutputs {
 
     /// One question outside the poll, for the player, which stops the poll.
     func refresh(_ model: AppModel) async {
-        guard let client = model.remoteServer, let user = model.session?.userID,
-              let sessions = try? await client.remoteSession() else { return }
+        guard model.swiftlyConnect, let client = model.remoteServer, let user = model.session?.userID,
+              let sessions = try? await client.remoteSession(), model.swiftlyConnect else { return }
         take(sessions, user: user)
     }
 

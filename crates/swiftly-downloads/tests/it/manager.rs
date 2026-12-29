@@ -426,6 +426,35 @@ fn relaunch_reattaches_a_running_transfer() {
     assert_eq!(list.first(), Some(&other));
 }
 
+/// The app was opened and the account signed out before the system had said what it still loads.
+#[test]
+fn a_transfer_found_after_the_sign_out_is_cancelled() {
+    let mut r = Run::new(false, false);
+    r.sign_in(vec![DownloadItem {
+        state: DownloadState::Loads,
+        ..at("a", 1.0)
+    }]);
+    let fx = r.send(Intent::SignIn {
+        account: None,
+        stored: vec![],
+        client: false,
+    });
+    assert!(
+        !fx.iter()
+            .any(|e| matches!(e, Effect::CancelTransfer { .. })),
+        "not known yet"
+    );
+    let fx = r.send(Intent::RunningTransfers(vec![RunningTransfer {
+        description: Some(DownloadTask::description("a", 77, "u1-a.mkv")),
+        suspended: false,
+        bytes_received: 60,
+    }]));
+    assert!(fx.iter().any(|e| matches!(
+        e,
+        Effect::CancelTransfer { id, task_generation: Some(77), want_resume_data: false, .. } if id == "a"
+    )));
+}
+
 #[test]
 fn relaunch_without_a_surviving_transfer_starts_again() {
     let a = DownloadItem {

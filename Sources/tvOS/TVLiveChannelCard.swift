@@ -71,7 +71,7 @@ struct TVLiveChannelPane: View {
     private func backRow(_ channel: LiveChannelCard, _ row: LiveChannelRow?) -> some View {
         Button { onPick(channel.id) } label: {
             HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
-                Image(icon: "clock.arrow.circlepath", size: 30).font(.system(size: 30))  // lint-components: allow tv type role pending (Design)
+                Image(icon: "clock.arrow.circlepath", size: 30).font(.system(size: SwiftlyTokens.TV.Metrics.body))  // lint-components: allow tv type role pending (Design)
                     .frame(width: 120, height: 68).tvRowInk(Theme.fontQuiet, quiet: true)
                 VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                     Text("Zurück zu \(channel.name)").font(Theme.tile).fontWeight(.semibold).lineLimit(1)
@@ -156,9 +156,9 @@ private struct ChannelRowStyle: ButtonStyle {  // lint-components: allow tv focu
         @Environment(\.isFocused) private var focus
         var body: some View {
             configuration.label
-                .foregroundStyle(focus ? Color.black : Theme.font)
+                .foregroundStyle(focus ? SwiftlyTokens.Colors.baseBlack.color : Theme.font)
                 .padding(.vertical, SwiftlyTokens.TV.Spacing.xs).padding(.leading, SwiftlyTokens.TV.Spacing.xs).padding(.trailing, SwiftlyTokens.TV.Spacing.md)
-                .background(focus ? Color.white : Color.clear, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                .background(focus ? Theme.focusWhite : Color.clear, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
                 .animation(Theme.focusAnimation, value: focus)
         }
     }

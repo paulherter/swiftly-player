@@ -98,3 +98,23 @@ fn the_shipped_components_file_reads() {
     assert!(!data.for_platform("windows").any(|c| c.id == "vlckit"));
     assert!(LicenseData::parse(b"nope").is_none());
 }
+
+#[test]
+fn a_licence_in_words_is_shown_instead_of_its_identifier() {
+    let json = |extra: &str| {
+        format!(
+            r#"{{"schema":1,"angebot":{{"titel":"t","kurz":"k","kontakt":"c","abschnitte":[]}},"bausteine":[
+            {{"id":"a","name":"A","version":"1","spdx":"LicenseRef-A",{extra}"urheber":"u","quelle":"q",
+            "plattformen":["linux"],"texte":[],"gruppe":"g"}}]}}"#
+        )
+    };
+    let shown = |extra: &str| {
+        LicenseData::parse(json(extra).as_bytes())
+            .map(|d| d.components[0].shown_license().to_owned())
+    };
+    assert_eq!(shown("").as_deref(), Some("LicenseRef-A"));
+    assert_eq!(
+        shown(r#""lizenz":"A Logo Guidelines","#).as_deref(),
+        Some("A Logo Guidelines")
+    );
+}

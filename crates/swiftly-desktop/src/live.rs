@@ -75,8 +75,12 @@ pub struct Core {
     pub(crate) revoked: Arc<std::sync::atomic::AtomicBool>,
     /// The first Seerr requests of a start wait here while the silent move to https is decided.
     pub seerr_start: Arc<crate::seerr_start::SeerrStart>,
+    /// Whether requests are on at a Swiftly Engine, and the Engine as the one that answers them.
+    pub(crate) seerr_engine: crate::seerr_engine::EngineRequests,
     /// Where the player's addresses lead.
     pub(crate) ways: Arc<crate::stream_way::Ways>,
+    /// Which accounts may have video converted, as far as their servers said.
+    pub convert_rights: Arc<crate::live_play::ConvertRights>,
     /// The one receiver of a support from another device.
     #[cfg(feature = "share")]
     pub(crate) support: swiftly_licence::receive::OneReceiver<swiftly_vm::Shared<AppTransport>>,
@@ -104,28 +108,48 @@ pub(crate) fn revoke_active_by_token(secrets: &dyn SecretStore, token: &str) -> 
     true
 }
 
+/// A text of the TLS cases; the variable goes before the setting.
+fn tls_text(settings: &JsonFileStore, key: &str, env: &str) -> Option<String> {
+    std::env::var(env).ok().or_else(|| match settings.get(key) {
+        Some(Value::Str(s)) if !s.is_empty() => Some(s),
+        _ => None,
+    })
+}
+
+/// The file with the user's own certificate authority; `None` without one.
+fn own_authority(settings: &JsonFileStore) -> Option<std::io::Result<Vec<u8>>> {
+    tls_text(settings, "tls.ca", "SWIFTLY_CA_FILE").map(std::fs::read)
+}
+
+/// Why the user's own certificate authority, or a part of it, does not count: the kind of the failure or the lines of the
+/// transport (`left_out`). Never the path (it names the user) and nothing of the file. `None` when all of it counts.
+fn authority_trouble(
+    file: Option<std::io::Result<Vec<u8>>>,
+    left_out: &[String],
+) -> Option<String> {
+    match file? {
+        Err(e) => Some(format!("the file cannot be opened: {}", e.kind())),
+        Ok(_) if left_out.is_empty() => None,
+        Ok(_) => Some(left_out.join("\n")),
+    }
+}
+
 /// The TLS cases read from the settings file (`tls.ca` path to a PEM/DER file, `tls.acceptSelfSigned`, `net.proxy`)
 /// or from `SWIFTLY_CA_FILE`, `SWIFTLY_ACCEPT_SELF_SIGNED=1`, `SWIFTLY_PROXY`.
 pub(crate) fn tls_options(settings: &JsonFileStore) -> TlsOptions {
-    let text = |key: &str, env: &str| {
-        std::env::var(env).ok().or_else(|| match settings.get(key) {
-            Some(Value::Str(s)) if !s.is_empty() => Some(s),
-            _ => None,
-        })
-    };
     let flag = |key: &str, env: &str| {
         std::env::var(env)
             .map(|v| v == "1")
             .unwrap_or_else(|_| matches!(settings.get(key), Some(Value::Bool(true))))
     };
-    let extra_roots = text("tls.ca", "SWIFTLY_CA_FILE")
-        .and_then(|p| std::fs::read(p).ok())
+    let extra_roots = own_authority(settings)
+        .and_then(Result::ok)
         .into_iter()
         .collect();
     TlsOptions {
         extra_roots,
         accept_invalid_certs: flag("tls.acceptSelfSigned", "SWIFTLY_ACCEPT_SELF_SIGNED"),
-        proxy: text("net.proxy", "SWIFTLY_PROXY"),
+        proxy: tls_text(settings, "net.proxy", "SWIFTLY_PROXY"),
         ..TlsOptions::default()
     }
 }
@@ -272,6 +296,9 @@ impl Core {
                 let real =
                     ReqwestTransport::with_tls(TransportConfig::default(), &tls_options(&settings))
                         .map_err(|e| format!("network: {e:?}"))?;
+                if let Some(why) = authority_trouble(own_authority(&settings), real.left_out()) {
+                    crate::crash::note_error("own certificate left out", &why);
+                }
                 AppTransport::Real(real, rt.handle().clone())
             }
         };
@@ -334,6 +361,8 @@ impl Core {
         let core = Core {
             revoked,
             seerr_start: Arc::default(),
+            seerr_engine: Default::default(),
+            convert_rights: Arc::default(),
             ways: Arc::new(crate::stream_way::Ways::new(
                 Arc::clone(&net),
                 rt.handle().clone(),
@@ -569,12 +598,21 @@ impl Core {
     /// Records `account` in the bundle of its kind and makes it the active one.
     pub(crate) fn store_account(&self, account: Account) {
         let kind = account.session.kind;
+        let (server, user, key) = (
+            account.session.server_url.clone(),
+            account.session.user_id.clone(),
+            account.account_key(),
+        );
         let existing = load_bundles(&*self.secrets).bundle(kind).cloned();
         let (bundle, _) = AccountBundle::record_in(account, existing);
         let mut all = load_bundles(&*self.secrets);
         all.set(Some(bundle), kind);
         all.switch_to(kind);
         save_bundles(&*self.secrets, &all);
+        // After it is stored: a sign-out that is still ending looks once more whether the account is back.
+        if let Some(cache) = self.host().cache {
+            cache.signed_in(&server, &user, &key);
+        }
     }
 }
 
@@ -914,7 +952,13 @@ impl SignInBackend for Backend {
                 .account()
                 .ok_or_else(|| say(&ErrorKind::NotAuthenticated))?;
             let client = core.client_for(&account).map_err(|e| say(&e))?;
-            client.quick_connect_share(&code).await.map_err(|e| say(&e))
+            // No password was typed here: a 401 is a sign-in that ended.
+            client.quick_connect_share(&code).await.map_err(|e| {
+                swiftly_l10n::error_text::page_error(
+                    &swiftly_l10n::Translator::new(swiftly_l10n::current_locale()),
+                    &e,
+                )
+            })
         })
     }
 
@@ -1119,7 +1163,7 @@ pub struct Wiring {
     smaller_versions: Arc<std::sync::atomic::AtomicBool>,
     /// Whether the server may convert video for the account (`AppModel.convertAllowed`), from the same answer.
     pub convert_right: Arc<std::sync::Mutex<Option<bool>>>,
-    asked_right: std::cell::Cell<bool>,
+    pub(crate) asked_right: std::cell::Cell<bool>,
     together: std::cell::OnceCell<Option<Arc<crate::together::Hub>>>,
     /// Ends the sending of kept stops with the account's wiring (see [`send_kept_stops`]).
     _kept_stops: Arc<()>,
@@ -1201,6 +1245,7 @@ impl Wiring {
     /// The wiring of a signed-in account over `core`.
     pub fn new(core: Arc<Core>, account: AccountRef, hub: Rc<crate::hub::ImageHub>) -> Self {
         let kept_stops = send_kept_stops(&core, &account);
+        core.convert_rights.forget(&account.key());
         Self {
             _kept_stops: kept_stops,
             core,
@@ -1304,6 +1349,7 @@ impl Wiring {
         let cell = Arc::clone(&self.download_right);
         let smaller = Arc::clone(&self.smaller_versions);
         let convert = Arc::clone(&self.convert_right);
+        let (rights, key) = (Arc::clone(&self.core.convert_rights), self.account.key());
         self.core.spawn(async move {
             if let Some(gift) = server.account_defaults().await {
                 smaller.store(
@@ -1314,6 +1360,7 @@ impl Wiring {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                     gift.download_permission();
+                rights.learn(&key, gift.convert_allowed);
                 *convert
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = gift.convert_allowed;
@@ -1537,6 +1584,24 @@ mod tests {
         assert_eq!(super::named(Some(" \n".into())), None);
         assert_eq!(super::named(None), None);
         assert!(!super::device_name().is_empty());
+    }
+
+    /// The log says why the user's own certificate does not count, without the path and without anything of the file.
+    #[test]
+    fn a_certificate_that_is_left_out_is_named_without_its_place() {
+        let why = |file, left_out: &[&str]| {
+            let lines: Vec<String> = left_out.iter().map(|l| (*l).to_owned()).collect();
+            super::authority_trouble(file, &lines)
+        };
+        let path = std::env::temp_dir().join("made-up-person/made-up.pem");
+        let missing = why(Some(std::fs::read(&path)), &[]).unwrap_or_default();
+        assert!(missing.starts_with("the file cannot be opened: "));
+        assert!(!missing.contains("made-up"), "{missing}");
+        let read = || Some(Ok(b"made-up".to_vec()));
+        let broken = why(read(), &["certificate 2 cannot be read"]);
+        assert_eq!(broken.as_deref(), Some("certificate 2 cannot be read"));
+        assert_eq!(why(read(), &[]), None);
+        assert_eq!(why(None, &[]), None, "no file is named");
     }
 
     #[test]

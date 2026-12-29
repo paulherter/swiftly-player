@@ -4,8 +4,8 @@
 //! check circles and the delete button at the foot, which asks before it removes anything.
 //!
 //! A finished film opens its title page and a series its series page (`openItem`), the same pages as everywhere; there a
-//! downloaded episode plays from its file. One thing differs on purpose: a right click on a row offers "Bearbeiten" and
-//! "Download entfernen".
+//! downloaded episode plays from its file. A right click on a row, or the menu key, offers
+//! "Download entfernen"; the pencil removes several at once.
 
 use crate::browse;
 use crate::forms::{self, Fm};
@@ -318,7 +318,7 @@ struct Parts {
     settled: bool,
     /// Only the sheet draws: the page it floats over is the title page the sheet was opened from.
     sheet_only: bool,
-    /// The page stands in the right column of the profile ([`DownloadsScreen::embedded`]).
+    /// The page stands in the settings window ([`DownloadsScreen::embedded`]).
     embedded: bool,
     /// Finished files no list entry claims (u2-1b), read from the core.
     orphans: Arc<OrphansPart>,
@@ -402,7 +402,9 @@ struct Line {
 
 /// The width of the content column.
 fn col_w(env: &Env, f: &Fm) -> f32 {
-    if f.form == Form::Desktop {
+    if f.place {
+        env.size.w - 2.0 * forms::PLACE_MARGIN
+    } else if f.form == Form::Desktop {
         env.size.w - 2.0 * browse::metrics(env).edge
     } else {
         env.size.w.min(f.col + 2.0 * f.edge) - 2.0 * f.edge
@@ -613,7 +615,11 @@ fn line(cx: &Cx, ctx: &Ctx, f: &Fm, env: &Env, l: &Line) -> Node {
         ));
     }
     let row = Node::hstack(Align::Center, Some(ROW_GAP), parts).padding(ins(8.0, 0.0, 8.0, 0.0));
-    browse::wide(row, Alignment::LEADING).listed(format!("list.{}", l.key).as_str())
+    let mut row = browse::wide(row, Alignment::LEADING);
+    if f.form == Form::Desktop && l.picked.is_none() {
+        row = row.on_secondary(Action::from(format!("ctx:{}", l.key).as_str()));
+    }
+    row.listed(format!("list.{}", l.key).as_str())
 }
 
 /// The state a title's ring shows: the one the list already put the row under (`ItemRow.state`), so a finished video
@@ -992,6 +998,19 @@ fn delete_title(items: &[DownloadItem], selected: &[String]) -> String {
     )
 }
 
+/// The question before downloads are deleted (`SwiftlySheet(title: deleteTitle)`), for the box at the click: its row, which
+/// reports `go`, and its title. The series page asks the same one for a single episode.
+pub(crate) fn delete_question(
+    items: &[DownloadItem],
+    ids: &[String],
+    go: &str,
+) -> (Vec<MenuEntry>, String) {
+    let remove = MenuItem::new(go, swiftly_l10n::tr("Entfernen"))
+        .icon("trash")
+        .destructive();
+    (vec![MenuEntry::Item(remove)], delete_title(items, ids))
+}
+
 /// `DeleteBar`: the button at the foot of the page in edit mode, grey while nothing is chosen.
 fn delete_bar(cx: &Cx, f: &Fm, p: &Parts, edge: f32) -> Node {
     let active = !p.selected.is_empty();
@@ -1120,7 +1139,7 @@ fn view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>) -> Node {
     let m = browse::metrics(env);
     let edge = m.edge;
     if p.embedded {
-        return column_view(p, env, cx, ctx, &f, edge, overlay);
+        return column_view(p, env, cx, ctx, &f, forms::PLACE_MARGIN, overlay);
     }
     let mut head = browse::wide(
         browse::title_word(cx, swiftly_l10n::tr("Downloads")),
@@ -1159,9 +1178,8 @@ fn view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>) -> Node {
     }
 }
 
-/// The list in the right column of the profile (`DownloadsView(subpage: true)` in `PadProfile`): the column's title like
-/// "Konto" beside it, the edit button as a glass disc clear of the X (`closeOverColumn`), no storage bar and no way back.
-/// The column has no ground: the profile and its X lie under it.
+/// The list in the settings window (`DownloadsView(subpage: true)`): the window has its title, "Bearbeiten" and the way back.
+/// It has no storage bar (the area's page has it) and no ground: the window lies under it.
 fn column_view(
     p: &Parts,
     env: &Env,
@@ -1172,27 +1190,8 @@ fn column_view(
     overlay: Option<Node>,
 ) -> Node {
     let clear = swiftly_render::Color::new(0.0, 0.0, 0.0, 0.0);
-    let any = !p.list.rows.is_empty();
-    let mut title = forms::place_pane_title(cx, swiftly_l10n::tr("Downloads"));
-    if any {
-        let (symbol, label) = if p.edit {
-            ("x", swiftly_l10n::tr("Fertig"))
-        } else {
-            ("pencil-simple.fill", swiftly_l10n::tr("Bearbeiten"))
-        };
-        let disc = forms::glass_glyph(
-            &ctx.icons,
-            f,
-            (symbol, EDIT_GLASS_GLYPH, 0.0),
-            label,
-            "edit",
-        )
-        .frame(Some(EDIT_HIT), Some(EDIT_HIT), Alignment::CENTER)
-        .padding(ins(0.0, 0.0, 0.0, EDIT_CLEAR_OF_X));
-        title = title.overlay(disc, Alignment::TRAILING);
-    }
-    let head = title.padding(ins(forms::PLACE_TOP_PAGE, 0.0, HEAD_BOTTOM, 0.0));
-    if any {
+    let head = Node::fixed(0.0, swiftly_ui::window_rows::metric::PAGE_TOP);
+    if !p.list.rows.is_empty() {
         let rows = over_the_bar(p, body(cx, env, f, p, ctx));
         let foot = foot(cx, f, env, p, edge, overlay);
         return widgets::mac_page_on(clear, env, edge, head, rows, foot);
@@ -1206,10 +1205,6 @@ fn column_view(
         .overlay(mac_empty_state(cx, ctx), Alignment::CENTER);
     crate::desk::over(page, overlay, Alignment::TOP_LEADING)
 }
-
-/// The glyph on the glass disc, and the room the X takes beside it (`Size.controlHeight` and `Spacing.md`).
-const EDIT_GLASS_GLYPH: f32 = 20.0;
-const EDIT_CLEAR_OF_X: f32 = 44.0 + 12.0;
 
 /// From the title's line to the storage bar and from the header to the list. The line is 40 high in a row of 44, so 12
 /// under the row are 14 under the line, as at the library's chips.
@@ -1260,9 +1255,13 @@ pub struct DownloadsScreen {
     sheet_dirty: bool,
     settled: bool,
     sheet_only: bool,
+    /// How many pages the section behind had open when this page came up: what is over that was opened from here.
+    opened_at: usize,
     embedded: bool,
     /// Where the pointer was last, in the page's points.
     pointer: (f32, f32),
+    /// What "Download entfernen" of a row's menu would remove, once the question is answered.
+    removing: Vec<String>,
     /// "Wieder aufnehmen" was pressed: the host fetches the server items of the offers ([`Self::take_reclaim`]).
     reclaim_wanted: bool,
     /// "Erneut versuchen" of the season sheet was pressed: the host reads the seasons again ([`Self::take_season_retry`]).
@@ -1389,8 +1388,10 @@ impl DownloadsScreen {
             sheet_dirty: false,
             settled: false,
             sheet_only: false,
+            opened_at: 0,
             embedded: false,
             pointer: (-1.0, -1.0),
+            removing: Vec::new(),
             reclaim_wanted: false,
             season_retry: false,
             real_covers: covers,
@@ -1424,6 +1425,16 @@ impl DownloadsScreen {
         self.embedded = true;
         self.sync();
         self
+    }
+
+    /// Whether the titles can be chosen now; `None` while there is none. The window's head has the button.
+    pub(crate) fn choosing(&self) -> Option<bool> {
+        (!self.vm.list().rows.is_empty()).then_some(self.edit)
+    }
+
+    /// "Bearbeiten" or "Fertig" in the window's head was pressed.
+    pub(crate) fn toggle_edit(&mut self) {
+        self.tapped(&Action::from("edit"));
     }
 
     /// Closes what lies over the list (a menu, a sheet) or ends the editing. False when there is nothing to close.
@@ -1502,25 +1513,52 @@ impl DownloadsScreen {
         self.ui.pointer_leave(now);
         self.drain();
     }
-    /// A right click: nothing here takes one, as on the Mac (the pencil removes downloads).
+    /// A right click: the menu of the row under it.
     pub fn secondary_click(&mut self, x: f32, y: f32, now: f64) -> bool {
         let used = self.ui.secondary_click(x, y, now);
         self.drain();
         used
     }
 
-    /// The question over the delete button (`SwiftlySheet(title: deleteTitle)`): the same words and "Entfernen".
+    /// The menu key and Shift+F10: the menu of the row that has the keyboard focus, its entry highlighted. False when nothing
+    /// opened.
+    pub fn open_menu_at_focus(&mut self, now: f64) -> bool {
+        if self.menu.is_open() || self.sheet.is_some() || !self.ui.secondary_at_focus(now) {
+            return false;
+        }
+        self.drain();
+        if !self.menu.is_open() {
+            return false;
+        }
+        let _ = self.menu.key(popover::MenuKey::Down, now);
+        true
+    }
+
+    /// The menu of a row (a single title, or a series with its finished episodes `ids`) at the pointer.
+    fn open_row_menu(&mut self, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.removing = ids;
+        let item = MenuItem::new("ctx.remove", swiftly_l10n::tr("Download entfernen"))
+            .icon("trash")
+            .destructive();
+        self.menu.open(
+            vec![MenuEntry::Item(item)],
+            popover::Anchor::Pointer(Point::new(self.pointer.0, self.pointer.1)),
+            feel::DROPDOWN_WIDTH,
+            false,
+        );
+    }
+
+    /// The question over the delete button: the same words and "Entfernen".
     fn ask_delete(&mut self) {
         if self.selected.is_empty() {
             return;
         }
-        let remove = MenuItem::new("delete.go", swiftly_l10n::tr("Entfernen"))
-            .icon("trash")
-            .destructive();
-        let title = delete_title(&self.items, &self.selected);
+        let (row, title) = delete_question(&self.items, &self.selected, "delete.go");
         let at = self.spot_on("delete");
-        self.menu
-            .open_boxed(vec![MenuEntry::Item(remove)], title, at);
+        self.menu.open_boxed(row, title, at);
     }
 
     /// Where the box of a button hangs: at the click on it, else (the keyboard) in its middle.
@@ -1677,6 +1715,14 @@ impl DownloadsScreen {
     pub fn set_sheet_only(&mut self, on: bool) {
         self.sheet_only = on;
         self.sheet_dirty = true;
+    }
+
+    pub(crate) fn set_opened_at(&mut self, pages: usize) {
+        self.opened_at = pages;
+    }
+
+    pub(crate) fn opened_at(&self) -> usize {
+        self.opened_at
     }
 
     /// Whether only the sheet draws (see [`DownloadsScreen::set_sheet_only`]).
@@ -1880,9 +1926,18 @@ impl DownloadsScreen {
             self.ask_delete();
         } else if is("delete.go") {
             self.menu.close();
-            let ids = std::mem::take(&mut self.selected);
+            // The question of the pencil's choice, or of the row whose menu asked.
+            let ids = if self.edit {
+                self.edit = false;
+                std::mem::take(&mut self.selected)
+            } else {
+                std::mem::take(&mut self.removing)
+            };
             self.remove(&ids);
-            self.edit = false;
+        } else if is("ctx.remove") {
+            let (row, title) = delete_question(&self.items, &self.removing, "delete.go");
+            let at = Point::new(self.pointer.0, self.pointer.1);
+            self.menu.open_boxed(row, title, at);
         }
         let list = self.vm.list();
         for r in &list.rows {
@@ -1898,6 +1953,8 @@ impl DownloadsScreen {
                 } else {
                     self.titles.push(crate::live_offline::series_tile(r));
                 }
+            } else if is(&format!("ctx:grp:{}", r.id)) {
+                self.open_row_menu(group_ids);
             }
             for i in &r.items {
                 let id = &i.id;
@@ -1912,6 +1969,8 @@ impl DownloadsScreen {
                                 .map(|d| crate::live_offline::title_tile(&d)),
                         );
                     }
+                } else if is(&format!("ctx:row:{id}")) {
+                    self.open_row_menu(vec![id.clone()]);
                 } else if is(&format!("ring:{id}"))
                     && let Some(intent) = crate::live_downloads::ring_press(i.state, id)
                 {
@@ -2111,8 +2170,18 @@ impl DownloadsScreen {
 
     fn drain(&mut self) {
         for ev in self.ui.take_events() {
-            if let UiEvent::Tap(a) = ev {
-                self.tapped(&a);
+            match ev {
+                UiEvent::Tap(a) => self.tapped(&a),
+                UiEvent::Secondary { action, x, y } => {
+                    // What lies over the list takes the click: a menu closes, a sheet stays.
+                    if self.menu.is_open() {
+                        self.menu.close();
+                    } else if self.sheet.is_none() {
+                        self.pointer = (x, y);
+                        self.tapped(&action);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -2122,9 +2191,9 @@ impl DownloadsScreen {
 mod core_rule_tests {
     use super::*;
 
-    /// As on the Mac a row has no menu: a right click does nothing, and the pencil leads to removing.
+    /// F-596: a right click on a row offers "Download entfernen", and the pencil leads to removing as well.
     #[test]
-    fn a_row_has_no_menu_and_the_pencil_removes_what_is_chosen() {
+    fn a_row_has_a_menu_and_the_pencil_removes_what_is_chosen() {
         let env = Env::new(
             swiftly_layout::Size::new(1280.0, 800.0),
             1.0,
@@ -2134,9 +2203,14 @@ mod core_rule_tests {
         let _ = s.frame(0.0);
         for key in ["row:f1", "grp:serie-s1"] {
             let [x, y, w, h] = s.ui.frame_of(key).expect(key);
-            assert!(!s.secondary_click(x + w / 2.0, y + h / 2.0, 10.0), "{key}");
+            assert!(s.secondary_click(x + w / 2.0, y + h / 2.0, 10.0), "{key}");
+            assert!(s.sheet_open(), "{key}: its menu");
+            let _ = s.frame(20.0);
+            assert!(s.ui.frame_of("menu-panel").is_some(), "at the pointer");
+            s.back(30.0);
+            assert!(!s.sheet_open() && s.is_open(), "Esc closes only the menu");
+            let _ = s.frame(35.0);
         }
-        assert!(!s.sheet_open());
         assert!(s.ui.frame_of("edit").is_some(), "the pencil is on the page");
         s.press("edit");
         assert!(s.editing());
@@ -2156,6 +2230,95 @@ mod core_rule_tests {
         s.press("delete");
         s.press("delete.go");
         assert!(!s.editing() && !s.sheet_open(), "removed, back to the list");
+    }
+
+    fn mixed() -> DownloadsScreen {
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 800.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut s = DownloadsScreen::new(env, Cx::deterministic(), Scenario::Mixed);
+        let _ = s.frame(0.0);
+        s
+    }
+
+    fn stored(s: &DownloadsScreen) -> Vec<String> {
+        let mut ids: Vec<String> = s.vm.entries().into_iter().map(|i| i.id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// F-596: "Download entfernen" of a row asks with the page's own question and removes that row alone, a series with its
+    /// finished episodes and a title that still loads too. The list and the storage bar follow at once.
+    #[test]
+    fn the_menu_of_a_row_removes_it_after_the_question() {
+        for (key, title, left) in [
+            (
+                "row:f2",
+                "1 entfernen \u{00B7} 1,8 GB",
+                vec!["e1", "e2", "e3", "e4", "f1"],
+            ),
+            (
+                "grp:serie-s1",
+                "3 entfernen \u{00B7} 2,7 GB",
+                vec!["e4", "f1", "f2"],
+            ),
+            (
+                "row:f1",
+                "1 entfernen \u{00B7} 2,4 GB",
+                vec!["e1", "e2", "e3", "e4", "f2"],
+            ),
+        ] {
+            let mut s = mixed();
+            let all = stored(&s);
+            let [x, y, w, h] = s.ui.frame_of(key).expect(key);
+            let at = (x + w / 2.0, y + h / 2.0);
+            // Asked and left with Esc: nothing goes.
+            assert!(s.secondary_click(at.0, at.1, 10.0));
+            s.press("ctx.remove");
+            let _ = s.frame(20.0);
+            let asked = s.menu.boxed().expect("the question");
+            assert_eq!((asked.title, asked.entries.len()), (title, 1), "{key}");
+            assert_eq!((asked.at.x, asked.at.y), at, "at the click");
+            s.back(30.0);
+            assert_eq!(stored(&s), all);
+            let _ = s.frame(40.0);
+            // Asked and answered: only this row goes.
+            assert!(s.secondary_click(at.0, at.1, 50.0));
+            s.press("ctx.remove");
+            s.press("delete.go");
+            let _ = s.frame(60.0);
+            assert!(!s.sheet_open());
+            assert_eq!(stored(&s), left, "{key}");
+            assert_eq!(s.ui.frame_of(key), None, "{key} left the list");
+            assert_eq!(s.items.len(), left.len(), "what the storage bar counts");
+        }
+    }
+
+    /// F-596: the menu key opens the menu of the row with the keyboard focus. In edit mode a row is chosen, it has none.
+    #[test]
+    fn the_menu_key_opens_the_menu_of_the_focused_row() {
+        use swiftly_ui::{Dir, NavKey};
+        let mut s = mixed();
+        assert!(!s.open_menu_at_focus(5.0), "no focus is shown yet");
+        s.nav_key(NavKey::Arrow(Dir::Down), true, 10.0);
+        s.nav_key(NavKey::Arrow(Dir::Down), false, 12.0);
+        assert!(
+            s.ui.set_focus(swiftly_ui::components::focus_id("row:f2"), 14.0),
+            "the row takes the focus"
+        );
+        let _ = s.frame(20.0);
+        assert!(s.open_menu_at_focus(30.0));
+        assert_eq!(s.removing, ["f2".to_owned()]);
+        s.nav_key(NavKey::Enter, true, 40.0);
+        assert!(s.menu.boxed().is_some(), "Return on the row asks");
+        s.back(50.0);
+        s.press("edit");
+        let _ = s.frame(60.0);
+        let [x, y, w, h] = s.ui.frame_of("row:f2").expect("its row");
+        assert!(!s.secondary_click(x + w / 2.0, y + h / 2.0, 70.0));
+        assert!(!s.sheet_open());
     }
 
     #[test]

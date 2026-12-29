@@ -1,9 +1,17 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.rustcore.host.withOwnHeaders
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -11,6 +19,7 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -150,6 +159,225 @@ class StreamNextLeaderTest {
             assertTrue(rows.contains("https://fremd.test/werbung.ts"))
             assertTrue(text.contains("URI=\"/$mark/Videos/1/init.mp4\""))
             assertEquals("${a.body.size}", a.fields["content-length"])
+        }
+    }
+
+    /** A forwarder for servers with own headers at these addresses. */
+    private fun forwarder(vararg own: String): StreamForwarder {
+        val table: (String) -> Map<String, String> = { url -> if (own.any(url::startsWith)) mapOf("X-Gate" to "made-up-gate") else emptyMap() }
+        return StreamForwarder(table, OkHttpClient.Builder().addInterceptor { chain ->
+            chain.proceed(chain.request().withOwnHeaders(table(chain.request().url.toString())))
+        }.build())
+    }
+
+    private fun server(answer: (RecordedRequest) -> MockResponse) = MockWebServer().apply {
+        dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest) = answer(request) }
+        start(InetAddress.getByName("127.0.0.1"), 0)
+    }
+
+    /** The list came over https: a piece over http, or at another server, gets no own headers, also when there are some for it. */
+    @Test fun aPieceOutsideTheOwnServerGetsNoOwnHeaders() {
+        val w = forwarder("https://jf.guard.test/", "http://jf.guard.test/", "https://other.guard.test/")
+        val asked = "https://jf.guard.test/a/main.m3u8?api_key=made-up-key".toHttpUrl()
+        val mark = URI(w.address(asked.toString())).path.split("/")[1]
+        val list = "http://jf.guard.test/1.ts?api_key=made-up-key&n=1\r\nhttps://other.guard.test/2.ts\r\nhttps://jf.guard.test/3.ts\r\n/4.ts\r\n5.ts\r\ndata:x"
+        val rows = w.listWrite(list, mark, asked, asked, false).split("\r\n")
+        assertEquals(listOf("http://jf.guard.test/1.ts?n=1", "https://other.guard.test/2.ts",
+            "http://127.0.0.1:${w.currentPort}/$mark/3.ts", "/$mark/4.ts", "5.ts", "data:x"), rows)
+    }
+
+    /** The own server moved the list: its relative pieces lie where it came from. */
+    @Test fun aListThatMovedOnTheOwnServerKeepsItsPlace() {
+        val w = forwarder("http://jf.guard.test/")
+        val asked = "http://jf.guard.test/a/main.m3u8".toHttpUrl()
+        val mark = URI(w.address(asked.toString())).path.split("/")[1]
+        val here = "http://127.0.0.1:${w.currentPort}/$mark"
+        assertEquals("$here/b/0.ts\n$here/1.ts", w.listWrite("0.ts\n/1.ts", mark, asked, "http://jf.guard.test/b/main.m3u8".toHttpUrl(), false))
+        // From http to https: asked for at the address the headers belong to.
+        assertEquals("$here/a/0.ts", w.listWrite("0.ts", mark, asked, "https://jf.guard.test/a/main.m3u8".toHttpUrl(), false))
+    }
+
+    /** A list of another server, with the type and the name of one or without: nothing in it leads to the own one through here. */
+    @Test fun aListOfAnotherServerOpensNothingAtTheOwnOne() {
+        var own = ""
+        val other = server { r ->
+            val type = if (r.path!!.endsWith(".m3u8")) "application/vnd.apple.mpegurl" else "application/octet-stream"
+            MockResponse().setHeader("Content-Type", type).setBody("\uFEFF#EXTM3U\r\n${own}private/0.ts\r\n1.ts\r\n")
+        }
+        val first = server { r -> MockResponse().setResponseCode(302).setHeader("Location", other.url("/live" + r.path)) }
+        own = first.url("/").toString()
+        val w = forwarder(own)
+        try {
+            for (name in listOf("watch", "main.m3u8")) {
+                val a = raw(URI(w.address(own + name)))
+                assertEquals(200, a.status)
+                assertEquals("#EXTM3U\r\n${own}private/0.ts\r\n${other.url("/live/1.ts")}\r\n", String(a.body))
+                assertEquals(null, other.takeRequest().getHeader("X-Gate"))
+            }
+        } finally { first.shutdown(); other.shutdown() }
+    }
+
+    /** Over another server and back: the own one gets nothing any more, for its list and for what that names. */
+    @Test fun aListOnTheWayBackBringsNothingAlong() {
+        var back = ""
+        val other = server { MockResponse().setResponseCode(302).setHeader("Location", back) }
+        val first = server { r ->
+            if (r.path == "/back/main.m3u8") MockResponse().setBody("#EXTM3U\n0.ts")
+            else MockResponse().setResponseCode(302).setHeader("Location", other.url("/"))
+        }
+        back = first.url("/back/main.m3u8").toString()
+        val w = forwarder(first.url("/").toString())
+        try {
+            val a = raw(URI(w.address(first.url("/main.m3u8").toString())))
+            assertEquals("#EXTM3U\n${first.url("/back/0.ts")}", String(a.body))
+            assertEquals("made-up-gate", first.takeRequest().getHeader("X-Gate"))
+            assertEquals(null, first.takeRequest().getHeader("X-Gate"))
+        } finally { first.shutdown(); other.shutdown() }
+    }
+
+    /** A slow tuner sends the head long before the first bytes: it reaches the player at once. */
+    @Test fun theHeadOfAFilmDoesNotWaitForItsFirstBytes() {
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { tuner ->
+            tuner.soTimeout = 10_000
+            val base = "http://127.0.0.1:${tuner.localPort}/"
+            val w = forwarder(base)
+            val u = URI(w.address(base + "channel"))
+            Socket(InetAddress.getByName("127.0.0.1"), u.port).use { player ->
+                player.soTimeout = 8_000
+                player.getOutputStream().write("GET ${u.rawPath} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray())
+                tuner.accept().use { asked ->
+                    assertNotNull(RequestHeader.read(asked.getInputStream()))
+                    Thread.sleep(300)
+                    asked.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: 4\r\nConnection: close\r\n\r\n".toByteArray())
+                    // The body only follows once the player has the head.
+                    val head = StringBuilder()
+                    while (!head.endsWith("\r\n\r\n")) { val b = player.getInputStream().read(); assertTrue(b >= 0); head.append(b.toChar()) }
+                    assertTrue("$head", head.startsWith("HTTP/1.1 200 "))
+                    asked.getOutputStream().write("film".toByteArray())
+                    assertEquals("film", String(player.getInputStream().readBytes()))
+                }
+            }
+            w.end()
+        }
+    }
+
+    /** Only picture and sound are clear, and the types of playlists, which begin like those of sound, stay playlists. */
+    @Test fun typesThatLeaveItOpen() {
+        for (open in listOf("", "application/octet-stream", "text/plain")) assertTrue(open, StreamForwarder.typeIsOpen(open))
+        for (clear in listOf("video/mp2t", "Video/MP4; codecs=x", "audio/mpeg")) assertFalse(clear, StreamForwarder.typeIsOpen(clear))
+        for (type in listOf("audio/mpegurl", "audio/x-mpegurl")) {
+            val own = server { MockResponse().setHeader("Content-Type", type).setBody("#EXTM3U\n/a.ts") }
+            val w = forwarder(own.url("/").toString())
+            try {
+                val u = URI(w.address(own.url("/channel").toString()))
+                assertEquals("#EXTM3U\n/${u.path.split("/")[1]}/a.ts", String(raw(u).body))
+            } finally { w.end(); own.shutdown() }
+        }
+    }
+
+    @Test fun aPartOfAListIsNotPassedOn() {
+        val own = server { MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-19/400").setBody("#EXTM3U\nhttp://a.tes") }
+        val w = forwarder(own.url("/").toString())
+        try {
+            val a = raw(URI(w.address(own.url("/film").toString())), "bytes=0-19")
+            assertEquals(502, a.status)
+            assertEquals(0, a.body.size)
+        } finally { own.shutdown() }
+    }
+
+    @Test fun aListIsKnownByItsBeginning() {
+        for (yes in listOf("#EXTM3U", "\r\n #EXTM3U\r\n", "\uFEFF#EXTM3U\n")) assertTrue(yes, StreamForwarder.startsList(yes.toByteArray()))
+        for (no in listOf("", "#EXTINF:4,", "the film", "1\n00:00:01,000")) assertFalse(no, StreamForwarder.startsList(no.toByteArray()))
+        assertFalse(StreamForwarder.isPart(null))
+        assertFalse(StreamForwarder.isPart("bytes 0-99/100"))
+        assertTrue(StreamForwarder.isPart("bytes 0-98/100"))
+        assertTrue(StreamForwarder.isPart("bytes 1-99/100"))
+    }
+
+    /** Connections that say nothing never keep the player out, however many they are; the oldest of them close. */
+    @Test fun strangersNeverKeepThePlayerOut() {
+        PreItem(file).use { entries ->
+            val w = nextLeader(entries)
+            val u = URI(w.address(entries.url("/Videos/1/stream.mkv")))
+            val silent = List(StreamForwarder.MostStrangers + 8) { Socket(InetAddress.getByName("127.0.0.1"), u.port) }
+            try {
+                assertTrue(raw(u).body.contentEquals(file))
+                silent.first().soTimeout = 5_000
+                // Closed: the end or a reset, never the time limit.
+                val end = runCatching { silent.first().getInputStream().read() }
+                assertTrue("$end", end.getOrNull() == -1 || end.exceptionOrNull().let { it != null && it !is SocketTimeoutException })
+            } finally { silent.forEach { it.close() }; w.end() }
+        }
+    }
+
+    /** Forty subtitles wait for a slow server: the film and a jump in it come at once. */
+    @Test fun manySubtitlesNeverHoldUpTheFilm() {
+        val asked = CountDownLatch(40); val answer = CountDownLatch(1)
+        val own = server { r ->
+            if (r.path!!.endsWith(".srt")) { asked.countDown(); answer.await(30, TimeUnit.SECONDS); MockResponse().setBody("Hi") }
+            else MockResponse().setBody("film")
+        }
+        val w = forwarder(own.url("/").toString())
+        try {
+            val subtitle = URI(w.address(own.url("/1.srt").toString()))
+            val got = CountDownLatch(40)
+            repeat(40) { Thread { if (String(raw(subtitle).body) == "Hi") got.countDown() }.start() }
+            assertTrue(asked.await(20, TimeUnit.SECONDS))
+            val film = URI(w.address(own.url("/film.mkv").toString()))
+            repeat(2) { assertEquals("film", String(raw(film).body)) }
+            answer.countDown()
+            assertTrue(got.await(20, TimeUnit.SECONDS))
+        } finally { answer.countDown(); w.end(); own.shutdown() }
+    }
+
+    /** The player leaves before the server has answered: the request ends. One that waits gets its answer, however late. */
+    @Test fun aRequestEndsWithItsPlayer() {
+        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { silent ->
+            silent.soTimeout = 10_000
+            val base = "http://127.0.0.1:${silent.localPort}/"
+            val w = forwarder(base)
+            val u = URI(w.address(base + "film.mkv"))
+            val player = Socket(InetAddress.getByName("127.0.0.1"), u.port)
+            player.getOutputStream().write("GET ${u.rawPath} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray())
+            silent.accept().use { request ->
+                assertNotNull(RequestHeader.read(request.getInputStream()))
+                request.soTimeout = 2_500
+                assertThrows(SocketTimeoutException::class.java) { request.getInputStream().read() }
+                player.close()
+                request.soTimeout = 10_000
+                assertEquals(-1, request.getInputStream().read())
+            }
+            w.end()
+        }
+        val late = server { Thread.sleep(2_500); MockResponse().setBody("film") }
+        val w = forwarder(late.url("/").toString())
+        try { assertEquals("film", String(raw(URI(w.address(late.url("/film.mkv").toString()))).body)) } finally { w.end(); late.shutdown() }
+    }
+
+    /** The last player gone, everything closes; one that is still there keeps it. */
+    @Test fun everythingClosesWithTheFilm() {
+        PreItem(file).use { entries ->
+            val w = nextLeader(entries)
+            val film = Any(); val channel = Any()
+            w.hold(film); w.hold(channel)
+            val u = URI(w.address(entries.url("/endlos")))
+            Socket(InetAddress.getByName("127.0.0.1"), u.port).use { v ->
+                v.getOutputStream().write("GET ${u.rawPath} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray())
+                assertTrue(v.getInputStream().read(ByteArray(65536)) > 0)
+                w.letGo(channel); w.letGo(channel)
+                assertEquals(u.port, w.currentPort)
+                w.letGo(film)
+                assertEquals(0, w.currentPort)
+                // Paused: nothing is read here, and the request at the server ends all the same.
+                repeat(100) { if (!entries.endlessCancelled.get()) Thread.sleep(50) }
+                assertTrue("still asked for", entries.endlessCancelled.get())
+            }
+            assertTrue(runCatching { Socket(InetAddress.getByName("127.0.0.1"), u.port).close() }.isFailure)
+            // The next film starts anew, and the old address no longer counts.
+            val next = URI(w.address(entries.url("/Videos/1/stream.mkv")))
+            assertEquals(200, raw(next).status)
+            assertEquals(404, raw(next.port, u.rawPath).status)
+            w.end()
         }
     }
 

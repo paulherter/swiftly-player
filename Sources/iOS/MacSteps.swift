@@ -11,7 +11,8 @@ import UIKit
 /// at `launch` / `terminate` and starts the app once per part. Runs only with `-SwiftlyLiveMemory` (never a real account).
 /// Commands: wait s | tap L | tapid ID | tapxy x y (0...1) | hold L | holdxy x y s | drag x1 y1 x2 y2 | up / down [n] | seek L | type T
 /// | clear | return | until s A|B | need A|B | expect L | absent L | shot N | labels | frames L | tree N | get / post PATH
-/// Only here: `size w h` (the window in points), `activate-label L` (the accessibility action instead of a touch), `action L|NAME` (a named accessibility action).
+/// Only here: `drag-hold x1 y1 x2 y2 s NAME` (holds the end for s seconds, then writes the labels and the picture NAME, and only
+/// then lets go), `size w h` (the window in points), `activate-label L` (the accessibility action instead of a touch), `action L|NAME` (a named accessibility action).
 ///
 /// `steps.log` in the live folder says what every step did. Whatever was not found counts as a miss; the last line is
 /// `END misses=<n>` and the exit code is 3 with misses, 0 without.
@@ -186,7 +187,8 @@ enum MacSteps {
 
     /// One finger: down at `from`, held or moved to `to`, up. `false`: this system no longer takes such a touch.
     @discardableResult
-    private static func finger(_ from: CGPoint, to: CGPoint? = nil, hold: Double = 0.06, in window: UIWindow) async -> Bool {
+    private static func finger(_ from: CGPoint, to: CGPoint? = nil, hold: Double = 0.06, in window: UIWindow,
+                               atEnd: () async -> Void = {}) async -> Bool {
         let app = UIApplication.shared, touch = UITouch()
         guard let goal = target(from, window),
               let (eventName, makeEvent) = method(app, "_touchesEvent", as: (@convention(c) (NSObject, Selector) -> UIEvent?).self),
@@ -216,10 +218,11 @@ enum MacSteps {
                 let part = Double(i) / 14
                 _ = send(.moved, CGPoint(x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part))
             }
-            await rest(0.1)
+            await rest(max(hold, 0.1))
         } else {
             await rest(hold)
         }
+        await atEnd()
         _ = send(.ended, to ?? from)
         return true
     }
@@ -288,7 +291,12 @@ enum MacSteps {
     // MARK: The script
 
     /// How many numbers a command needs.
-    private static let numbers = ["size": 2, "tapxy": 2, "holdxy": 2, "drag": 4, "until": 1]
+    private static let numbers = ["size": 2, "tapxy": 2, "holdxy": 2, "drag": 4, "drag-hold": 5, "until": 1]
+
+    private static func labels() {
+        let all = elements().filter(\.onScreen).map { $0.label + ($0.value.isEmpty ? "" : "=\($0.value)") }.filter { !$0.isEmpty }
+        log("  labels: " + all.reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }.joined(separator: " | "))
+    }
 
     private static func run(_ script: String) async {
         for raw in script.split(whereSeparator: \.isNewline) {
@@ -310,6 +318,12 @@ enum MacSteps {
                 await self.rest(0.6)
             case "drag":
                 if !(await finger(at(n, 0, window), to: at(n, 2, window), in: window)) { miss("NO TOUCH") }
+                await self.rest(0.8)
+            case "drag-hold":
+                if !(await finger(at(n, 0, window), to: at(n, 2, window), hold: n[4], in: window, atEnd: {
+                    labels()
+                    if p.count > 5 { await LiveRun.proofShot(p[5]) }
+                })) { miss("NO TOUCH") }
                 await self.rest(0.8)
             case "down": for _ in 0..<Int(n.first ?? 1) { await swipe(0.75, 0.3) }
             case "up": for _ in 0..<Int(n.first ?? 1) { await swipe(0.35, 0.8) }
@@ -353,9 +367,7 @@ enum MacSteps {
             case "expect": if visible(rest) != nil { log("  EXPECT PASS '\(rest)'") } else { miss("EXPECT FAIL '\(rest)'") }
             case "absent": if visible(rest) == nil { log("  ABSENT PASS '\(rest)'") } else { miss("ABSENT FAIL '\(rest)'") }
             case "shot": await LiveRun.proofShot(rest)
-            case "labels":
-                let all = elements().filter(\.onScreen).map { $0.label + ($0.value.isEmpty ? "" : "=\($0.value)") }.filter { !$0.isEmpty }
-                log("  labels: " + all.reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }.joined(separator: " | "))
+            case "labels": labels()
             case "frames": for hit in elements().filter({ contains($0, rest) }).prefix(8) { log("  '\(hit.label)' \(hit.frame) \(hit.hittable ? "reachable" : "not reachable")") }
             case "tree":
                 let lines = elements().map { "\($0.hittable ? "+" : "-") \($0.isControl ? "control" : "text") '\($0.label)' value='\($0.value)' id='\($0.id)' \($0.frame) actions=\($0.element.accessibilityCustomActions?.map(\.name) ?? [])" }

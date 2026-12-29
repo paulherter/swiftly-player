@@ -1,5 +1,5 @@
 {
-  "note": "Sharing, replayed in order by tests/TransferTest.php against a real App; the Rust core replays the same file against its client types. device = who signs the request (owner, new, other; see device-signature.json for how). {{name}} is a variable: owner_proof = an App Store lifetime receipt ({\"apple\": {\"transaction\": ...}}), new_device/other_device = device ids, others are captured from answers. shape = exact field set with types (string, int, bool, null, list, object). values = fixed or captured values.",
+  "note": "Sharing, replayed in order by tests/TransferTest.php against a real App; the Rust core replays the same file against its client types. device = who signs the request (owner, new, other, third; see device-signature.json for how). {{name}} is a variable: owner_proof = an App Store lifetime receipt ({\"apple\": {\"transaction\": ...}}), new_device/other_device/third_device = device ids, others are captured from answers. shape = exact field set with types (string, int, bool, null, list, object). values = fixed or captured values.",
   "steps": [
     {
       "name": "new device opens a code",
@@ -62,12 +62,14 @@
       "status": 200,
       "shape": {
         "platform": "string",
+        "app": "string",
         "expires": "int",
         "now": "int",
         "seat": "object"
       },
       "values": {
         "platform": "windows",
+        "app": "player",
         "seat": {
           "state": "free"
         }
@@ -79,8 +81,7 @@
       "path": "/transfer/approve",
       "request": {
         "code": "{{code}}",
-        "proof": "{{owner_proof}}",
-        "move": false
+        "proof": "{{owner_proof}}"
       },
       "status": 200,
       "shape": {
@@ -98,8 +99,7 @@
       "path": "/transfer/approve",
       "request": {
         "code": "{{code}}",
-        "proof": "{{owner_proof}}",
-        "move": false
+        "proof": "{{owner_proof}}"
       },
       "status": 200,
       "shape": {
@@ -258,18 +258,68 @@
       }
     },
     {
-      "name": "seat is taken",
+      "name": "a second one has its own seat",
       "device": "owner",
       "path": "/transfer/approve",
       "request": {
         "code": "{{code2}}",
-        "proof": "{{owner_proof}}",
-        "move": false
+        "proof": "{{owner_proof}}"
+      },
+      "status": 200,
+      "shape": {
+        "ok": "bool",
+        "platform": "string"
+      },
+      "values": {
+        "ok": true
+      }
+    },
+    {
+      "name": "third Windows device opens a code",
+      "device": "third",
+      "path": "/transfer/open",
+      "request": {
+        "device_id": "{{third_device}}",
+        "platform": "windows"
+      },
+      "status": 200,
+      "shape": {
+        "code": "string",
+        "expires": "int",
+        "now": "int"
+      },
+      "capture": {
+        "code3": "code"
+      }
+    },
+    {
+      "name": "both seats are taken",
+      "device": "owner",
+      "path": "/transfer/peek",
+      "request": {
+        "code": "{{code3}}",
+        "proof": "{{owner_proof}}"
+      },
+      "status": 200,
+      "shape": {
+        "platform": "string",
+        "app": "string",
+        "expires": "int",
+        "now": "int",
+        "seat": "object"
+      }
+    },
+    {
+      "name": "nobody leaves unless named",
+      "device": "owner",
+      "path": "/transfer/approve",
+      "request": {
+        "code": "{{code3}}",
+        "proof": "{{owner_proof}}"
       },
       "status": 403,
       "shape": {
         "error": "string",
-        "since": "int",
         "move_after": "null"
       },
       "values": {
@@ -277,13 +327,13 @@
       }
     },
     {
-      "name": "owner moves the seat",
+      "name": "owner replaces the first device",
       "device": "owner",
       "path": "/transfer/approve",
       "request": {
-        "code": "{{code2}}",
+        "code": "{{code3}}",
         "proof": "{{owner_proof}}",
-        "move": true
+        "replace": "{{new_device}}"
       },
       "status": 200,
       "shape": {
@@ -326,7 +376,7 @@
       },
       "values": {
         "plan": "lifetime",
-        "connected": 1
+        "connected": 2
       }
     },
     {

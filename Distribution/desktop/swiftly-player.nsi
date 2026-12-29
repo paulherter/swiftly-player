@@ -1,5 +1,5 @@
 ; Swiftly Player Setup (NSIS). Per-user install, no admin rights. Built by Werkzeuge/package-desktop.sh with
-; makensis -DVERSION=x.y.z -DSTAGE=<folder with "Swiftly Player.exe" and libmpv-2.dll> -DOUTFILE=<Setup.exe> -DICON=<ico>
+; makensis -DVERSION=x.y.z -DSTAGE=<folder with "Swiftly Player.exe" and libmpv-2.dll> -DOUTFILE=<Setup.exe> -DICON=<ico> -DBUILD=<build number>
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -38,6 +38,8 @@ VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "Swiftly Player"
 VIAddVersionKey "FileDescription" "Swiftly Player Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
+; The build tells the installers of two betas apart (Werkzeuge/release-files.py reads it).
+VIAddVersionKey "Comments" "Swiftly Player ${VERSION} (${BUILD})"
 VIAddVersionKey "CompanyName" "Paul Herter"
 
 ; The released 1.0.x app was installed by an Inno Setup installer (AppId below, uninstall entry "<AppId>_is1", per user or all

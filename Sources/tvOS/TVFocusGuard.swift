@@ -60,6 +60,21 @@ enum TVFocusGuard {
         }
     }
 
+    /// **Before a page that was hidden is asked for focus.** Measured (F-551): once a page has been faded out and disabled, assigning its
+    /// `FocusState` sends the focus to the first tab or moves nothing, also long after the page is enabled again. After its
+    /// focus items were gone through once, the same assignment works. This only reads, it moves nothing.
+    static func lookAround() {
+        guard let window = topController()?.viewIfLoaded?.window else { return }
+        look(in: window, depth: 0)
+    }
+
+    private static func look(in container: any UIFocusItemContainer, depth: Int) {
+        guard depth < 80 else { return }
+        for item in container.focusItems(in: container.coordinateSpace.bounds) {
+            if let inner = item.focusItemContainer, inner !== container { look(in: inner, depth: depth + 1) }
+        }
+    }
+
     /// Returns once the focus system holds an item, i.e. after tvOS's first focus pass; after two seconds in any case.
     static func firstPass() async {
         for _ in 0..<100 {

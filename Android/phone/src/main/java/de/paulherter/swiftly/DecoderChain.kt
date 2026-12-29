@@ -1,5 +1,7 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.rustcore.PlayerFailure
+import de.paulherter.swiftly.rustcore.playerStartFailure
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
@@ -60,3 +62,19 @@ internal fun errorKindOf(error: PlaybackException): PlayerEngine.ErrorKind {
 /** Live TV: the device's sound decoder failed, so the channel is prepared once more with FFmpeg for the sound (a film's [ErrorStep.FfmpegSound]). */
 internal fun liveSoundRetry(e: PlayerEngine.ErrorKind, tried: Boolean, decodes: (String?) -> Boolean): Boolean =
     e.audio && e.decoder && !tried && decodes(e.audioMime)
+
+/**
+ * The words of a player's error page. [refused]: the device cannot decode the picture and the server gave no conversion. That is said as it is, on
+ * the start's page and on the one over the last picture; "Prüf die Verbindung" would send the viewer the wrong way.
+ */
+internal fun playerFailureWords(words: PlayerFailure, refused: Boolean): PlayerFailure =
+    if (!refused) words else words.copy(header = playerStartFailure().header, text = "Dieses Videoformat wird auf diesem Gerät nicht unterstützt.")
+
+/** Whether this error says that the device cannot decode the picture (never a sound, never the connection). */
+internal fun pictureRefused(e: PlayerEngine.ErrorKind?): Boolean = e != null && e.decoder && !e.audio
+
+/** How long the loader stands at least after "Erneut versuchen" before the error page may come back. */
+internal const val RETRY_LOADER_MS = 800L
+
+/** What is left of [RETRY_LOADER_MS] for a start tried again at [pressed]. */
+internal fun retryLoaderLeft(pressed: Long, now: Long): Long = (RETRY_LOADER_MS - (now - pressed)).coerceAtLeast(0)

@@ -60,7 +60,7 @@ struct LicensesView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             VStack(alignment: .leading, spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -141,7 +141,7 @@ struct LicenseView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             VStack(alignment: .leading, spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -242,7 +242,7 @@ struct LicenseOfferingView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             VStack(alignment: .leading, spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {

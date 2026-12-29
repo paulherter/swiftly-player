@@ -51,12 +51,28 @@ import kotlinx.coroutines.withContext
  */
 internal const val MORE_DELETE = "vom-server-loeschen"
 
-/** The delete entry of a title's Mehr menu in the core's words, or none (no Seerr, no right, device lock on). */
-internal suspend fun seerrDeleteEntry(app: SwiftlyApplication): String? = withContext(Dispatchers.IO) {
+/** What Seerr adds to a title's Mehr menu, in the core's words; `null`: not there (no Seerr, no right, device lock on). */
+internal class SeerrMenuWords(val report: String? = null, val delete: String? = null)
+
+/**
+ * Hands over the Seerr entries of a title page now and after every change, until the page goes: over a Swiftly Engine "Vom Server
+ * löschen" appears once the Engine has answered. Both entries come from one read, so a page asks once.
+ */
+internal suspend fun seerrMenuFollow(app: SwiftlyApplication, apply: (SeerrMenuWords) -> Unit) {
+    // What another connection or setting offered is gone at once.
+    apply(SeerrMenuWords())
     try {
-        val hub = app.seerr.ready().hub()
-        if (hub.ensureAvailable()) hub.titleMenu().firstOrNull { it.kind == SeerrMenuKind.DELETE_FROM_SERVER }?.text else null
-    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        // The menu rule needs the account's rights: read them first (single-flight in the core), else the list is empty on a first run.
+        val hub = withContext(Dispatchers.IO) { app.seerr.ready().hub().also { it.ensureAvailable() } }
+        while (true) {
+            // Version first, entries second: a change between the two is not missed.
+            val seen = hub.version()
+            val menu = if (hub.available()) hub.titleMenu() else emptyList()
+            fun words(kind: SeerrMenuKind) = menu.firstOrNull { it.kind == kind }?.text
+            apply(SeerrMenuWords(words(SeerrMenuKind.REPORT_PROBLEM), words(SeerrMenuKind.DELETE_FROM_SERVER)))
+            withContext(Dispatchers.IO) { hub.changed(seen) }
+        }
+    } catch (e: CancellationException) { throw e } catch (_: Exception) {}
 }
 
 /** Opens the delete sheet for a library item; `false` when the core offers nothing (no TMDB id, Seerr does not know it). [finished]: the title is gone, the page goes back. */

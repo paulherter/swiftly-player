@@ -1,4 +1,4 @@
-//! Catalyst title transitions at fixed times. The desktop sidebar and the back button stay in place.
+//! Catalyst title transitions at fixed times. The desktop sidebar and the window's top row with the way back stay in place.
 #![allow(clippy::unwrap_used)]
 
 use swiftly_desktop::a11y_bridge;
@@ -62,13 +62,12 @@ fn catalyst_titles_keep_the_header_still_during_entry_and_exit() {
         series.open(0.0);
         // `SwiftlyMacZoom`: 0.18 s to the ground, 0.3 s for the content; closing 0.3 s.
         let duration = if reduce { 140.0 } else { 480.0 };
-        let mut initial = None;
         for t in [0.0, 65.0, duration - 4.0, duration + 2.0] {
             let _ = movie.frame(t);
             let _ = series.frame(t);
-            let rect = movie.frame_of("back-button").unwrap();
-            assert_eq!(rect, *initial.get_or_insert(rect));
-            assert_eq!(series.frame_of("back-button"), Some(rect));
+            // The way back is the window's: a page never draws a second one.
+            assert!(movie.frame_of("back-button").is_none());
+            assert!(series.frame_of("back-button").is_none());
             assert_eq!(movie.covers(), t >= duration);
             assert_eq!(series.covers(), t >= duration);
             assert!(movie.below().is_none() && series.below().is_none());
@@ -78,9 +77,9 @@ fn catalyst_titles_keep_the_header_still_during_entry_and_exit() {
         for t in [500.0, 500.0 + close / 2.0, 500.0 + close + 2.0] {
             let _ = movie.frame(t);
             let _ = series.frame(t);
-            let expected = if t < 500.0 + close { initial } else { None };
-            assert_eq!(movie.frame_of("back-button"), expected);
-            assert_eq!(series.frame_of("back-button"), expected);
+            // The page stays until its last frame.
+            assert_eq!(movie.frame_of("play").is_some(), t < 500.0 + close);
+            assert_eq!(series.frame_of("play").is_some(), t < 500.0 + close);
         }
     }
 }
@@ -100,20 +99,24 @@ fn the_movies_grid_stays_fixed_under_a_title() {
         now += STEP;
         let _ = s.frame(now);
     }
+    // On the root page the way back rests at its place, quiet and without a tap.
+    let rest = s.top_row_frame_of("top.back.rest").unwrap();
+    assert!(s.top_row_frame_of("top.back").is_none());
     let at = open_a_title(&mut s, &mut now);
     let _ = s.frame(at + 50.0);
-    let back = s.detail_frame_of("back-button").unwrap();
-    assert!(back[0] > swiftly_design::tokens::desktop::SIDEBAR_WIDTH);
+    let back = s.top_row_frame_of("top.back").unwrap();
+    assert_eq!(back, rest);
     for elapsed in [80.0, 180.0, 310.0, 490.0] {
         let _ = s.frame(at + elapsed);
-        assert_eq!(s.detail_frame_of("back-button"), Some(back));
+        assert_eq!(s.top_row_frame_of("top.back"), Some(back));
         assert_eq!(s.below_shift(), 0.0);
     }
     assert!(s.back(at + 500.0));
     for elapsed in [530.0, 650.0, 790.0] {
         let _ = s.frame(at + elapsed);
         assert_eq!(s.below_shift(), 0.0);
-        assert_eq!(s.detail_frame_of("back-button"), Some(back));
+        // Leaving, the page has already given the way back away; the disc itself never moves.
+        assert_eq!(s.top_row_frame_of("top.back.rest"), Some(back));
     }
 }
 

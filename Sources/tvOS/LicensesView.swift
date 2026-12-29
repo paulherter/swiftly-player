@@ -177,7 +177,7 @@ private struct LicenseBlockStyle: ButtonStyle {  // lint-components: allow tv fo
                 .padding(.vertical, SwiftlyTokens.TV.Spacing.sm) // token-lint: allow licence page spacing as before, tokenised in the design wave
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(focus ? Theme.focusArea : Color.clear,
-                            in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: SwiftlyTVLook.row, style: .continuous))
                 .animation(Theme.focusAnimation, value: focus)
         }
     }

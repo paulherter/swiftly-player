@@ -203,6 +203,8 @@ impl From<SettingsFacts> for SettingsContext {
             account_next_auto: f.account_next_auto,
             // Apple (AVPlayer window) and Android (Media3 load control) read the buffer level.
             buffer_level_honoured: true,
+            // Only the Android apps have ever offered the third level.
+            very_bad_buffer_offered: cfg!(target_os = "android"),
             title_logo_honoured: true,
             libraries: f
                 .libraries

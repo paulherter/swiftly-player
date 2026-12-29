@@ -157,6 +157,56 @@ fn logout_wipes_and_a_late_answer_is_not_written_back() {
     );
 }
 
+/// The account signs out while its page still stands, and the page loads once more from a server that answers: that load begins
+/// after everything was deleted.
+#[test]
+fn a_page_that_loads_again_after_the_sign_out_stores_nothing() {
+    let cache = cache();
+    let online = server("");
+    let who = account("A");
+    let load = |with: swiftly_vm::AccountRef| {
+        let vm = LibraryVm::new(
+            online.clone(),
+            with_cache(&cache),
+            Arc::new(MemoryKeyValue::new()),
+            spec(),
+            Some(with),
+        )
+        .unwrap();
+        vm.send(LibraryIntent::Load);
+        wait_for("load", || ready(&vm));
+    };
+    let kept = |of: &str| {
+        let ids: Vec<String> = (0..N).map(|n| format!("m{n}")).collect();
+        let tiles =
+            cache
+                .entity_cache()
+                .get_entities(&ViewCache::scope(&account(of)), "tile", &ids);
+        tiles.iter().flatten().count()
+    };
+    load(who.clone());
+    load(account("B"));
+    assert!(kept("A") > 0 && kept("B") > 0, "premise");
+    cache.signed_out(&who, "the key in the bundles");
+    assert_eq!(kept("A"), 0);
+    load(who.clone());
+    assert_eq!(kept("A"), 0, "the same sign-in");
+    assert!(kept("B") > 0, "the other person keeps theirs");
+    // Signed in by another address of the server, and later back at this one with the same token.
+    cache.signed_in("https://other.test", &who.user_id, "another key");
+    load(who.clone());
+    assert!(kept("A") > 0, "the other address");
+    cache.signed_out(&who, "the key in the bundles");
+    load(who.clone());
+    assert_eq!(kept("A"), 0, "out again");
+    // A new sign-in brings a new token.
+    load(swiftly_vm::AccountRef {
+        token: "anew".into(),
+        ..who
+    });
+    assert!(kept("A") > 0);
+}
+
 #[test]
 fn an_event_refreshes_the_grid_with_the_new_answer() {
     let cache = cache();

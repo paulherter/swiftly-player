@@ -7,9 +7,13 @@
 //!
 //! The socket is served by a worker thread, so a slow or hung Discord never holds the UI frame. [`Presence`] is the
 //! per-frame feed; [`Client`] is the worker's state machine over a [`Connector`] (a fake one in the tests).
+//!
+//! The cover comes from the list of pictures the user's server knows for the title: only an address of TMDB in it is taken
+//! ([`discord::public_cover`]), never one of the server itself. Without one the app's icon stays.
 
 use std::io::{self, Read, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use swiftly_support::discord::{
@@ -37,6 +41,10 @@ pub const RETRY: Duration = Duration::from_secs(30);
 
 /// How long the worker waits for Discord's answer to the handshake.
 const READY_WAIT: Duration = Duration::from_secs(3);
+
+/// Discord asks whether we are still there, and the answer (the same body back).
+const OP_PING: u32 = 3;
+const OP_PONG: u32 = 4;
 
 /// The biggest frame body read (Discord's answers are a few hundred bytes).
 const MAX_BODY: usize = 1 << 20;
@@ -151,6 +159,12 @@ impl<C: Connector> Client<C> {
                         self.lost(now);
                         break;
                     }
+                    Ok(Some(f)) if f.op == OP_PING => {
+                        if wire.write_all(&discord::frame(OP_PONG, &f.body)).is_err() {
+                            self.lost(now);
+                            break;
+                        }
+                    }
                     Ok(Some(_)) => {}
                     Ok(None) => break,
                     Err(_) => {
@@ -218,10 +232,76 @@ impl<C: Connector> Client<C> {
             .ok()?;
         // Discord answers with READY (opcode 1); anything else (a close, an error) ends the attempt.
         match wire.next_frame(READY_WAIT) {
-            Ok(Some(f)) if f.op != discord::OP_CLOSE => Some(wire),
+            Ok(Some(f)) if f.op == discord::OP_FRAME && is_ready(&f.body) => Some(wire),
             _ => None,
         }
     }
+}
+
+fn is_ready(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| v["evt"] == "READY")
+}
+
+/// Where the cover of a title comes from: called once per title, on the UI thread, and only while the switch is on. It answers later
+/// through the [`Found`] it gets.
+pub type CoverSource = Box<dyn Fn(&str, Found)>;
+
+/// The place a cover arrives at: the title's id and the public address.
+#[derive(Clone, Default)]
+pub struct Found(Arc<Mutex<Option<(String, String)>>>);
+
+impl Found {
+    /// The cover of `item`. Anything but a public address is dropped here already.
+    pub fn put(&self, item: &str, address: &str) {
+        if let Some(cover) = discord::public_cover(address) {
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((item.to_owned(), cover));
+        }
+    }
+
+    fn of(&self, item: &str) -> Option<String> {
+        let found = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        found
+            .as_ref()
+            .filter(|(id, _)| id == item)
+            .map(|(_, cover)| cover.clone())
+    }
+}
+
+/// Asks the signed-in server which public pictures it knows for the title; an episode shows the poster of its series. Plex has no such
+/// list, and a server that does not answer leaves the icon.
+fn cover_from_server(item: &str, found: Found) {
+    let Some(w) = crate::live::current() else {
+        return;
+    };
+    if w.account.server_kind == swiftly_jellyfin::ServerKind::Plex {
+        return;
+    }
+    let Ok(client) = w.core.client_for(&w.account) else {
+        return;
+    };
+    let id = item.to_owned();
+    w.core.spawn(async move {
+        let Ok(title) = client.item(&id).await else {
+            return;
+        };
+        let owner = title.series_id.as_deref().unwrap_or(&id);
+        let path = format!("Items/{owner}/RemoteImages");
+        let asked = [("type", "Primary"), ("providerName", "TheMovieDb")];
+        if let Ok(list) = client.raw_json(&path, &asked).await
+            && let Some(cover) = first_public(&list)
+        {
+            found.put(&id, &cover);
+        }
+    });
+}
+
+/// The first public picture of a `RemoteImages` answer (the server puts the user's language first).
+fn first_public(list: &serde_json::Value) -> Option<String> {
+    list["Images"]
+        .as_array()?
+        .iter()
+        .filter_map(|i| i["Url"].as_str())
+        .find_map(discord::public_cover)
 }
 
 /// The real places: sockets or pipes from the environment.
@@ -382,17 +462,17 @@ pub struct Presence {
     tx: Option<Sender<Command>>,
     worker: Option<std::thread::JoinHandle<()>>,
     connector: Option<Box<dyn FnOnce() -> Box<dyn Connector + Send> + Send>>,
+    covers: Option<CoverSource>,
+    /// The title whose cover was asked for last, and where it arrives.
+    asked: Option<String>,
+    found: Found,
 }
 
 impl Presence {
     /// A feed that serves the real socket (the worker starts with the first title shown, not before).
     pub fn real() -> Presence {
-        Presence {
-            rules: DiscordPresence::new(),
-            tx: None,
-            worker: None,
-            connector: Some(Box::new(|| Box::new(RealConnector::from_env()))),
-        }
+        Presence::with_connector(|| Box::new(RealConnector::from_env()))
+            .with_covers(Box::new(cover_from_server))
     }
 
     /// A feed over another connector (the tests of the whole path).
@@ -400,11 +480,31 @@ impl Presence {
         make: impl FnOnce() -> Box<dyn Connector + Send> + Send + 'static,
     ) -> Presence {
         Presence {
-            rules: DiscordPresence::new(),
+            rules: DiscordPresence::new().saying_pause(swiftly_l10n::tr("Pause")),
             tx: None,
             worker: None,
             connector: Some(Box::new(make)),
+            covers: None,
+            asked: None,
+            found: Found::default(),
         }
+    }
+
+    /// Where the covers come from (without: the app's icon).
+    pub fn with_covers(mut self, covers: CoverSource) -> Presence {
+        self.covers = Some(covers);
+        self
+    }
+
+    /// The cover of a title that is shown; asks for it the first time.
+    fn cover(&mut self, item: &str) -> Option<String> {
+        if self.asked.as_deref() != Some(item) {
+            self.asked = Some(item.to_owned());
+            if let Some(ask) = &self.covers {
+                ask(item, self.found.clone());
+            }
+        }
+        self.found.of(item)
     }
 
     /// Call once per frame. `allowed` is the Settings switch; `now_unix` the wall clock in seconds. With the switch off
@@ -413,8 +513,9 @@ impl Presence {
         let action = match now {
             Some(n) if allowed => {
                 let (title, subline) = lines_of(n);
+                let cover = self.cover(&n.meta.item_id);
                 self.rules
-                    .report(
+                    .report_with(
                         &title,
                         subline.as_deref(),
                         n.position_s,
@@ -423,6 +524,7 @@ impl Presence {
                         true,
                         now_unix,
                         &|v| crate::player_screen::play_time(v),
+                        cover.as_deref(),
                     )
                     .action
             }
@@ -545,6 +647,7 @@ mod tests {
             subline: None,
             from: Some(100.0),
             until: Some(200.0),
+            cover: None,
         }
     }
 
@@ -649,6 +752,29 @@ mod tests {
         }));
         c.tick(t0);
         assert!(!c.is_up());
+    }
+
+    #[test]
+    fn a_ping_gets_its_own_words_back() {
+        let (mut c, fake) = client(true);
+        let t0 = Instant::now();
+        c.apply(Command::Show(display("Film")), t0);
+        fake.lock().unwrap().answers.push(Ok(Incoming {
+            op: OP_PING,
+            body: b"{\"n\":1}".to_vec(),
+        }));
+        c.tick(t0);
+        assert!(c.is_up());
+        let last = fake.lock().unwrap().written.last().cloned().unwrap();
+        assert_eq!(last, discord::frame(OP_PONG, b"{\"n\":1}"));
+    }
+
+    #[test]
+    fn an_error_instead_of_ready_is_no_connection() {
+        assert!(is_ready(br#"{"cmd":"DISPATCH","evt":"READY"}"#));
+        for body in [&br#"{"evt":"ERROR"}"#[..], b"{}", b""] {
+            assert!(!is_ready(body));
+        }
     }
 
     #[test]
@@ -781,7 +907,10 @@ mod tests {
             assert!(v["args"]["activity"].get("timestamps").is_none());
             assert_eq!(
                 v["args"]["activity"]["state"],
-                "S2:E1 \u{b7} Pilot \u{b7} 0:45 / 10:00"
+                format!(
+                    "S2:E1 \u{b7} Pilot \u{b7} {} \u{b7} 0:45 / 10:00",
+                    swiftly_l10n::tr("Pause")
+                )
             );
         }
         // The player closes: cleared.
@@ -789,6 +918,121 @@ mod tests {
         wait_for(&fake, 4);
         let f = fake.lock().unwrap();
         assert!(body_of(&f.written[3])["args"].get("activity").is_none());
+    }
+
+    #[test]
+    fn the_cover_is_asked_once_per_title_only_with_the_switch_on_and_only_public_ones_go_out() {
+        let fake = Arc::new(Mutex::new(Fake {
+            reachable: true,
+            ..Fake::default()
+        }));
+        let f2 = Arc::clone(&fake);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(String, Found)>::new()));
+        let a2 = std::rc::Rc::clone(&asked);
+        let mut p = Presence::with_connector(move || Box::new(Shared2(f2)))
+            .with_covers(Box::new(move |id, f| a2.borrow_mut().push((id.into(), f))));
+        let film = playing("Film", None, true, 30.0);
+        p.update(Some(&film), false, 1000.0);
+        assert!(asked.borrow().is_empty(), "switched off: nobody is asked");
+        p.update(Some(&film), true, 1000.0);
+        p.update(Some(&film), true, 1000.2);
+        assert_eq!(asked.borrow().len(), 1);
+        assert_eq!(asked.borrow()[0].0, "i");
+        wait_for(&fake, 2);
+        let image = |n: usize| {
+            body_of(&fake.lock().unwrap().written[n])["args"]["activity"]["assets"]["large_image"]
+                .clone()
+        };
+        assert_eq!(image(1), discord::SYMBOL_URL);
+        // An address of the user's server never counts as found.
+        let found = asked.borrow()[0].1.clone();
+        found.put(
+            "i",
+            "https://jelly.example.de/Items/i/Images/Primary?api_key=k",
+        );
+        p.update(Some(&film), true, 1000.4);
+        // The cover of another title does not either; the right one goes out.
+        found.put("other", "https://image.tmdb.org/t/p/original/other.jpg");
+        p.update(Some(&film), true, 1000.6);
+        found.put("i", "https://image.tmdb.org/t/p/original/a.jpg");
+        p.update(Some(&film), true, 1000.8);
+        wait_for(&fake, 3);
+        assert_eq!(image(2), "https://image.tmdb.org/t/p/w500/a.jpg");
+        assert_eq!(fake.lock().unwrap().written.len(), 3);
+    }
+
+    #[test]
+    fn the_first_public_picture_of_the_servers_list_is_taken() {
+        let list = serde_json::json!({"Images": [
+            {"ProviderName": "TheTVDB", "Url": "https://artworks.thetvdb.com/banners/1.jpg"},
+            {"ProviderName": "X", "Url": "http://192.168.1.5:8096/a.jpg?api_key=k"},
+            {"ProviderName": "TheMovieDb"},
+            {"ProviderName": "TheMovieDb", "Url": "https://image.tmdb.org/t/p/original/de.jpg"},
+            {"ProviderName": "TheMovieDb", "Url": "https://image.tmdb.org/t/p/original/en.jpg"},
+        ]});
+        let first = first_public(&list);
+        assert_eq!(
+            first.as_deref(),
+            Some("https://image.tmdb.org/t/p/w500/de.jpg")
+        );
+        assert_eq!(first_public(&serde_json::json!({"Images": []})), None);
+        assert_eq!(first_public(&serde_json::json!("gone")), None);
+    }
+
+    /// Discord quits during a film: over a real socket the next write fails quietly (no SIGPIPE ends the app), and a Discord opened
+    /// again gets the film. The socket lies in a folder of its own, never where the real Discord listens.
+    #[cfg(unix)]
+    #[test]
+    fn the_app_goes_on_when_discord_quits_and_finds_it_again() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("swdc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("discord-ipc-0");
+        let discord = |at: &std::path::Path| {
+            let door = UnixListener::bind(at).unwrap();
+            std::thread::spawn(move || {
+                let (mut s, _) = door.accept().unwrap();
+                let mut read = || {
+                    let mut head = [0u8; 8];
+                    s.read_exact(&mut head).unwrap();
+                    let mut body =
+                        vec![0; u32::from_le_bytes(head[4..].try_into().unwrap()) as usize];
+                    s.read_exact(&mut body).unwrap();
+                    if head[0] == 0 {
+                        s.write_all(&discord::frame(1, br#"{"evt":"READY"}"#))
+                            .unwrap();
+                    }
+                    serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+                };
+                (read(), read())
+            })
+        };
+        let connector = RealConnector {
+            paths: vec![path.to_string_lossy().into_owned()],
+        };
+        let mut c = Client::new(connector, 7);
+        let t0 = Instant::now();
+        let first = discord(&path);
+        c.apply(Command::Show(display("Film")), t0);
+        let (hello, shown) = first.join().unwrap();
+        assert_eq!(hello["client_id"], discord::CLIENT_ID);
+        assert_eq!(shown["args"]["activity"]["details"], "Film");
+        std::fs::remove_file(&path).unwrap();
+        // The other end is closed. Writing straight into it is an error, not the end of the process.
+        if let Link::Up(wire) = &mut c.link {
+            assert!((0..50).any(|_| wire.write_all(&discord::close_frame()).is_err()));
+        }
+        c.apply(Command::Show(display("Film 2")), t0);
+        assert!(!c.is_up());
+        let second = discord(&path);
+        c.tick(t0 + RETRY);
+        assert!(c.is_up());
+        assert_eq!(
+            second.join().unwrap().1["args"]["activity"]["details"],
+            "Film 2"
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

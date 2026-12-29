@@ -233,15 +233,24 @@ fn settings_tour_includes_choice_list_and_the_confirmation_sheet() {
     }
     s.pointer_leave(now);
     run!(s, now, changed, last, 300.0);
-    // A choice list opens and closes (the list under its row, `leap`).
-    s.open_page("playback");
+    // A choice list opens and closes: the menu at the button of its row, with the Mac's `menu`.
+    s.open_page("subtitles");
     run!(s, now, changed, last, 500.0);
-    // The Wiedergabe page draws the core tree: its first row is the Qualität choice.
-    let choice = "quality";
-    s.show_choice(choice);
+    let [x, y, w, h] = s.frame_of("sub.style").expect("the button of \"Stil\"");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    assert!(!catalogue::used().contains(&Id::Menu), "no menu yet");
+    s.pointer_move(x, y, now);
+    s.touch_down(x, y, now);
+    s.touch_up(x, y, now + 50.0);
     run!(s, now, changed, last, 600.0);
+    assert!(s.frame_of("sub.pick.0").is_some(), "the list is up");
+    assert!(
+        catalogue::used().contains(&Id::Menu),
+        "it grows with `menu`"
+    );
     s.back(now);
     run!(s, now, changed, last, 600.0);
+    assert!(s.frame_of("sub.pick.0").is_none(), "the list is gone");
     // Turning downloads off asks first: the question is the app's box, it grows with `menu` (`MenuHost.swift`).
     s.open_page("general");
     run!(s, now, changed, last, 500.0);
@@ -266,7 +275,7 @@ fn settings_tour_includes_choice_list_and_the_confirmation_sheet() {
         .send(SettingsIntent::ConfirmDisableDownloads { delete: false })
         .unwrap_or_default();
     run!(s, now, changed, last, 700.0);
-    verdict("settings", changed, &[Id::Float, Id::Menu, Id::Leap]);
+    verdict("settings", changed, &[Id::Float, Id::Menu]);
 }
 
 #[test]
@@ -308,7 +317,8 @@ fn player_tour() {
         run!(s, now, changed, last, 350.0);
     }
     // The wheel over the speaker.
-    s.volume_wheel(SIZE.0 - 330.0, 44.0, -3.0, false, now);
+    let [x, y, w, h] = s.frame_of("mute").expect("the speaker");
+    s.volume_wheel(x + w / 2.0, y + h / 2.0, -3.0, false, now);
     run!(s, now, changed, last, 600.0);
     run!(s, now, changed, last, 2500.0);
     // The full-screen menu comes on `motion.sheet` and leaves on its exit; a row lights up under the pointer

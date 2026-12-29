@@ -18,7 +18,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -26,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -54,21 +60,31 @@ import org.json.JSONObject
  */
 
 /**
+ * Tells [Looks.pickerOpen] whether "Wer schaut?" is up. `open` is read while composing, not only in the effect: read there alone,
+ * nothing ran when the choice closed, and "What's new" and the gift waited for ever.
+ */
+@Composable
+internal fun TvPickerMark(app: SwiftlyApplication, open: () -> Boolean) {
+    val asking = open()
+    SideEffect { app.looks.pickerOpen.value = asking }
+}
+
+/**
  * **Asks once, calmly:** a few seconds after the home page is up (`LookGift.quietAfterHome`),
  * never during playback, never on top of another page, and only while Start is bare (Start in
  * view, nothing opened above it). Leaving Start or opening a page restarts the quiet seconds.
  * Stores the version when it shows or when there is nothing to show, so a fresh install stays quiet.
  */
 @Composable
-private fun TvWhatsNewWatcher(app: SwiftlyApplication, startBare: Boolean) {
+internal fun TvWhatsNewWatcher(app: SwiftlyApplication, startBare: Boolean) {
     val context = LocalContext.current
-    val idle = app.play.value == null && app.support.tvPanel.value == null && !app.looks.tvPage.value && app.looks.tvGift.value == null && startBare
+    val idle = app.play.value == null && app.support.tvPanel.value == null && !app.looks.tvPage.value && app.looks.tvGift.value == null && !app.looks.pickerOpen.value && startBare
     LaunchedEffect(idle) {
         if (!idle) return@LaunchedEffect
         delay(3_000)
         val looks = app.looks
         if (app.play.value != null || app.support.tvPanel.value != null || looks.tvPage.value ||
-            looks.tvWhatsNew.value != null || looks.askedThisSession) return@LaunchedEffect
+            looks.tvWhatsNew.value != null || looks.pickerOpen.value || looks.askedThisSession) return@LaunchedEffect
         val version = BuildConfig.VERSION_NAME
         val entry = looks.whatsNewEntry(context, version)
         when (looks.whatsNewDecision(version, entry != null)) {
@@ -92,10 +108,60 @@ private fun TvWhatsNewWatcher(app: SwiftlyApplication, startBare: Boolean) {
     }
 }
 
+/** "What's new" or the gift covers the main screen: the page below is out of reach of focus (`LocalFocusLocked` in `TvActivity`). */
+internal fun tvWindowOpen(app: SwiftlyApplication): Boolean = app.looks.tvWhatsNew.value != null || app.looks.tvGift.value != null
+
+/**
+ * These windows stand inside the locked main screen, so they lift its lock for their own buttons, except under what lies above
+ * them ("Wer schaut?", the crash notice).
+ */
+@Composable
+internal fun TvWindowContent(app: SwiftlyApplication, content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalWithinPanel provides true) { TvFocusLock(app.looks.pickerOpen.value || crashNoticeShown.value, content) }
+
+/**
+ * **Asks for the focus until it is inside the window**, and again whenever it leaves, as `TvProfilePicker` does: a single request
+ * that is refused or lost leaves the window without a lit button. Call it inside [TvWindowContent].
+ */
+@Composable
+internal fun TvHoldFocus(first: FocusRequester, inside: () -> Boolean) {
+    val held = inside()
+    val locked = LocalFocusLocked.current
+    LaunchedEffect(first, held, locked) {
+        if (held || locked) return@LaunchedEffect
+        delay(TvTheme.focusDeadline)
+        var tries = 0
+        while (!inside() && tries++ < 200) {
+            runCatching { first.requestFocus() }
+            withFrameNanos { }
+            if (inside()) break
+            delay(TvTheme.focusDeadline)
+        }
+    }
+}
+
+/**
+ * The page below can take the focus only once the window is gone and its lock with it, so it is handed back here and not before
+ * closing. Start asks for its own tile then (`TvStartPage`) and wins; this serves whoever came from elsewhere, such as a tab.
+ */
+@Composable
+private fun TvWindowReturn(app: SwiftlyApplication) {
+    val open = tvWindowOpen(app)
+    val wasOpen = remember { booleanArrayOf(false) }
+    LaunchedEffect(open) {
+        if (open) { wasOpen[0] = true; return@LaunchedEffect }
+        if (!wasOpen[0]) return@LaunchedEffect
+        wasOpen[0] = false
+        // The looks page or a support panel took over: the focus is theirs.
+        if (!app.looks.tvPage.value && app.support.tvPanel.value == null) FocusRemember.reclaim()
+    }
+}
+
 /** The watcher and the page, once at the root next to `TvLooksLayer`. `startBare`: Start is the section in view with no page above it. */
 @Composable
 fun TvWhatsNewLayer(app: SwiftlyApplication, startBare: Boolean) {
     TvWhatsNewWatcher(app, startBare)
+    TvWindowReturn(app)
     TvGiftLayer(app)
     val entry = app.looks.tvWhatsNew.value ?: return
     TvWhatsNewPage(app, entry)
@@ -106,19 +172,18 @@ fun TvWhatsNewLayer(app: SwiftlyApplication, startBare: Boolean) {
 private fun TvWhatsNewPage(app: SwiftlyApplication, entry: JSONObject) {
     val looks = app.looks
     val context = LocalContext.current
-    // As in the looks page: focus stays inside until it closes, then the exit opens to hand it back.
+    // As in the looks page: focus stays inside until it closes; `TvWindowReturn` hands it back.
     val origin = remember { FocusRemember.lastOne }
     val sharing = remember { booleanArrayOf(false) }
     val close = {
         sharing[0] = true
         FocusRemember.lastOne = origin
-        FocusRemember.backGive()
         looks.tvWhatsNew.value = null
     }
     BackHandler(onBack = close)
     val calm = de.paulherter.swiftly.shared.motionReduced()
     val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) { delay(2 * TvTheme.focusDeadline); runCatching { first.requestFocus() } }
+    var inside by remember { mutableStateOf(false) }
 
     val giftId = entry.optJSONObject("module")?.takeIf { it.optString("type") == "gift" }?.optString("lookId").orEmpty()
     val gift = if (giftId.isNotEmpty() && looks.giftAvailable(giftId) && giftId !in looks.owned.value) looks.info(giftId) else null
@@ -134,10 +199,11 @@ private fun TvWhatsNewPage(app: SwiftlyApplication, entry: JSONObject) {
     }
     val items = entry.optJSONArray("items")
 
-    Box(Modifier.fillMaxSize().background(Theme.reason)
+    Box(Modifier.fillMaxSize().background(Theme.reason).onFocusChanged { inside = it.hasFocus }
             .focusProperties { exit = { if (sharing[0]) FocusRequester.Default else FocusRequester.Cancel } }.focusGroup()) {
         TvGlow(app, strength = tvSoftGlow(app))
-        CompositionLocalProvider(LocalWithinPanel provides true) {
+        TvWindowContent(app) {
+            TvHoldFocus(first) { inside }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                        .padding(horizontal = TvTheme.edgePage, vertical = TvTheme.edgeTop)) {
                 Text(translated("Neu in Version %@", entry.optString("version")), style = TvTheme.small, color = Theme.fontVeryQuiet)

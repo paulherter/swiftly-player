@@ -70,6 +70,7 @@ pub async fn legacy_search_json<T: HttpTransport + 'static>(
     if !search_term_fits(&clean) {
         return Ok("[]".into());
     }
+    let ticket = crate::legacy_library::tile_ticket(host, account);
     let found = match &source {
         // An Engine without a library switched off asks v1; the narrowed search stays on Jellyfin.
         Source::Engine(_, e) if libraries_off.is_empty() => e.search(&clean, 40).await?,
@@ -79,6 +80,7 @@ pub async fn legacy_search_json<T: HttpTransport + 'static>(
         }
         Source::Plex(c) => MediaServer::search(&**c, &clean, 40).await?,
     };
+    crate::legacy_library::note(host, ticket.as_ref(), &found);
     // Jellyfin's client sorts "by name", as in the libraries (natural order), instead of the server's order; the Plex client
     // keeps the order of the hubs (movies, then series), so the old answer for Plex is that order.
     let found = match (

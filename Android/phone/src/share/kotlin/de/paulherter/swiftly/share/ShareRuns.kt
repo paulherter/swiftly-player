@@ -93,12 +93,13 @@ internal class GiveRun(private val app: SwiftlyApplication) {
         }
     }
 
-    fun confirm() {
+    /** [replace]: the id of the device that leaves for the new one, chosen by the person when both places are taken. */
+    fun confirm(replace: String? = null) {
         val now = step as? ShareStep.Confirm ?: return
         val mine = turn
         step = ShareStep.Connecting(now.device, now.name)
         scope.launch {
-            val answer = ask { it.confirm() }.getOrNull()
+            val answer = ask { it.confirm(replace) }.getOrNull()
             if (mine == turn) step = answer ?: broken()
             // Connected is connected, also when the page was closed meanwhile: the list shows it.
             if (answer is ShareStep.Done || mine != turn) load()
@@ -235,9 +236,9 @@ internal fun day(seconds: Double): String =
 internal fun typedCode(text: String): String =
     text.substringAfterLast('#').uppercase(java.util.Locale.ROOT).filter { it in 'A'..'Z' || it in '0'..'9' }.take(CODE_LENGTH)
 
-/** The line under "Dieses Gerät verbinden?": which device, and what it takes the place of. */
-internal fun question(name: String, replaces: Double?): String =
-    if (replaces == null) name else translated("%@. Es ersetzt das Gerät, das du am %@ verbunden hast.", name, day(replaces))
+/** The line under "Dieses Gerät verbinden?": which device, and whether one has to leave for it. */
+internal fun question(name: String, replaces: Boolean): String =
+    if (replaces) translated("%@. Zwei solche Geräte sind schon verbunden. Welches soll es ersetzen?", name) else name
 
 /** "Warte auf Freigabe · noch 4:32". */
 internal fun waitLine(left: Int): String = translated("Warte auf Freigabe · noch %lld:%@", left / 60, (left % 60).toString().padStart(2, '0'))
@@ -248,4 +249,5 @@ internal val ShareDevice.glyph: Glyph
         ShareDevice.IPAD -> Glyph.Tablet
         ShareDevice.APPLE_TV, ShareDevice.ANDROID_TV -> Glyph.Tv
         ShareDevice.MAC, ShareDevice.LINUX, ShareDevice.WINDOWS -> Glyph.Laptop
+        ShareDevice.ENGINE -> Glyph.Server
     }

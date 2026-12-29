@@ -12,7 +12,6 @@ enum TVLiveSpec {
     static let channelColumn = CGFloat(Tokens.sizeGuideChannelColumn)
     static let rulerHeight = CGFloat(Tokens.sizeGuideRuler)
     static let nowLine = CGFloat(Tokens.sizeNowLine)
-    static let tileWidth = CGFloat(Tokens.sizeGuideTileWidth)
     static let tileHeight = CGFloat(Tokens.sizeGuideTileHeight)
     /// The logo in the channel column: half a row high, 4:3, so number and name keep the rest of the column.
     static let logoHeight = (cellHeight / 2).rounded()
@@ -26,6 +25,8 @@ enum TVLiveSpec {
 @MainActor
 enum LiveBack {
     static var pageHasFocus = false
+    /// The bar at the top holds the focus (`HeaderBar`).
+    static var barHasFocus = false
     /// Closes what the page has open; `false` when nothing was open (the root then lifts the focus to the tab).
     static var press: (() -> Bool)?
 }
@@ -80,7 +81,17 @@ struct TVLiveGuideView: View {
             } else {
                 // The Mac's page: no programme header above the grid, the chips sit right under the tab bar and the grid
                 // takes the rest of the screen (the focused programme's two lines are in its cell; Select opens the rest).
-                chips.zIndex(1)
+                chips
+                    // The page goes dark behind the open day box, as behind every menu; the box hangs on the chips, above it.
+                    .background {
+                        if dayOpen {
+                            Color.black.opacity(ActionPanel.veil)
+                                .padding(-Theme.screenWidth)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .zIndex(1)
                 upCatch
                 // The grid runs to the screen's right and bottom edges (later programmes and the next channels peek in), so
                 // the screen is the guide, as on the Mac.
@@ -225,12 +236,12 @@ struct TVLiveGuideView: View {
         .overlay(alignment: .topTrailing) {
             if dayOpen {
                 VStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
-                    Text(live.daySheetTitle).font(Theme.small).foregroundStyle(Theme.fontQuiet)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
+                    Text(live.daySheetTitle).font(Theme.small).foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, ActionPanel.categoryInset).padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
                     // Many days (a server with a week of guide) scroll under the title and above the footnote, so the box
                     // always ends above the screen's bottom edge; focus scrolls the list.
                     ScrollView(.vertical, showsIndicators: false) {
-                        VStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
+                        VStack(spacing: 0) {
                         ForEach(live.days, id: \.dayStartUtcMs) { day in
                             Button { live.day(day); dayOpen = false; gridFocused = true } label: {
                                 HStack {
@@ -239,20 +250,20 @@ struct TVLiveGuideView: View {
                                     if day.dayStartUtcMs == current?.dayStartUtcMs { Image(icon: "checkmark") }
                                 }
                             }
-                            .buttonStyle(DayRowStyle(selected: day.dayStartUtcMs == current?.dayStartUtcMs))
+                            .buttonStyle(TVMenuRowStyle())
+                            .accessibilityAddTraits(day.dayStartUtcMs == current?.dayStartUtcMs ? .isSelected : [])
                             .focused($dayFocus, equals: day.dayStartUtcMs)
                         }
                         }
                     }
-                    .frame(height: min(430, CGFloat(live.days.count) * 76))
-                    Text(live.daySheetFootnote).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
+                    .frame(height: min(430, CGFloat(live.days.count) * TVMenuRowStyle.height))
+                    Text(live.daySheetFootnote).font(Theme.small).foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, ActionPanel.categoryInset).padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
                 }
-                .padding(SwiftlyTokens.TV.Spacing.xs)
+                .padding(ActionPanel.inset)
                 .frame(width: 420)
-                .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-                .shadow(color: .black.opacity(0.5), radius: 30, y: 12)
-                .offset(y: Theme.chipHeight + 12)
+                .swiftlyGlass(.knopf, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.card, style: .continuous))
+                .offset(y: Theme.chipHeight + ActionPanel.padding)
                 .onAppear { dayFocus = current?.dayStartUtcMs }
                 .onExitCommand { dayOpen = false; chipFocus = "day" }
                 .focusSection()
@@ -269,7 +280,7 @@ struct TVLiveGuideView: View {
     private var content: some View {
         switch liveGuideShows(live.guideState, hasRows: !live.guideRows.isEmpty) {
         case .loading:
-            SwiftlySkeletonRows(.plain, count: 4, rowHeight: TVLiveSpec.cellHeight, gap: TVLiveSpec.cellGap, corner: TVSpec.corner,
+            SwiftlySkeletonRows(.plain, count: 4, rowHeight: TVLiveSpec.cellHeight, gap: TVLiveSpec.cellGap, corner: SwiftlyTVLook.guideCell,
                                 fill: Theme.area, focusable: true, label: Text("Wird aktualisiert"))
         case .empty:
             TVLiveNotice(title: String(localized: "Keine Programmdaten"), detail: nil, action: nil)
@@ -369,7 +380,12 @@ struct TVLiveGuideView: View {
             Text(verbatim: String(localized: "Sender")), isPresented: Binding(get: { menuFor != nil }, set: { if !$0 { menuFor = nil } }),
             showsTitle: false
         ) { menu }
-        .onAppear { seedFocus(); gridFocused = true }
+        // The grid comes with the channel list, a moment after the press on the tab: it takes the focus over from the placeholder or a
+        // notice, never from the bar. Down leads into it.
+        .onAppear {
+            seedFocus()
+            if !LiveBack.barHasFocus { gridFocused = true }
+        }
         .accessibilityElement(children: .contain)
     }
 
@@ -454,13 +470,9 @@ struct TVLiveGuideView: View {
         }
             .padding(.horizontal, SwiftlyTokens.TV.Spacing.sm)
             .frame(width: width, height: TVLiveSpec.cellHeight, alignment: .leading)
-            .background(focused ? Theme.font : Theme.area, in: RoundedRectangle(cornerRadius: TVSpec.corner))
-            // A wide programme grows by what a tile grows, not by its own width: scaled from its centre, a day-long cell
-            // pushed its title out past the left edge.
-            .animation(SwiftlyMotion.resolve(Theme.focusAnimation, reduceMotion: reduceMotion)) {
-                $0.scaleEffect(focused && !reduceMotion ? 1 + (Theme.focusMagnifierWide - 1) * min(1, TVLiveSpec.tileWidth / max(width, 1)) : 1)
-            }
-            // **Colour and fill jump, only the size glides** (measured on a recording): fading both through grey
+            .background(focused ? Theme.focusWhite : Theme.area, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.guideCell, style: .continuous))
+            // The focused cell turns white and does not grow, like every white focus surface.
+            // **Colour and fill jump** (measured on a recording): fading both through grey
             // made every step up or down look like the two cells moving "rein und raus".
             .offset(x: x)
             .opacity(gone ? 0 : 1)
@@ -769,7 +781,7 @@ struct TVLiveEditPage: View {
             switch shows {
             case .channels: list(channels)
             case .loading:
-                SwiftlySkeletonRows(.plain, count: 6, rowHeight: Theme.chipHeight, gap: SwiftlyTokens.TV.Spacing.xs, corner: TVSpec.corner,
+                SwiftlySkeletonRows(.plain, count: 6, rowHeight: Theme.chipHeight, gap: SwiftlyTokens.TV.Spacing.xs, corner: SwiftlyTVLook.button,
                                     fill: Theme.area, focusable: true, label: Text("Wird aktualisiert"))
             case .empty(let notice):
                 TVLiveNotice(title: notice.title, detail: notice.text, action: (notice.actionLabel, { live.refreshList() }))
@@ -821,30 +833,6 @@ struct TVLiveEditPage: View {
         .padding(.trailing, -Theme.edgePage)
     }
 }
-
-/// A row of the day box: quiet at rest, the selected day in primary text, the focused row white with dark text (design).
-private struct DayRowStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
-    let selected: Bool
-    func makeBody(configuration: Configuration) -> some View { EntryBody(configuration: configuration, selected: selected) }
-    private struct EntryBody: View {
-        let configuration: ButtonStyleConfiguration
-        let selected: Bool
-        @Environment(\.isFocused) private var focus
-        var body: some View {
-            // Weight stays fixed so the text width never jumps; colour carries the state.
-            configuration.label
-                .font(.app(size: 30, weight: .semibold))  // lint-components: allow tv type role pending (Design)
-                .foregroundStyle(focus ? Color.black : (selected ? Theme.font : Theme.fontQuiet))
-                .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
-                .frame(height: 72)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(focus ? Color.white : Color.clear, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-                .animation(Theme.focusAnimation, value: focus)
-        }
-    }
-}
-
-
 
 private extension View {
     /// The guide as one button (no look of its own: the focused cell is drawn by the grid).

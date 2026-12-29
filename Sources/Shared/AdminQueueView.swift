@@ -42,7 +42,7 @@ struct AdminQueueView: View {
 
     private var page: some View {
         ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             ScrollView {
                 content
                     .arrives(flow.settled)

@@ -150,6 +150,10 @@ val LocalSwiftlyMenuLevelWidth = compositionLocalOf<Float?> { null }
 val LocalSwiftlyMenuSegmentHeight = compositionLocalOf { SwiftlyMenuMetric.capsuleHeight }
 /** Which level of the box a row belongs to ("" is the root); the live level registers its keys. */
 val LocalSwiftlyMenuLevelID = compositionLocalOf { "" }
+/** Rows (by id) whose words and glyph stand in the accent: what is on or chosen in a menu that says so by colour. */
+val LocalSwiftlyMenuLit = compositionLocalOf<Set<String>> { emptySet() }
+/** A glyph in front of rows that lead to a level (by id): they have none of their own. */
+val LocalSwiftlyMenuSymbols = compositionLocalOf<Map<String, String>> { emptyMap() }
 val LocalSwiftlyMenuNavigator = compositionLocalOf<SwiftlyMenuNavigator?> { null }
 /** A pick list grows out of its button as a box (the big player). Everywhere else it rises from below as the family's sheet. */
 val LocalSwiftlyMenuFloats = compositionLocalOf { false }
@@ -350,7 +354,9 @@ class SwiftlyMenuEntry(
     val symbol: String? = null,
     val destructive: Boolean = false,
     val enabled: Boolean = true,
-    val action: () -> Unit,
+    /** Entries behind this one (iOS: a menu inside the menu): a tap shows them in the same box, under this entry as their head. */
+    val children: List<SwiftlyMenuEntry> = emptyList(),
+    val action: () -> Unit = {},
 ) : SwiftlyMenuItem
 
 /** The line between two groups of entries. */

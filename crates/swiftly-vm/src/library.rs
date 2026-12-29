@@ -14,7 +14,7 @@
 // l10n:key-fns title
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use swiftly_jellyfin::ItemsQuery;
 use swiftly_library::client_ext::{
@@ -72,7 +72,8 @@ pub struct GridPart {
     pub version: u64,
     /// The titles in order, including the ones loaded by paging.
     pub tiles: Vec<Tile>,
-    /// The server's total.
+    /// The count to show: the server's total, or the tiles once a plain list is complete (the server counts hidden
+    /// empty series too).
     pub total: i64,
 }
 
@@ -254,6 +255,10 @@ struct Live<T: HttpTransport + 'static> {
     /// A Swiftly Engine account: the v1 layer next to `client`.
     engine: Option<Arc<crate::engine_source::EngineSource<T>>>,
     state: LibraryState,
+    /// The changes of the library the state knows of (`ViewCache::library_changes`).
+    library_seen: u64,
+    /// A timer for a whole read that is due later runs; there is never more than one.
+    whole_timer: bool,
     more_running: bool,
     toggle_error: Option<String>,
     /// The reason of the last failed request of this page (reset when a load starts).
@@ -627,6 +632,8 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
             client,
             plex,
             state,
+            library_seen: 0,
+            whole_timer: false,
             more_running: false,
             toggle_error: None,
             failure: FailureNote::default(),
@@ -688,7 +695,23 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
             return;
         };
         let weak = Arc::downgrade(&self.inner);
-        let last = Mutex::new(f64::NEG_INFINITY);
+        let page = Weak::clone(&weak);
+        let pause = crate::reload_pause::ReloadPause::new(&self.inner.host, move |scope| {
+            let Some(inner) = page.upgrade() else {
+                return true;
+            };
+            {
+                let live = inner.live();
+                if live.scope.as_ref() != Some(scope) {
+                    return true;
+                }
+                if live.state.running {
+                    return false;
+                }
+            }
+            Inner::start_load(&inner);
+            true
+        });
         cache.watch(move |change| {
             let Some(inner) = weak.upgrade() else {
                 return false;
@@ -708,12 +731,8 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
             }
             if let swiftly_cache::CacheChange::ListsStale(scope) = change {
                 let own = inner.live().scope.clone();
-                let now = inner.host.clock.now();
-                let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
-                if own.as_ref() == Some(scope) && now - *last >= 3.0 {
-                    *last = now;
-                    drop(last);
-                    Inner::start_load(&inner);
+                if own.as_ref() == Some(scope) {
+                    pause.heard(scope);
                 }
             }
             true
@@ -1226,7 +1245,12 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
     pub fn send(&self, intent: LibraryIntent) {
         let inner = &self.inner;
         match intent {
-            LibraryIntent::Load => Inner::start_load(inner),
+            LibraryIntent::Load => {
+                // A whole read of a long list is under way: it brings what this asks for.
+                if !inner.live().state.reads_pieces(&inner.source()) {
+                    Inner::start_load(inner);
+                }
+            }
             LibraryIntent::SetSorting { sorting } => {
                 let writes = Writes::default();
                 {
@@ -1468,7 +1492,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     .collect(),
             )
         });
-        let total = s.total;
+        let total = s.shown_total(&self.source());
         let load = Self::load_of(live);
         let status = if backend.is_none() {
             LibraryStatus::SignedOut
@@ -1572,10 +1596,54 @@ impl<T: HttpTransport + 'static> Inner<T> {
         live.toggle_error = None;
         live.windowed.clear();
         *live.failure.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        let start = live.state.begin_load(switch, false, Some(&self.source()));
+        let source = self.source();
+        let changes = match (&self.host.cache, &live.scope) {
+            (Some(cache), Some(scope)) => cache.library_changes(scope),
+            _ => 0,
+        };
+        if std::mem::replace(&mut live.library_seen, changes) != changes {
+            live.state.library_changed();
+        }
+        let left = live.state.whole_read_due(&source, self.host.clock.now());
+        let later = left.filter(|_| !std::mem::replace(&mut live.whole_timer, true));
+        let start = live.state.begin_load(switch, false, Some(&source));
         self.publish(&mut live);
         drop(live);
         self.spawn_drive(Mode::Load, switch, client, start.command);
+        if let Some(seconds) = later {
+            self.read_whole_later(seconds);
+        }
+    }
+
+    /// Makes up for the whole read a change of the library asked for too soon after the last one. A page that is closed
+    /// meanwhile is not kept.
+    fn read_whole_later(self: &Arc<Self>, seconds: f64) {
+        let page = Arc::downgrade(self);
+        self.host.spawner.spawn(Box::pin(async move {
+            let mut rest = seconds;
+            loop {
+                let wait = crate::timer::sleep()(std::time::Duration::from_secs_f64(rest));
+                wait.await;
+                let Some(inner) = page.upgrade() else {
+                    return;
+                };
+                let busy = {
+                    let mut live = inner.live();
+                    let owed = live.state.owes_whole_read();
+                    let busy = owed && live.state.running;
+                    live.whole_timer = busy;
+                    if !owed {
+                        return;
+                    }
+                    busy
+                };
+                if !busy {
+                    Inner::start_load(&inner);
+                    return;
+                }
+                rest = 1.0;
+            }
+        }));
     }
 
     /// Fetches the full data of the slim titles in `first..first + count` (u6a-5) and puts them in place by id.
@@ -1762,7 +1830,8 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 live.state.loads = false;
                 live.state.running = false;
                 live.state.disrupted = true;
-                if mode == Mode::More {
+                // A load can have gone on to a next page (`goes_on`).
+                if mode == Mode::More || live.more_running {
                     live.state.more_lost();
                 }
                 live.more_running = false;
@@ -1776,7 +1845,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
     /// Does the fetches the state machine asks for until it asks for none.
     async fn drive(
         &self,
-        mode: Mode,
+        mut mode: Mode,
         switch: u64,
         client: &Backend<T>,
         mut command: Option<LibraryCommand>,
@@ -1836,8 +1905,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
                         if live.switch != switch {
                             return;
                         }
-                        // Only an empty grid paints from the cache; a standing one is newer.
-                        if live.state.items.is_empty() {
+                        // Only an empty grid paints from the cache; a standing one is newer. A stored page whose
+                        // titles were all hidden says nothing about the list: the page keeps loading (F-598).
+                        let hidden = cached.items.is_empty() && cached.total > 0;
+                        // Nor does it for a list that was read before and has no title: its answer comes in pieces.
+                        let read = live.state.stands_for(source);
+                        if live.state.items.is_empty() && !hidden && !read {
                             if let Some(strip) = strip {
                                 self.strips
                                     .lock()
@@ -1876,6 +1949,15 @@ impl<T: HttpTransport + 'static> Inner<T> {
                         command = live.state.page_loaded(run, source, page, false);
                     } else {
                         live.state.more_page_arrived(run, page, false);
+                    }
+                    // Too little of the page can be shown: the next one comes along, in the same publish, so an empty
+                    // list says "loading" until something is there (F-598).
+                    if command.is_none()
+                        && let Some(next) = live.state.goes_on(switch, source)
+                    {
+                        mode = Mode::More;
+                        live.more_running = true;
+                        command = Some(next);
                     }
                     self.publish(&mut live);
                 }
@@ -1967,6 +2049,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             return Some(Page {
                 items: answer.items,
                 total: answer.total_record_count,
+                delivered: answer.delivered,
             });
         }
         if sorting == Sorting::Name && self.collator.is_some() {
@@ -1990,11 +2073,13 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 .natural_page(&list, tail, count - (tail - since))
                 .await
                 .ok()?;
+            let delivered = gap.len() + page.delivered;
             let mut items = gap;
             items.extend(page.items);
             return Some(Page {
                 items,
                 total: page.total_record_count,
+                delivered,
             });
         }
         let answer = client
@@ -2017,6 +2102,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         Some(Page {
             items: answer.items,
             total: answer.total_record_count,
+            delivered: answer.delivered,
         })
     }
 
@@ -2167,6 +2253,8 @@ impl Remembered {
         let page = self.cache.read_page(&self.scope, &self.key)?;
         let total = page.total.and_then(|t| i64::try_from(t).ok())?;
         Some(Page {
+            // The store keeps no more than the tiles; the fresh answer sets the count right.
+            delivered: page.items.len(),
             items: page.items,
             total,
         })

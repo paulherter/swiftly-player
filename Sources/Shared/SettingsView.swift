@@ -20,6 +20,7 @@ struct SettingsView: View {
 
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
+    @Environment(\.settingsWindow) private var settingsWindow
     /// The server's answer time for the "Verbindung" row, measured once when the page opens; `nil` until then.
     @State private var connectionMs: Int?
 
@@ -29,7 +30,7 @@ struct SettingsView: View {
             // (`gruppengrund`), because pure black under a card was the whole jump at once;
             // since the background is #101010 the jump is a fifth of that and needs no
             // exception.
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             VStack(spacing: 0) {
                 // **The title sits next to the arrow, not below it.**
                 //
@@ -37,7 +38,7 @@ struct SettingsView: View {
                 // of information, and the arrow belonged to nothing. `SubpageHeader` puts
                 // both in one line, the same one that the watchlist and downloaded series
                 // already use.
-                ScrollView { content.padding(.top, -Theme.firstGroupTrim) }
+                ScrollView { content.modifier(FirstGroupTrim()) }
                     .scrollIndicators(.hidden)
             }
             .fadingUnderSubpageHeader(title: page == .downloads ? String(localized: "Downloads")
@@ -79,6 +80,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             // One column on every width, like "Server und Abgleich": the old side-by-side split left half the page empty
             // as soon as a group had no rows (Mac, downloads off).
+            SettingsExtra(place: .head)
             if page == .downloads {
                 offline
             } else {
@@ -86,17 +88,21 @@ struct SettingsView: View {
                 syncCard
                 advanced
             }
+            SettingsExtra(place: .foot)
 
             // **Not typed.** This used to say "Swiftly 1.0", a number that became wrong
             // long ago and that nobody updates. The Mac already read it from the bundle;
             // this was the last copy. Use the component, not a third copy: degree, color
             // and scaling live in `Footer`.
-            HStack(spacing: SwiftlyTokens.Spacing.sm) {
-                Footer(Text(verbatim: Version.row))
-                SupporterMark()
-            }
+            // In the Mac's settings the line stands once, under "Hilfe".
+            if !settingsWindow {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
+                    Footer(Text(verbatim: Version.row))
+                    SupporterMark()
+                }
                 .padding(.horizontal, Theme.margin(wide: wide))
                 .padding(.top, SwiftlyTokens.Spacing.pageWide)
+            }
         }
         .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
     }
@@ -207,12 +213,18 @@ struct SettingsView: View {
     /// replaces the version line (Moment... then reachable or the error). Seerr follows with its state.
     private var serverCard: some View {
         SettingGroup(title: "Server") {
-            PlaceButton { if feed.row("verbindungPruefen")?.enabled ?? true { feed.checkServer(model) } } label: {
-                SwiftlyRow(.action, symbol: "server.rack", title: Text(verbatim: model.serverName ?? "Server"),
-                           under: Text(verbatim: checkLine), trailingSymbol: "arrow.clockwise")
+            if settingsWindow {
+                // The check is a button of its own there; its answer stands before it.
+                SwiftlyRow(.action, title: Text(verbatim: model.serverName ?? "Server"), value: checkLine, action: check)
+                    .inWindow(.button(Text("Prüfen")))
+            } else {
+                PlaceButton { check() } label: {
+                    SwiftlyRow(.action, symbol: "server.rack", title: Text(verbatim: model.serverName ?? "Server"),
+                               under: Text(verbatim: checkLine), trailingSymbol: "arrow.clockwise")
+                }
+                .buttonStyle(Theme.PressRow())
+                .accessibilityHint(feed.title("verbindungPruefen"))
             }
-            .buttonStyle(Theme.PressRow())
-            .accessibilityHint(feed.title("verbindungPruefen"))
             // "Verbindung: 38 ms · Swiftly/Jellyfin", plainly, without a comparison.
             SwiftlyRow(.value, symbol: "speedometer", title: Text("Verbindung"),
                       value: connectionMs.map { "\($0) ms · \(model.session?.serverKindName ?? "")" } ?? "…")
@@ -223,6 +235,8 @@ struct SettingsView: View {
             }
         }
     }
+
+    private func check() { if feed.row("verbindungPruefen")?.enabled ?? true { feed.checkServer(model) } }
 
     /// The core's check state: "Moment…", then its result text; before that the kind and version.
     private var checkValue: String? {
@@ -246,7 +260,7 @@ struct SettingsView: View {
             }
             if let line = feed.syncFooter(model) {
                 Footer(Text(verbatim: line))
-                    .padding(.horizontal, Theme.margin(wide: wide)).padding(.top, SwiftlyTokens.Spacing.sm)
+                    .footerSides().padding(.top, SwiftlyTokens.Spacing.sm)
             }
         }
     }

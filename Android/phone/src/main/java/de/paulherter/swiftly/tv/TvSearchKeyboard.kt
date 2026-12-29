@@ -103,7 +103,7 @@ internal class SearchFocus(private val st: de.paulherter.swiftly.SearchState) {
     }
 
     /** Focus to the last key; false if the keyboard is not there (yet). */
-    fun toKeys(): Boolean = runCatching { key(lastKey).requestFocus(); true }.getOrDefault(false)
+    fun toKeys(): Boolean = key(lastKey).findsTarget()
 }
 
 /** The tiles of the results as [SearchFocus] names them: the server's hits by their id, a Seerr hit by its card, a rail's tile by its row too (one title can stand in two rows). */
@@ -134,7 +134,8 @@ internal object SearchTiles {
  */
 @Composable
 internal fun TvSearchKeyboard(term: String, change: ((String) -> String) -> Unit, focus: SearchFocus,
-                              speaking: Boolean, speak: (() -> Unit)?, below: () -> FocusRequester? = { null }, modifier: Modifier = Modifier) {
+                              speaking: Boolean, speak: (() -> Unit)?, below: () -> FocusRequester? = { null }, modifier: Modifier = Modifier,
+                              placeholder: String = translated("Titel, Serie, Person")) {
     val rows = remember(speak != null) { searchKeyRows(speech = speak != null) }
     Column(modifier
             .width(SearchLayout.keyboardWidth)
@@ -155,7 +156,7 @@ internal fun TvSearchKeyboard(term: String, change: ((String) -> String) -> Unit
                 taken
             },
         verticalArrangement = Arrangement.spacedBy(TvSpec.searchFieldGap)) {
-        Field(term)
+        Field(term, placeholder)
         Column(verticalArrangement = Arrangement.spacedBy(TvSpec.searchKeyGap)) {
             // Letter rows: six keys spread over the card's width ("space-between"); the last row (delete and
             // microphone, 72 pt high) sits at both edges.
@@ -195,8 +196,7 @@ internal object SearchLayout {
 }
 
 @Composable
-private fun Field(term: String) {
-    val label = translated("Titel, Serie, Person")
+private fun Field(term: String, label: String) {
     Row(Modifier.fillMaxWidth().height(SearchLayout.fieldHeight)
             // It lies on the keyboard's glass: no second glass, only the shared selection surface with the glass rim.
             .swiftlyOnGlass(CircleShape)

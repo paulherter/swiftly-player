@@ -17,7 +17,7 @@ Every file plays as Direct Play or Direct Stream, never transcoded.
 </p>
 
 <p>
-<sub><a href="https://testflight.apple.com/join/BKtrBmbz">TestFlight beta</a> · <a href="https://play.google.com/apps/testing/de.paulherter.swiftly">Android beta</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="#android">Android</a> · <a href="#windows">Windows</a> · <a href="#linux">Linux</a> · <a href="https://discord.gg/MeGwfv3UwN">Discord</a></sub>
+<sub><a href="https://testflight.apple.com/join/BKtrBmbz">Beta for iPhone, iPad, Mac and Apple TV</a> · <a href="https://play.google.com/apps/testing/de.paulherter.swiftly">Android beta</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="#android">Android</a> · <a href="#windows">Windows</a> · <a href="#linux">Linux</a> · <a href="https://discord.gg/MeGwfv3UwN">Discord</a></sub>
 </p>
 
 </div>
@@ -68,10 +68,10 @@ platform goes out as a beta first, and the stores follow together.
 
 | Platform | 1.2.0 beta |
 |---|---|
-| iPhone, iPad | in beta on [TestFlight](https://testflight.apple.com/join/BKtrBmbz) |
-| Mac | built, in testing; joins the next beta |
+| iPhone, iPad, Apple TV | in beta on [TestFlight](https://testflight.apple.com/join/BKtrBmbz) |
+| Mac | in beta on [TestFlight](https://testflight.apple.com/join/BKtrBmbz), the same link: open it on the Mac |
+| Windows, Linux | in beta on the [releases page](https://github.com/paulherter/swiftly-player/releases), marked *Pre-release* |
 | Android, Android TV | the [Google Play beta](https://play.google.com/apps/testing/de.paulherter.swiftly) is open; the new design follows |
-| Apple TV, Windows, Linux | follow once their new design is done |
 
 - **New design.** One quiet glass style for buttons, menus and sheets, a new tab
   bar, detail pages that open with a zoom from the cover, and simpler settings.
@@ -304,7 +304,7 @@ sudo zypper install swiftly-jellyfin
 ```
 
 The packages are signed; the key's fingerprint is
-`705D 676A 71BF 0121 804A  90BA C858 9885 A042 FB8B`.
+`5F31 DEC1 EAFF 1AFF EA26  7E50 B2AC D5E1 D494 5099`.
 
 </details>
 
@@ -371,8 +371,10 @@ Bug reports, translations and pull requests are welcome. The one rule: **a
 change that makes the server transcode will not be merged.** Keep one change
 per pull request, put logic in the shared core (`crates/`) rather than copying
 it into a platform, and say how you tested it.
-[CONTRIBUTING.md](CONTRIBUTING.md) has the layout of the repository and the
-rules for changes.
+**New here? Start with
+[Your first contribution](CONTRIBUTING.md#your-first-contribution)**: branch, build,
+test, and what happens to your pull request. [CONTRIBUTING.md](CONTRIBUTING.md) also
+has the layout of the repository and the rules for changes.
 
 Pull requests are merged on GitHub as they are, so your commits and your name stay
 in the history, and we answer within a few days. `main` always has the code of

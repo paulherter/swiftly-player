@@ -40,6 +40,12 @@ pub struct MenuItem {
     /// The symbol in front of the label (the Mac's `Label(_, systemImage:)`): an icon asset name. A menu in which any row
     /// has one keeps an icon column on every row, so the labels line up.
     pub icon: Option<&'static str>,
+    /// The check mark is the app's `check` icon instead of the letter ([`MenuItem::marked`]).
+    pub check_icon: bool,
+    /// An arrow at the right edge: the row opens a further list.
+    pub opens: bool,
+    /// The turn and the colour of the ring that stands in for the symbol.
+    pub busy: Option<(f32, Color)>,
 }
 
 impl MenuItem {
@@ -53,6 +59,9 @@ impl MenuItem {
             destructive: false,
             checked: false,
             icon: None,
+            check_icon: false,
+            opens: false,
+            busy: None,
         }
     }
     /// With the symbol `name` in front of the label.
@@ -83,6 +92,25 @@ impl MenuItem {
     #[must_use]
     pub fn checked(mut self, on: bool) -> MenuItem {
         self.checked = on;
+        self
+    }
+    /// With a check mark drawn as the app's `check` icon.
+    #[must_use]
+    pub fn marked(mut self, on: bool) -> MenuItem {
+        self.checked = on;
+        self.check_icon = true;
+        self
+    }
+    /// With the arrow of a row that opens a further list.
+    #[must_use]
+    pub fn opens(mut self) -> MenuItem {
+        self.opens = true;
+        self
+    }
+    /// With a spinner instead of the symbol, turned by `turn` (0 to 1).
+    #[must_use]
+    pub fn busy(mut self, turn: f32, ink: Color) -> MenuItem {
+        self.busy = Some((turn, ink));
         self
     }
 }
@@ -298,7 +326,12 @@ pub fn panel_size(cx: &Cx, entries: &[MenuEntry], min_width: f32) -> Size {
                         .width()
                 });
                 // The row always keeps the gap (a spacer) between label and shortcut column.
-                widest = widest.max(l.width() + k + SHORTCUT_GAP);
+                let arrow = if it.opens {
+                    ARROW_GAP + ARROW_SIZE
+                } else {
+                    0.0
+                };
+                widest = widest.max(l.width() + k + SHORTCUT_GAP + arrow);
             }
         }
     }
@@ -313,12 +346,18 @@ const CHECK_COLUMN: f32 = 18.0;
 /// The symbol (13 pt) plus its gap to the label.
 const ICON_COLUMN: f32 = 24.0;
 const ICON_SIZE: f32 = 13.0;
+/// The ring of a row that is busy (`SwiftlyPartsTheme.spinner` less 2).
+const RING_SIZE: f32 = 16.0;
+/// The check mark as an icon, and the arrow at the end of a row with its gap (`MenuCheckRow`, `MenuValueRow`).
+const CHECK_SIZE: f32 = 14.0;
+const ARROW_SIZE: f32 = 12.0;
+const ARROW_GAP: f32 = 8.0;
 
 /// Whether any row carries a symbol (then every row keeps the column).
 pub fn has_icons(entries: &[MenuEntry]) -> bool {
     entries
         .iter()
-        .any(|e| matches!(e, MenuEntry::Item(i) if i.icon.is_some()))
+        .any(|e| matches!(e, MenuEntry::Item(i) if i.icon.is_some() || i.busy.is_some()))
 }
 const SHORTCUT_GAP: f32 = 24.0;
 const SEPARATOR_HEIGHT: f32 = 9.0;
@@ -419,7 +458,7 @@ pub fn flow_list_node(
     width: f32,
     tint: Option<Color>,
 ) -> Node {
-    use swiftly_design::tokens_generated::desktop::{RADIUS_AREA, SPACE_MD, SPACE_SM, SPACE_XS};
+    use swiftly_design::tokens_generated::desktop::{SPACE_MD, SPACE_SM, SPACE_XS};
     let style = TextStyle::new(15.0, 400);
     let rows: Vec<Node> = entries
         .iter()
@@ -465,7 +504,7 @@ pub fn flow_list_node(
             Some(row.key(i))
         })
         .collect();
-    let radius = RADIUS_AREA;
+    let radius = crate::corner::AREA;
     let mut back = Node::flexible().paint(Paint::Fill {
         color: color(color::SURFACE_RAISED),
         radius,
@@ -504,7 +543,10 @@ fn item_row(cx: &Cx, style: &TextStyle, it: &MenuItem, highlighted: bool, icons:
     } else {
         color(color::TEXT_PRIMARY)
     };
-    let check = if it.checked {
+    let drawn = || crate::icons::Icons::new(cx, cx.scale.get());
+    let check = if it.checked && it.check_icon {
+        drawn().node("check", CHECK_SIZE, true, ink)
+    } else if it.checked {
         Node::text(
             cx,
             "\u{2713}",
@@ -519,11 +561,14 @@ fn item_row(cx: &Cx, style: &TextStyle, it: &MenuItem, highlighted: bool, icons:
     .frame(Some(CHECK_COLUMN), None, Alignment::LEADING);
     let mut cells = vec![check];
     if icons {
-        let glyph = match it.icon {
-            Some(name) => crate::icons::Icons::new(cx, cx.scale.get())
-                .node(name, ICON_SIZE, true, ink)
-                .frame(Some(ICON_SIZE), Some(ICON_SIZE), Alignment::CENTER),
-            None => Node::spacer().frame(Some(ICON_SIZE), None, Alignment::CENTER),
+        let glyph = match (it.busy, it.icon) {
+            (Some((turn, ink)), _) => crate::components::turning_ring(turn, RING_SIZE, ink),
+            (None, Some(name)) => drawn().node(name, ICON_SIZE, true, ink).frame(
+                Some(ICON_SIZE),
+                Some(ICON_SIZE),
+                Alignment::CENTER,
+            ),
+            (None, None) => Node::spacer().frame(Some(ICON_SIZE), None, Alignment::CENTER),
         };
         cells.push(glyph.frame(Some(ICON_COLUMN), None, Alignment::LEADING));
     }
@@ -546,6 +591,15 @@ fn item_row(cx: &Cx, style: &TextStyle, it: &MenuItem, highlighted: bool, icons:
                 .fixed_size(true, false),
         );
     }
+    if it.opens {
+        let arrow = drawn().node("caret-right", ARROW_SIZE, true, color(color::TEXT_TERTIARY));
+        cells.push(arrow.padding(EdgeInsets {
+            top: 0.0,
+            leading: ARROW_GAP,
+            bottom: 0.0,
+            trailing: 0.0,
+        }));
+    }
     let row = Node::hstack(Align::Center, Some(0.0), cells)
         .padding(EdgeInsets {
             top: 0.0,
@@ -556,7 +610,7 @@ fn item_row(cx: &Cx, style: &TextStyle, it: &MenuItem, highlighted: bool, icons:
         .frame(None, Some(feel::MENU_ROW_HEIGHT), Alignment::LEADING);
     let mut row = row.hover_surface(
         Color::new(1.0, 1.0, 1.0, feel::HOVER_SURFACE_ALPHA),
-        feel::SIDEBAR_HOVER_RADIUS,
+        feel::MENU_ITEM_RADIUS,
     );
     row = row.selected(highlighted && it.enabled);
     if it.enabled {
@@ -695,6 +749,25 @@ impl MenuController {
         if let Some(o) = self.open.as_mut() {
             o.tint = tint;
         }
+    }
+    /// Puts other rows into the open menu, which stays where it hangs; the highlight stays on its row. A closed menu stays
+    /// closed.
+    pub fn replace(&mut self, entries: Vec<MenuEntry>) {
+        let Some(o) = self.open.as_mut() else {
+            return;
+        };
+        let action = |e: &MenuEntry| match e {
+            MenuEntry::Item(it) if it.enabled => Some(it.action),
+            _ => None,
+        };
+        let lit = o
+            .state
+            .highlighted
+            .and_then(|i| o.entries.get(i))
+            .and_then(action);
+        o.state.highlighted =
+            lit.and_then(|lit| entries.iter().position(|e| action(e) == Some(lit)));
+        o.entries = entries;
     }
     /// Closes the menu.
     pub fn close(&mut self) {
@@ -893,6 +966,20 @@ mod tests {
     }
 
     #[test]
+    fn other_rows_keep_the_highlight_on_its_row() {
+        let row = |key: &str| MenuEntry::Item(MenuItem::new(key, key));
+        let mut menu = MenuController::new();
+        menu.replace(vec![row("a")]);
+        assert!(!menu.is_open(), "a closed menu stays closed");
+        let at = Anchor::Pointer(swiftly_layout::Point::new(0.0, 0.0));
+        menu.open(vec![row("a"), row("b")], at, 100.0, true);
+        menu.replace(vec![row("new"), row("a")]);
+        assert_eq!(menu.highlighted(), Some(1));
+        menu.replace(vec![row("new")]);
+        assert_eq!(menu.highlighted(), None);
+    }
+
+    #[test]
     fn typing_jumps_to_the_row_with_that_prefix_and_restarts_after_silence() {
         let e = entries();
         let mut s = MenuState::default();
@@ -993,6 +1080,25 @@ mod tests {
             1,
             "one symbol, the plain row only reserves room"
         );
+    }
+
+    #[test]
+    fn a_drawn_check_an_arrow_and_a_spinner_are_pictures_and_the_plain_check_stays_text() {
+        let cx = Cx::deterministic();
+        let state = MenuState::default();
+        let images = |item: MenuItem| {
+            let e = [MenuEntry::Item(item)];
+            let panel = panel_node(&cx, &e, &state, panel_size(&cx, &e, 0.0));
+            paints(&panel, &|p| matches!(p, Paint::Image { .. }))
+        };
+        let row = || MenuItem::new("a", "Equalizer");
+        assert_eq!(images(row().checked(true)), 0);
+        assert_eq!(images(row().marked(true)), 1);
+        assert_eq!(images(row().marked(false)), 0);
+        assert_eq!(images(row().shortcut("Rock").opens()), 1);
+        let e = [MenuEntry::Item(row().busy(0.5, Color::CLEAR))];
+        let panel = panel_node(&cx, &e, &state, panel_size(&cx, &e, 0.0));
+        assert!(paints(&panel, &|p| matches!(p, Paint::Arc { .. })) > 0);
     }
 
     #[test]

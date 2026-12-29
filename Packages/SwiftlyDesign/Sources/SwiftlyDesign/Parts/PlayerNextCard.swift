@@ -28,6 +28,11 @@ public struct SwiftlyPlayerNextCard: View {
         SwiftlyPending.playerNextPad * 3 + SwiftlyPending.playerNextThumbHeight + SwiftlyPlayerTheme.pillHeight
     }
 
+    /// The card's width between the page margins of a screen: its own, less only where the screen is narrower.
+    public static func width(safeWidth: CGFloat, page: CGFloat) -> CGFloat {
+        min(SwiftlyPending.playerNextWidth, safeWidth - 2 * page)
+    }
+
     public var body: some View {
         let pad = SwiftlyPending.playerNextPad
         VStack(alignment: .leading, spacing: pad) {
@@ -74,7 +79,7 @@ public struct SwiftlyPlayerNextCard: View {
             }
         }
         .padding(pad)
-        .frame(width: SwiftlyPending.playerNextWidth)
+        .frame(maxWidth: SwiftlyPending.playerNextWidth)
         .swiftlyGlass(.menue, in: RoundedRectangle(cornerRadius: SwiftlyPending.playerNextRadius, style: .continuous))
     }
 }

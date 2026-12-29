@@ -314,8 +314,8 @@ public actor JellyfinClient {
     public func unauthorizedHandled() { unauthorizedTold = false }
 
     private func send<T: Decodable>(_ req: URLRequest, as: T.Type,
-                                    over session: URLSession? = nil) async throws -> T {
-        let (data, http) = try await sendData(req, over: session)
+                                    over session: URLSession? = nil, refusals: Set<Int> = [401]) async throws -> T {
+        let (data, http) = try await sendData(req, over: session, refusals: refusals)
         do {
             return try decoder.decode(T.self, from: data)
         } catch {
@@ -328,11 +328,13 @@ public actor JellyfinClient {
 
     /// The checked body of an answer, undecoded (the core reads some answers itself).
     private func sendData(_ req: URLRequest,
-                          over session: URLSession? = nil) async throws -> (Data, HTTPURLResponse) {
+                          over session: URLSession? = nil, refusals: Set<Int> = [401]) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await (session ?? urlSession).data(for: req)
+            (data, response) = try await (session ?? urlSession).signedData(for: req, refusals: refusals)
+        } catch let error as JellyfinError {
+            throw error
         } catch {
             throw JellyfinError(petition: error)
         }
@@ -379,7 +381,8 @@ public actor JellyfinClient {
     /// For endpoints that only return 204 without content.
     internal func sendIgnoringBody(_ req: URLRequest) async throws {
         let (data, response) = try await { () async throws -> (Data, URLResponse) in
-            do { return try await urlSession.data(for: req) }
+            do { return try await urlSession.signedData(for: req) }
+            catch let error as JellyfinError { throw error }
             catch { throw JellyfinError(petition: error) }
         }()
         guard let http = response as? HTTPURLResponse else {
@@ -467,11 +470,12 @@ public actor JellyfinClient {
     ///
     /// - Returns: `true` if the session holds. `false` **only** for 401: the token is gone. A 403 (a child's hours are over,
     /// remote access off, a proxy in front) says the token is still good, and a network error means "unknown"; signing
-    /// someone out for either would delete a valid account. The same rule as the core's `session_applies_still`.
+    /// someone out for either would delete a valid account. Nor does a 401 count that another server gave after a redirect
+    /// (``URLSession/signedData(for:)``). The same rule as the core's `session_applies_still`.
     public func sessionAppliesStill() async -> Bool {
         guard let s = session,
               let req = try? request("Users/\(s.userID)", method: "GET") else { return true }
-        guard let (_, answer) = try? await urlSession.data(for: req),
+        guard let (_, answer) = try? await urlSession.signedData(for: req),
               let http = answer as? HTTPURLResponse else { return true }
         return http.statusCode != 401
     }
@@ -835,16 +839,17 @@ public actor JellyfinClient {
     public func userRecord(itemID: String) async throws -> UserItemData {
         let s = try requireSession()
         // Emby has no read-only user-data path (404 on GET); the title carries the same
-        // record.
+        // record. A 404 has to be this server's: the late report is dropped then.
         if serverKind == .emby {
-            guard let record = try await item(id: itemID).userData else {
+            let title = try request("Items/\(itemID)", query: [.init(name: "userId", value: s.userID)])
+            guard let record = try await send(title, as: Item.self, refusals: [401, 404]).userData else {
                 throw JellyfinError.decoding("UserData fehlt")
             }
             return record
         }
         let req = try request("UserItems/\(itemID)/UserData",
                               query: [.init(name: "userId", value: s.userID)])
-        return try await send(req, as: UserItemData.self)
+        return try await send(req, as: UserItemData.self, refusals: [401, 404])
     }
 
     /// Sets only `LastPlayedDate`; the other fields stay as they are
@@ -992,7 +997,7 @@ public actor JellyfinClient {
                                  query: [.init(name: "metadataRefreshMode", value: "FullRefresh"),
                                          .init(name: "imageRefreshMode", value: "FullRefresh"),
                                          .init(name: "replaceAllMetadata", value: "false")])
-        let (_, answer) = try await rawSession.data(for: req)
+        let (_, answer) = try await rawSession.signedData(for: req)
         guard let http = answer as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw JellyfinError.transport(translated("Der Server hat die Anfrage abgelehnt"))
         }
@@ -1194,7 +1199,7 @@ public actor JellyfinClient {
     public func foreignCommand(_ command: ForeignCommand, an session: String) async throws {
         let req = try request("Sessions/\(session)/Playing/\(command.rawValue)",
                               method: "POST")
-        let (_, answer) = try await urlSession.data(for: req)
+        let (_, answer) = try await urlSession.signedData(for: req)
         guard let http = answer as? HTTPURLResponse,
               (200..<300).contains(http.statusCode) else {
             throw JellyfinError.transport(translated("Das andere Gerät hat nicht reagiert."))
@@ -1205,7 +1210,7 @@ public actor JellyfinClient {
         let ticks = Int64(max(seconds, 0) * 10_000_000)
         let req = try request("Sessions/\(session)/Playing/Seek", method: "POST",
                               query: [URLQueryItem(name: "SeekPositionTicks", value: String(ticks))])
-        let (_, answer) = try await urlSession.data(for: req)
+        let (_, answer) = try await urlSession.signedData(for: req)
         guard let http = answer as? HTTPURLResponse,
               (200..<300).contains(http.statusCode) else {
             throw JellyfinError.transport(translated("Das andere Gerät hat nicht reagiert."))
@@ -1224,7 +1229,7 @@ public actor JellyfinClient {
         req.httpBody = try JSONSerialization.data(withJSONObject: [
             "Header": Takeover.hintHeader, "Text": device, "TimeoutMs": 1000,
         ])
-        let (_, answer) = try await urlSession.data(for: req)
+        let (_, answer) = try await urlSession.signedData(for: req)
         guard let http = answer as? HTTPURLResponse,
               (200..<300).contains(http.statusCode) else {
             throw JellyfinError.transport(translated("Das andere Gerät hat nicht reagiert."))

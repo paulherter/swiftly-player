@@ -138,6 +138,169 @@ struct StreamNextLeaderTests {
         #expect(b < StreamForwarder.upperLimit + (16 << 20))
     }
 
+    @Test("Am Ende schließt auch die Verbindung, deren Player gerade nicht liest")
+    func endClosesPausedConnection() throws {
+        let entries = try PreItem()
+        let w = StreamForwarder()
+        let u = w.address(for: entries.url("/endlos"))
+        let v = try #require(Plug.linkUp(port: UInt16(u.port ?? 0)))
+        defer { Plug.close(v) }
+        Plug.readDeadline(v, seconds: 10)
+        Plug.dispatch(v, Data("GET \(u.path) HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".utf8))
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        #expect(Plug.read(v, &buffer) > 0)
+        Thread.sleep(forTimeInterval: 0.5)
+        let began = Date()
+        w.end()
+        while Plug.read(v, &buffer) > 0 {}
+        #expect(Date().timeIntervalSince(began) < 9)
+    }
+
+    @Test("Geht der Player, bevor der Server antwortet, endet auch die Anfrage")
+    func requestEndsWithItsPlayer() throws {
+        let (silent, port) = try #require(Plug.eavesdrop(preferred: 0))
+        defer { Plug.close(silent) }
+        let base = try #require(URL(string: "http://127.0.0.1:\(port)"))
+        OwnHeaders.setDown([OwnHeader(name: "X-Vorposten", value: "offen")], for: base)
+        defer { OwnHeaders.setDown([], for: base) }
+        let w = StreamForwarder()
+        defer { w.end() }
+        let u = w.address(for: base.appendingPathComponent("a.mkv"))
+        let player = try #require(Plug.linkUp(port: w.currentPort))
+        Plug.dispatch(player, Data("GET \(u.path) HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".utf8))
+        let asked = try #require(Plug.acceptConnection(silent))
+        defer { Plug.close(asked) }
+        Plug.readDeadline(asked, seconds: 20)
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        #expect(Plug.read(asked, &buffer) > 0)
+        Plug.close(player)
+        let began = Date()
+        while Plug.read(asked, &buffer) > 0 {}
+        #expect(Date().timeIntervalSince(began) < 15)
+    }
+
+    @Test("Der Kopf eines Films wartet nicht auf die ersten Bytes")
+    func headDoesNotWaitForTheFirstBytes() throws {
+        let (server, port) = try #require(Plug.eavesdrop(preferred: 0))
+        defer { Plug.close(server) }
+        let base = try #require(URL(string: "http://127.0.0.1:\(port)"))
+        OwnHeaders.setDown([OwnHeader(name: "X-Vorposten", value: "offen")], for: base)
+        defer { OwnHeaders.setDown([], for: base) }
+        let w = StreamForwarder()
+        defer { w.end() }
+        let u = w.address(for: base.appendingPathComponent("channel"))
+        let player = try #require(Plug.linkUp(port: w.currentPort))
+        defer { Plug.close(player) }
+        Plug.dispatch(player, Data("GET \(u.path) HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".utf8))
+        let asked = try #require(Plug.acceptConnection(server))
+        defer { Plug.close(asked) }
+        _ = RequestHeader.read(asked)
+        Thread.sleep(forTimeInterval: 0.3)
+        Plug.dispatch(asked, Data("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: 4\r\nConnection: close\r\n\r\n".utf8))
+        // The body only follows once the player has the head.
+        Plug.readDeadline(player, seconds: 8)
+        var got = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+        let end = Data("\r\n\r\n".utf8)
+        while got.range(of: end) == nil {
+            let n = Plug.read(player, &buffer)
+            guard n > 0 else { break }
+            got.append(contentsOf: buffer[..<n])
+        }
+        #expect(got.starts(with: Data("HTTP/1.1 200 ".utf8)))
+        #expect(got.suffix(4) == end)
+        Plug.dispatch(asked, Data("film".utf8))
+        #expect(Plug.read(player, &buffer) == 4)
+    }
+
+    @Test("Nur Bild und Ton sind eindeutig, und Listen bleiben Listen")
+    func typesThatLeaveItOpen() throws {
+        for open in ["", "application/octet-stream", "text/plain"] { #expect(StreamForwarder.typeIsOpen(open)) }
+        for clear in ["video/mp2t", "Video/MP4; codecs=x", "audio/mpeg"] { #expect(!StreamForwarder.typeIsOpen(clear)) }
+        let entries = try PreItem()
+        let w = StreamForwarder()
+        defer { w.end() }
+        for name in ["mpegurl", "x-mpegurl"] {
+            let u = w.address(for: entries.url("/sound/\(name)"))
+            let mark = u.pathComponents[1]
+            #expect(String(decoding: raw(url: u).body, as: UTF8.self) == "#EXTM3U\n/\(mark)/a.ts")
+        }
+    }
+
+    @Test("Verbindungen, die nichts sagen, verdrängen den Player nie; die ältesten schließen")
+    func strangersNeverKeepThePlayerOut() throws {
+        let entries = try PreItem()
+        let w = StreamForwarder()
+        defer { w.end() }
+        let u = w.address(for: entries.url("/Videos/1/stream.mkv"))
+        let silent = (0...StreamForwarder.mostStrangers).compactMap { _ in Plug.linkUp(port: w.currentPort) }
+        defer { silent.forEach(Plug.close) }
+        let oldest = try #require(silent.first)
+        #expect(silent.count == StreamForwarder.mostStrangers + 1)
+        #expect(raw(url: u).status == 200)
+        Plug.readDeadline(oldest, seconds: 5)
+        let began = Date()
+        var buffer = [UInt8](repeating: 0, count: 1)
+        #expect(Plug.read(oldest, &buffer) <= 0)
+        #expect(Date().timeIntervalSince(began) < 4)
+    }
+
+    @Test("Viele Untertitel von einem langsamen Server halten den Film nicht auf")
+    func manySubtitlesNeverHoldUpTheFilm() throws {
+        let entries = try PreItem()
+        let w = StreamForwarder()
+        defer { w.end() }
+        let film = w.address(for: entries.url("/Videos/1/stream.mkv")), subtitle = w.address(for: entries.url("/slow.srt"))
+        // Each one asks as soon as it is connected, and the next one follows when the server has been asked: of connections
+        // that say nothing the forwarder keeps only `mostStrangers`.
+        var waiting: [Plug.Handle] = []
+        defer { waiting.forEach(Plug.close) }
+        let began = Date()
+        for n in 1...40 {
+            let v = try #require(Plug.linkUp(port: w.currentPort))
+            waiting.append(v)
+            Plug.dispatch(v, Data("GET \(subtitle.path) HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".utf8))
+            while entries.askFor < n, Date().timeIntervalSince(began) < 9 { Thread.sleep(forTimeInterval: 0.005) }
+        }
+        #expect(entries.askFor == 40)
+        #expect(raw(url: film).body == Self.file)
+        #expect(raw(url: film, range: "bytes=100-199").body == Self.file[100..<200])
+        entries.letGo()
+        for v in waiting {
+            Plug.readDeadline(v, seconds: 10)
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            #expect(Plug.read(v, &buffer) > 0)
+        }
+    }
+
+    @Test("Ohne Länge: Das Ende kommt nur, wenn der Server alles geschickt hat", arguments: [("whole.ts", true), ("broken.ts", false)])
+    func withoutLength(_ name: String, _ whole: Bool) throws {
+        let entries = try PreItem()
+        let w = StreamForwarder()
+        defer { w.end() }
+        let a = raw(url: w.address(for: entries.url("/\(name)")))
+        #expect(a.status == 200)
+        #expect(a.fields["transfer-encoding"] == "chunked")
+        #expect(a.fields["content-length"] == nil)
+        #expect(String(decoding: a.body, as: UTF8.self).hasSuffix("0\r\n\r\n") == whole)
+    }
+
+    @Test("Nur der Kopf einer Liste: keine Länge, denn sie wird umgeschrieben")
+    func headOfAList() throws {
+        let entries = try PreItem()
+        let w = StreamForwarder()
+        defer { w.end() }
+        let u = w.address(for: entries.url("/Videos/1/master.m3u8"))
+        let v = try #require(Plug.linkUp(port: w.currentPort))
+        defer { Plug.close(v) }
+        Plug.dispatch(v, Data("HEAD \(u.path) HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".utf8))
+        var got = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+        while case let n = Plug.read(v, &buffer), n > 0 { got.append(contentsOf: buffer[0..<n]) }
+        let text = String(decoding: got, as: UTF8.self)
+        #expect(text.hasPrefix("HTTP/1.1 200"))
+        #expect(!text.contains("Content-Length"))
+        #expect(text.hasSuffix("\r\n\r\n"))
+    }
+
     @Test("Über mehrere Stücke hinweg kommt jedes Byte an seiner Stelle an")
     func pieceLimits() throws {
         let entries = try PreItem()
@@ -275,6 +438,9 @@ private final class PreItem: @unchecked Sendable {
     private var _lastQuery: String?
     private var _endlessCancelled = false
     private var _endlessSent = 0
+    private let slow = DispatchSemaphore(value: 0)
+    /// The answers of `/slow.srt` go out.
+    func letGo() { for _ in 0..<64 { slow.signal() } }
 
     var askFor: Int { barrier.lock(); defer { barrier.unlock() }; return _request }
     var lastQuery: String? { barrier.lock(); defer { barrier.unlock() }; return _lastQuery }
@@ -340,6 +506,15 @@ private final class PreItem: @unchecked Sendable {
                 barrier.lock(); _endlessSent += n; barrier.unlock()
             }
             barrier.lock(); _endlessCancelled = true; barrier.unlock()
+        case "/sound/mpegurl", "/sound/x-mpegurl":
+            let type = "audio/" + path.dropFirst("/sound/".count)
+            Plug.dispatch(v, Data("HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: 13\r\nConnection: close\r\n\r\n#EXTM3U\n/a.ts".utf8))
+        case "/slow.srt":
+            _ = slow.wait(timeout: .now() + 30)
+            Plug.dispatch(v, Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nHi".utf8))
+        case "/whole.ts", "/broken.ts":
+            let end = path == "/whole.ts" ? "0\r\n\r\n" : ""
+            Plug.dispatch(v, Data("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n\(end)".utf8))
         case "/Videos/1/master.m3u8":
             let list = """
             #EXTM3U

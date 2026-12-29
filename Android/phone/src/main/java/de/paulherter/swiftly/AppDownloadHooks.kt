@@ -3,13 +3,13 @@ package de.paulherter.swiftly
 import de.paulherter.swiftly.rustcore.PlayerSection
 import de.paulherter.swiftly.rustcore.PlayerSectionKind
 import de.paulherter.swiftly.rustcore.host.DownloadHooks
+import de.paulherter.swiftly.rustcore.host.RedirectWay
 import de.paulherter.swiftly.shared.Texts
 import kotlinx.coroutines.future.await
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
@@ -81,10 +81,9 @@ class AppDownloadHooks(private val app: SwiftlyApplication) : DownloadHooks {
     }
 
     private fun fetch(address: String): ByteArray? {
-        val c = java.net.URL(HeldPicture.real(address)).openConnection() as HttpURLConnection
+        val real = HeldPicture.real(address)
+        val c = RedirectWay.open(real, emptyMap(), own = headers(real)) { it.connectTimeout = 15000; it.readTimeout = 30000 }
         return try {
-            prepare(c)
-            c.connectTimeout = 15000; c.readTimeout = 30000
             if (c.responseCode != 200) null else c.inputStream.use { it.readBytes() }.takeIf { it.isNotEmpty() }
         } finally { c.disconnect() }
     }
@@ -98,9 +97,7 @@ class AppDownloadHooks(private val app: SwiftlyApplication) : DownloadHooks {
         return found?.let { it.episodesJson to it.image }
     }
 
-    override fun prepare(connection: HttpURLConnection) {
-        ownHeadersFields(connection.url.toString()).forEach { (name, value) -> connection.setRequestProperty(name, value) }
-    }
+    override fun headers(address: String): Map<String, String> = ownHeadersFields(address)
 
     override fun failureText(status: Int?, error: Throwable?): String =
         if (status != null) KernRules.downloadErrorText(status.toLong()) else errorString(app, error ?: Exception())

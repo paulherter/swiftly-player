@@ -67,16 +67,54 @@ fn sidebar_is_the_macs_without_profile_row() {
     let mut now = 0.0;
     run(&mut s, &mut now, 400.0);
     let labels: Vec<String> = nodes(&s).into_iter().map(|n| n.label).collect();
-    // `Sidebar.padBar` (`StylePlayer.swift`): Downloads is a row in the profile, not here. The avatar in the top row opens
-    // the profile.
-    for want in ["Start", "Filme", "Serien", "Suche", "Merkliste", "Profil"] {
+    // `Sidebar.padBar` (`StylePlayer.swift`) and, only here, a row for Downloads. The avatar in the top row opens the profile.
+    for want in [
+        "Start",
+        "Filme",
+        "Serien",
+        "Downloads",
+        "Suche",
+        "Merkliste",
+        "Profil",
+    ] {
         assert!(
             labels.iter().any(|l| l == want),
             "sidebar row {want} missing"
         );
     }
     assert!(!labels.iter().any(|l| l == "Konto"), "no account footer");
-    assert!(!labels.iter().any(|l| l == "Downloads"), "no Downloads row");
+}
+
+/// The sidebar's row "Downloads" opens the page of Ctrl+5 and is the one that is marked, from a tab and from a pushed page.
+#[test]
+fn the_downloads_row_opens_the_page_and_is_marked() {
+    let mut s = shell();
+    let mut now = 0.0;
+    run(&mut s, &mut now, 400.0);
+    let row = |s: &Shell, name: &str| {
+        nodes(s)
+            .into_iter()
+            .find(|n| n.label == name && n.bounds.is_some_and(|b| b[0] < 220.0))
+            .unwrap_or_else(|| panic!("no row {name}"))
+    };
+    for pushed in [false, true] {
+        let films = centre(&row(&s, "Filme"));
+        s.tap_at((films.0 as f32, films.1 as f32), now);
+        run(&mut s, &mut now, 900.0);
+        assert_eq!(row(&s, "Downloads").selected, Some(false));
+        if pushed {
+            let t = centre(&first_tile(&s));
+            s.tap_at((t.0 as f32, t.1 as f32), now);
+            run(&mut s, &mut now, 1500.0);
+        }
+        let at = centre(&row(&s, "Downloads"));
+        s.tap_at((at.0 as f32, at.1 as f32), now);
+        run(&mut s, &mut now, 1200.0);
+        assert!(s.suite_mut().unwrap().downloads().is_some());
+        assert!(page_title(&s, "Downloads").is_some(), "its page is there");
+        assert_eq!(row(&s, "Downloads").selected, Some(true));
+        assert_eq!(row(&s, "Filme").selected, Some(false));
+    }
 }
 
 #[test]
@@ -282,8 +320,8 @@ fn history_keys_go_back_and_forward_through_the_tabs() {
     assert_eq!(s.suite_mut().unwrap().tab(), 0);
 }
 
-/// The way to the downloaded titles is the profile's "Downloads" row (`ProfileView.downloadsRow`): they stand in the right
-/// column beside the list (`ProfileColumnPage.downloads`), the profile stays, and a title opened from them leads back to them.
+/// The way to the downloaded titles is the row "Downloads" of the settings' area of that name: they stand in the window beside
+/// the areas, the window stays, and a title opened from them leads back to them.
 #[test]
 fn the_profile_row_shows_the_downloads_beside_the_profile() {
     use swiftly_ui::a11y::Role;
@@ -301,6 +339,7 @@ fn the_profile_row_shows_the_downloads_beside_the_profile() {
         s.tap_at((x + w / 2.0, y + h / 2.0), *now);
         run(s, now, 600.0);
     };
+    tap(&mut s, &mut now, "go:download-settings");
     if s.suite_mut()
         .unwrap()
         .top_frame_of("go:downloads")
@@ -311,7 +350,7 @@ fn the_profile_row_shows_the_downloads_beside_the_profile() {
     tap(&mut s, &mut now, "go:downloads");
     let suite = s.suite_mut().unwrap();
     assert_eq!(suite.form_open(), Some("settings"), "the profile stays");
-    let row = suite.top_frame_of("go:downloads").expect("the row stays");
+    let row = (suite.top_frame_of("go:download-settings")).expect("the areas stay");
     let list = suite.downloads().expect("the list stands in the column");
     assert!(!list.editing());
 
@@ -715,7 +754,8 @@ fn the_client_has_no_second_caption_and_top_clicks_stay_in_the_app() {
                 suite.top_row_hit(r[0] + r[2] / 2., r[1] + r[3] / 2.),
                 Some(target)
             );
-            assert_eq!(suite.top_row_hit(r[0] + r[2] / 2., r[1] - 0.5), None);
+            // Every control of the row takes the press in the row's whole height, the picture is drawn smaller.
+            assert_eq!(suite.top_row_hit(r[0] + r[2] / 2., field[1] - 0.5), None);
         }
         for y in [2., 20., swiftly_desktop::desk::TITLE_ROOM + 4.] {
             s.tap_at((100., y), now);
@@ -823,25 +863,24 @@ fn page_edge(s: &mut Shell, now: f64) -> f32 {
         .fold(220.0, f32::max)
 }
 
-/// The opacities of the grounds of a page in the profile's right column: from the list's end (420.5 of the Mac's own points)
-/// to the window's edge.
+/// The opacities of the grounds of a page in the settings window: over the whole room beside the areas.
 fn column_grounds(s: &mut Shell, now: f64) -> Vec<f32> {
-    let left = 420.5 / swiftly_desktop::desk::BASE_FACTOR;
+    let page = swiftly_ui::window_rows::page_rect(swiftly_layout::Size::new(1440.0, 900.0));
     let list = s.frame(now).0;
     list.quads()
         .iter()
         .filter(|q| {
-            (q.rect.x - left).abs() < 1.0
-                && (q.rect.x + q.rect.w - 1440.0).abs() < 1.0
-                && q.rect.h >= 800.0
+            (q.rect.x - page.x).abs() < 1.0
+                && (q.rect.max_x() - page.max_x()).abs() < 1.0
+                && q.rect.h >= page.h - 1.0
         })
         .map(|q| q.opacity)
         .collect()
 }
 
 #[test]
-fn catalyst_profile_rises_and_titles_open_in_place() {
-    // MainView.toProfile: the wide profile is a cover from below.
+fn the_settings_window_and_titles_open_in_place() {
+    // The settings window grows the last bit into its place over the app; its parts already stand where they stay.
     let mut s = shell();
     let mut now = 0.0;
     run(&mut s, &mut now, 600.0);
@@ -855,9 +894,13 @@ fn catalyst_profile_rises_and_titles_open_in_place() {
     let early = close_at(&mut s, 80.0);
     let late = close_at(&mut s, 180.0);
     let rest = close_at(&mut s, 800.0);
-    assert_eq!((early[0], late[0]), (rest[0], rest[0]));
-    assert!(early[1] > late[1] && late[1] >= rest[1]);
-    assert!((rest[1] - 34.0 / swiftly_desktop::desk::BASE_FACTOR).abs() < 1.0);
+    assert_eq!((early, late), (rest, rest));
+    let window = swiftly_ui::window_rows::window_rect(swiftly_layout::Size::new(1440.0, 900.0));
+    let (right, top) = (window.max_x() - rest[0] - rest[2], rest[1] - window.y);
+    assert!(
+        (0.0..20.0).contains(&right) && (0.0..20.0).contains(&top),
+        "in its corner: {rest:?}"
+    );
     // A title page (tap a tile).
     let mut s = shell();
     let mut now = 0.0;
@@ -879,7 +922,7 @@ fn catalyst_profile_rises_and_titles_open_in_place() {
 }
 
 /// No page of the window travels sideways (`ZoomTransition.swift` `SwiftlyMacPush`): "Server hinzufügen" stands in the
-/// profile's right column, whole from the first frame, and fades out where it stands.
+/// settings window, whole from the first frame, and fades out where it stands.
 #[test]
 fn downloads_is_a_page_and_a_sign_in_page_stands_at_once() {
     let mut s = shell();
@@ -1065,7 +1108,7 @@ fn wheel_notches_glide_frame_by_frame_instead_of_jumping() {
 }
 
 // Reworked with the Catalyst port: there are no history arrows over any area; a pushed page has the Catalyst back disc instead
-// (40 wide, 26 from the content column, centre on the top row's line at 54), at the same place whatever the area.
+// (48 wide, 16 from the content column, centre on the top row's line at 40), at the same place whatever the area.
 #[test]
 fn no_history_arrows_over_the_areas_and_a_back_disc_on_a_pushed_page() {
     use swiftly_desktop::pages_screen::Kind;
@@ -1086,12 +1129,11 @@ fn no_history_arrows_over_the_areas_and_a_back_disc_on_a_pushed_page() {
     run(&mut s, &mut now, 800.0);
     let b = spot(&s).expect("the back disc of the pushed page");
     assert!(
-        // reference is now Catalyst build 61: the back disc's edge stands ON the page margin (220 + 28), measured 1.75 pt further
-        // in than the old 26 (`catalyst-film.png`, back disc ink 247.75 pt).
-        (b[0] - 248.0).abs() < 0.6
-            && (b[1] - 34.0).abs() < 0.6
-            && (b[2] - 40.0).abs() < 0.6
-            && (b[3] - 40.0).abs() < 0.6,
+        // `SwiftlyTopRow`: 48 high, 16 from the window's edge and from the sidebar (220).
+        (b[0] - 236.0).abs() < 0.6
+            && (b[1] - 16.0).abs() < 0.6
+            && (b[2] - 48.0).abs() < 0.6
+            && (b[3] - 48.0).abs() < 0.6,
         "back disc at {b:?}"
     );
 }
@@ -1099,7 +1141,7 @@ fn no_history_arrows_over_the_areas_and_a_back_disc_on_a_pushed_page() {
 /// The View menu's "Seitenleiste ausblenden" (Ctrl-Cmd-S on the Mac, Ctrl+Shift+S here): one shared width runs from 220 to 0
 /// with the page curve; the sidebar, the content column, the history arrows and the pushed pages all read it.
 // Reworked with the Catalyst port: there are no history arrows to follow the folding sidebar, so the pushed page's back disc is the
-// thing that moves with the one shared width (from 220 + 26 to 26 and back).
+// thing that moves with the one shared width (from 220 + 16 to 16 and back).
 #[test]
 fn the_sidebar_folds_away_with_one_shared_width_and_comes_back() {
     use swiftly_desktop::pages_screen::Kind;
@@ -1115,27 +1157,26 @@ fn the_sidebar_folds_away_with_one_shared_width_and_comes_back() {
     };
     s.suite_mut().unwrap().open_page(Kind::Person, now);
     run(&mut s, &mut now, 800.0);
-    // reference is now Catalyst build 61: the disc's edge is 28 from the column (was 26), see the test above.
-    assert!((back(&s).expect("back disc") - 248.0).abs() < 0.6);
+    assert!((back(&s).expect("back disc") - 236.0).abs() < 0.6);
     assert!(s.suite_mut().unwrap().sidebar_shown());
     assert!(s.suite_mut().unwrap().run_command("cmd.sidebar", now));
     // Half way (`motion.page`, a spring of 0.18 s response): the column has moved, not yet to the end.
     run(&mut s, &mut now, 60.0);
     let mid = back(&s).expect("back disc");
-    assert!(mid > 28.0 && mid < 248.0, "disc half way at {mid}");
+    assert!(mid > 16.0 && mid < 236.0, "disc half way at {mid}");
     // The spring stands still over the 220 points a little over half a second after its start.
     run(&mut s, &mut now, 700.0);
     assert!(!s.suite_mut().unwrap().sidebar_shown());
     assert!(
-        (back(&s).expect("back disc") - 28.0).abs() < 0.6,
+        (back(&s).expect("back disc") - 16.0).abs() < 0.6,
         "disc at {:?}",
         back(&s)
     );
-    // Back again: 220 and the disc at 248.
+    // Back again: 220 and the disc at 236.
     assert!(s.suite_mut().unwrap().run_command("cmd.sidebar", now));
     run(&mut s, &mut now, 600.0);
     assert!(s.suite_mut().unwrap().sidebar_shown());
-    assert!((back(&s).expect("back disc") - 248.0).abs() < 0.6);
+    assert!((back(&s).expect("back disc") - 236.0).abs() < 0.6);
 }
 
 /// The accent progress strips (colour of the bar, clipped to a few points tall) in a frame, as their visible rectangles.
@@ -1289,8 +1330,7 @@ fn search_has_the_keyboard_after_the_profile_panel() {
     run(&mut s, &mut now, 300.0);
     assert!(s.suite_mut().unwrap().open_settings(now));
     run(&mut s, &mut now, 900.0);
-    // The field of the top row belongs to the root pages (`navigator.pages(section).isEmpty`): with the profile open it is
-    // not drawn, and Ctrl+F is the way to Suche.
+    // Behind the settings window the top row takes no click, and Ctrl+F is the way to Suche.
     assert!(s.suite_mut().unwrap().run_command("cmd.search", now));
     run(&mut s, &mut now, 900.0);
     let suite = s.suite_mut().unwrap();

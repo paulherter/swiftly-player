@@ -34,7 +34,7 @@ struct ManagementHubView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if current.sections.count > 1 {

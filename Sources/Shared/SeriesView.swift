@@ -187,7 +187,7 @@ struct SeriesDetailView: View {
                         },
                         content: {
                             switch tab {
-                            case 0: episodesList.readColumn(wide: wide, inset: Theme.margin(wide: wide))
+                            case 0: episodesList.modifier(EpisodesColumnWidth(page: pagesWidth))
                             case 1: cast
                             case 3 where more?.extras.isEmpty == false: extrasSection
                             default: similarSection
@@ -400,7 +400,7 @@ struct SeriesDetailView: View {
             toggleWatchlist: { page?.model.setWatchlist(button?.watchlist == .off) },
             toggleWatched: { page?.model.setWatched(!(button?.watched ?? false)) },
             download: { selectionOpen = true },
-            more: { moreOpen = true })
+            more: { moreOpen = true }, wide: wide)
     }
 
     @ViewBuilder
@@ -469,6 +469,7 @@ struct SeriesDetailView: View {
                     EpisodesRow(model: model, episode: entry.asItem, still: model.downloads.image(for: entry))
                 }
                 .buttonStyle(Theme.PressRow())
+                .swiftlyContextMenu { TileMenu.removeDownload([entry.id], model.downloads) }
             }
         }
     }
@@ -509,21 +510,8 @@ struct SeriesDetailView: View {
                     .padding(.horizontal, Theme.margin(wide: wide))
                     .padding(.bottom, SwiftlyTokens.Spacing.sm)
             }
-            // iPad (element-18 `.lok-eps`): the same rows in two columns, 32 apart; the phone keeps one. A plain grid, not a
-            // lazy one, for the reason above.
-            if wide {
-                // Each row carries the page margin on both sides; the grid takes it back so 32 stay visible between them.
-                Grid(horizontalSpacing: SwiftlyTokens.Spacing.cardGap - 2 * Theme.margin(wide: wide), verticalSpacing: 0) {
-                    ForEach(Array(stride(from: 0, to: rows.count, by: 2)), id: \.self) { i in
-                        GridRow(alignment: .top) {
-                            episodeRow(rows[i])
-                            if i + 1 < rows.count { episodeRow(rows[i + 1]) } else { Color.clear.gridCellUnsizedAxes([.horizontal, .vertical]) }
-                        }
-                    }
-                }
-            } else {
-                ForEach(rows, id: \.id) { row in episodeRow(row) }
-            }
+            // iPad (element-18 `.lok-eps`): two columns where the texts have room, otherwise the phone's list.
+            EpisodesFlow(rows: rows, id: \.id, width: pagesWidth) { episodeRow($0) }
             if more {
                 MoreEpisodesLink {
                     withAnimation(Theme.reveal) { page?.model.moreEpisodes() }
@@ -614,6 +602,7 @@ struct SeriesDetailView: View {
                     }
                     .buttonStyle(Theme.PressButton())
                     .swiftlyZoomSource(id: tile.id)
+                    .tileMenu(Item(rust: tile), model: model)
                 }
                 // **Own titles first, then the ones Seerr could fetch**: dimmed poster, calm capsule.
                 ForEach(missing) { card in
@@ -1055,7 +1044,7 @@ struct SeasonView: View {
             .scrollIndicators(.hidden)
             // The header is an inset of the scroll area with the same fade as the settings pages: the episodes run
             // underneath instead of being cut at a hard edge below it.
-            .fadingUnderSubpageHeader(title: season.name) { back() }
+            .fadingUnderSubpageHeader(title: season.shownSeasonName) { back() }
             }
         }
         #if os(iOS)

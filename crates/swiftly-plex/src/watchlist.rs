@@ -113,7 +113,12 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
     }
 
     async fn tv_send(&self, req: HttpRequest) -> Result<Vec<u8>, PlexError> {
-        let response = self.transport().send(req).await?;
+        let method = req.method;
+        let response = self
+            .transport()
+            .send(req)
+            .await?
+            .of_server(method, &[401])?;
         if !response.is_success() {
             return Err(ErrorKind::Http {
                 status: response.status,
@@ -483,7 +488,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
                 usize::MAX
             })
             .collect();
-        Ok(swiftly_model::ItemsResponse::new(self.hearts(&page), total))
+        Ok(swiftly_model::ItemsResponse::new(self.hearts(&page), total).of_delivered(page.len()))
     }
 }
 

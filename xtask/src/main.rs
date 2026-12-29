@@ -6,7 +6,7 @@
 //!
 //! `--core music` (on `apple` and `swift-bindings`) works on `swiftly-music-uniffi` and `Packages/SwiftlyMusicCore` instead.
 //!
-//! `swift-bindings --check|--write [--release]` generates `Generated.swift` from the host build of `swiftly-uniffi` (runs on Linux) and compares with or writes the committed file.
+//! `swift-bindings --check|--write [--release] [--features <list>]` generates `Generated.swift` from the host build of `swiftly-uniffi` (runs on Linux) and compares with or writes the committed file.
 //!
 //! `apple-ui [ios|tvos]` builds the Rust UI comparison apps (`ios.rs`, bundle id de.paulherter.swiftly.rustui).
 //! `android [--release]` builds the Rust UI shell for Android and Android TV into a debug APK (`android.rs`).
@@ -182,7 +182,7 @@ fn main() -> ExitCode {
         Some("security") => root().and_then(|r| security::run(&r, &args[1..])),
         Some("check-all") => root().and_then(|r| check::check_all(&r, &args[1..])),
         _ => Err(
-            "usage: cargo run -p xtask -- apple [--core music] [--tvos-build-std <toolchain>] [--debug] [--bindings-only] | swift-bindings [--core music] --check|--write [--release] | apple-ui [ios|tvos] | android [--release] | compare-png <a> <b> | swiftui-parity [--no-render] | android-smoke <tv|phone> [--start-emulator] | windows-smoke [--window] [--hidden] | linux-smoke [--window] | package-desktop --beta <n>|--final | hardening [--quick] [--regen-oracle] [--perf] | security | check-all [--remote] [--start-emulator]"
+            "usage: cargo run -p xtask -- apple [--core music] [--tvos-build-std <toolchain>] [--debug] [--bindings-only] | swift-bindings [--core music] --check|--write [--release] [--features <list>] | apple-ui [ios|tvos] | android [--release] | compare-png <a> <b> | swiftui-parity [--no-render] | android-smoke <tv|phone> [--start-emulator] | windows-smoke [--window] [--hidden] | linux-smoke [--window] | package-desktop --beta <n>|--final | hardening [--quick] [--regen-oracle] [--perf] | security | check-all [--remote] [--start-emulator]"
                 .to_owned(),
         ),
     };
@@ -245,16 +245,22 @@ fn patch_generated_swift(text: &str, spec: &CoreSpec) -> Result<String, Fail> {
 /// `swiftly-uniffi` (Linux or macOS, no Apple toolchain needed), patches them like `apple` does and compares
 /// with (or writes) the committed `Packages/SwiftlyCore/Sources/SwiftlyCore/Generated.swift`. `--check` exits
 /// non-zero when the committed file is stale, so Linux CI can guard what only the Mac checked before.
+/// `--features <list>`: the cargo features the Apple core is built with (they decide what the interface holds).
 fn swift_bindings(args: &[String]) -> Result<(), Fail> {
     let (spec, args) = take_core(args)?;
     let mut check = false;
     let mut write = false;
     let mut release = false;
-    for arg in &args {
+    let mut features: Option<String> = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
         match arg.as_str() {
             "--check" => check = true,
             "--write" => write = true,
             "--release" => release = true,
+            "--features" => {
+                features = Some(it.next().ok_or("--features needs a list")?.clone());
+            }
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -267,6 +273,9 @@ fn swift_bindings(args: &[String]) -> Result<(), Fail> {
     build
         .args(["build", "-q", "-p", spec.crate_name])
         .current_dir(&root);
+    if let Some(list) = &features {
+        build.args(["--features", list]);
+    }
     if release {
         build.arg("--release");
     }

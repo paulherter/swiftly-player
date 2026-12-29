@@ -26,7 +26,7 @@ public enum SwiftlyPlanMetric {
     // Plan tile.
     public static let tilePadding: CGFloat = 14
     public static let tileMinHeight: CGFloat = 64
-    public static let tileRadius = SwiftlyTokens.Radius.control
+    public static let tileRadius = SwiftlyCorner.control
     public static let ringWidth: CGFloat = 2
     public static let indicator: CGFloat = 20
     public static let indicatorLine: CGFloat = 1.5
@@ -347,7 +347,7 @@ public struct SwiftlyPlanCard: View {
     // MARK: Status
 
     private var status: some View {
-        let shape = RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.area, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: SwiftlyCorner.area, style: .continuous)
         return HStack(spacing: SwiftlyPlanMetric.statusPad) {
             SwiftlyLookGlow(glyph: glyph, size: SwiftlyPlanMetric.statusDisc, glyphSize: SwiftlyPlanMetric.statusGlyph,
                             colors: colors)
@@ -404,7 +404,7 @@ public struct SwiftlyPlanCard: View {
                 .padding(.top, SwiftlyPlanMetric.askButtonsTop)
         }
         .padding(SwiftlyPlanMetric.askPad)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous))
+        .background(colors.surface, in: RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous))
     }
 }
 

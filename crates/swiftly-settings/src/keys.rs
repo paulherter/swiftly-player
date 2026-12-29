@@ -26,6 +26,9 @@ macro_rules! keys {
     };
 }
 
+/// Whose values the device-wide profile settings hold at the moment (an account key).
+pub const PROFILE_IN_FRONT: &str = "profileSlotsOwner";
+
 keys! {
     // ---- Player and playback ----
     /// Technical badge in the player. Readers: iOS `PlayerScreen.swift:30`, mac `:66`, tvOS `:31`.
@@ -73,6 +76,10 @@ keys! {
     UT_AUTO: bool = true, "utAuto", Synced, "Sources/Shared/AppModel.swift:683";
     /// One-time migration flag for `utAuto` (`AppModel.swift:685-688`).
     UT_AUTO_NACHGEZOGEN: bool = false, "utAutoNachgezogen", Device, "Sources/Shared/AppModel.swift:685";
+    /// The accounts (their keys) for which `utAuto` is off on this device until somebody chooses: those that were signed in when
+    /// the app took over from 1.0.9, which had automatic subtitles off as it came. No choice of a person's, so it stays on the
+    /// device and is never sent to the account; whoever signs in later has the app's default.
+    UT_AUTO_AUS_FUER: Vec<String> = &[], "utAutoAusFuer", Device, "Sources/Shared/AppModel.swift:683 (new in Rust, no Swift key)";
     /// Audio language, empty = as the file. Synced.
     TON_SPRACHE: String = "", "tonSprache", Synced, "Sources/Shared/AppModel.swift:680";
     /// Subtitle language, empty = off or default. Synced.
@@ -84,7 +91,7 @@ keys! {
     UT_JE_TITEL: Option<BTreeMap<String, String>> = (), "utJeTitel", Synced, "Packages/JellyfinKit/Sources/JellyfinKit/TrackRule.swift:180";
     /// Remembered audio choice per title (same shape as `utJeTitel`).
     TON_JE_TITEL: Option<BTreeMap<String, String>> = (), "tonJeTitel", Synced, "Packages/JellyfinKit/Sources/JellyfinKit/TrackRule.swift:181";
-    /// Buffer level, raw of `BufferLevel`: `normal` or `schlecht`. `AppModel.swift:157,717-718`.
+    /// Buffer level, raw of `BufferLevel`: `normal`, `schlecht` or `sehrSchlecht`. `AppModel.swift:157,717-718`.
     PUFFERSTUFE: String = "normal", "pufferstufe", Device, "Sources/Shared/AppModel.swift:717";
 
     // ---- Display, home, library ----
@@ -106,6 +113,8 @@ keys! {
     SEERR_ARRIVAL_HINT: bool = true, "seerrArrivalHint", Synced, "Sources/Shared/SeerrSettingsView.swift:1 (new in Rust, no Swift key)";
     /// The "Anfragen" switch of the profile's "Funktionen" group: off hides the Seerr entry on "Server und Abgleich" (`AppModel.showsSeerrSettings`). On by default. Not synced.
     ANFRAGEN_AN: bool = true, "anfragenAn", Device, "Sources/Shared/ProfileGroups.swift:17";
+    /// Swiftly Connect: this device shows what plays on the others and is shown to them. Off: it plays for itself. Not synced.
+    SWIFTLY_CONNECT: bool = true, "swiftlyConnect", Device, "Sources/Shared/ProfileGroups.swift:55";
     /// Seerr: the "Meine Anfragen" rail as a Start page section. Off until switched on. Synced.
     SEERR_REQUESTS_RAIL: bool = false, "seerrRequestsRail", Synced, "Sources/Shared/AppearanceView.swift:1 (new in Rust, no Swift key)";
     /// Seerr: ids of the arrival banners the user closed (request ids as text, newest last). Synced; the lists of two devices merge as a union (never last-writer-wins), capped at `sync::MAX_DISMISSED`.
@@ -126,8 +135,8 @@ keys! {
     BIBLIOTHEKEN_AUS: Vec<String> = &[], "bibliothekenAus", SyncedPerServer, "Sources/Shared/AppearanceView.swift:1 (new in Rust, no Swift key)";
     /// The order of the libraries in the Mac, Windows and Linux sidebar (view ids, first on top), per server and profile, synced. Libraries not listed follow in server order; the hidden ones stay in `bibliothekenAus`. New.
     SEITENLEISTE_BIBLIOTHEKEN: Vec<String> = &[], "seitenleisteBibliotheken", SyncedPerServer, "Sources/macOS/MainView.swift:1211 (new in Rust, no Swift key)";
-    /// Seerr: where it is (address and gateway headers, JSON `SeerrServerConfig`). Set up once by the admin of a server and stored with
-    /// that server (`seerrServer|<server>`); every profile of the server only signs in. No session in it. Synced.
+    /// Seerr: where it is (address and gateway headers, JSON `SeerrServerConfig`), stored with the media server
+    /// (`seerrServer|<server>`). Each profile's own: a switch parks it, and no other profile inherits it. No session in it. Synced.
     SEERR_SERVER: Option<Vec<u8>> = (), "seerrServer", SyncedPerServer, "Sources/Shared/SeerrSettingsView.swift:1 (new in Rust, no Swift key)";
     /// Seerr: who finds it and signs in, "auto" or "manual". A profile's own choice, stored with the media server profile (synced per server),
     /// so every device of the profile opens the Seerr page in the same mode. Never a password or a Seerr token.

@@ -65,7 +65,7 @@ struct TileStyle: ButtonStyle {  // lint-components: allow tv focus style, packa
 
 extension View {
     /// **The one shadow of tvOS**, only while focused, and barely there: focus is shown by
-    /// the white surface and the magnification, not by depth. Round 3 on the device: even
+    /// the white surface or a picture's magnification, not by depth. Round 3 on the device: even
     /// `.2 / 16 / 6` read as heavy under the white player buttons, so this is all that is left.
     func lift(_ on: Bool) -> some View {
         self.shadow(color: .black.opacity(on ? 0.12 : 0), radius: 6, y: 2)
@@ -132,14 +132,48 @@ extension SwiftlyTile where Content == ItemImage {
     /// The content of a tile: image, title, subtitle. Deliberately **not** a button: a tile sometimes leads to a page
     /// (`NavigationLink`) and sometimes starts playback (`Button`); the caller puts `TileStyle()` over it. In the grid
     /// the tile carries only its title (`withUnderRow` false). Watched: picture dimmed, title quiet.
+    /// `playerMark`: the film player's episode box keeps the package's own mark.
     init(image: URL?, title: String, subline: String? = nil, landscape: Bool = false, progress: Double? = nil,
          withUnderRow: Bool = true, mark: TileMark? = nil, watched: Bool = false, substitute: CollectionMosaic? = nil,
-         symbolText: String? = nil, blur: String? = nil, slot: ArrivalSlot? = nil, leadingCorner: AnyView? = nil) {
+         symbolText: String? = nil, blur: String? = nil, slot: ArrivalSlot? = nil, leadingCorner: AnyView? = nil,
+         playerMark: Bool = false) {
         let under = withUnderRow ? subline : nil
         self.init(mode: landscape ? .landscape : .poster, url: image, symbolText: symbolText, blur: blur, slot: slot,
                   mosaic: substitute.map { ($0.model, $0.collection, $0.art) }, title: title, subtitle: under,
-                  progress: progress, mark: mark, watched: watched, leadingCorner: leadingCorner,
+                  progress: progress, mark: mark, watched: watched,
+                  corner: playerMark ? nil : AppTile.badge(mark).map { AnyView(TVPictureMark(badge: $0)) },
+                  leadingCorner: leadingCorner,
                   accessibilityLabel: [title, under].compactMap { $0 }.joined(separator: ", "))
+    }
+}
+
+/// **The mark at a picture's top right, set in far enough for the rounder corners**: the watched check on a dark plate of
+/// 52 x 44, a word on the package's plate. The package puts its own mark 6 from the edge, where the corner cuts it.
+private struct TVPictureMark: View {
+    let badge: SwiftlyTileBadge
+    /// Together with the package's 6: 14 from the picture's edges.
+    private static let inset: CGFloat = 8
+    private static let wordFactor: CGFloat = 1.7
+
+    var body: some View {
+        Group {
+            switch badge {
+            case .watched:
+                Image(systemName: "checkmark")
+                    .font(.app(size: SwiftlyTokens.TypeScale.captionStrong.size * 2, weight: .bold))
+                    .foregroundStyle(Theme.font)
+                    .frame(width: 52, height: 44)
+                    .background(SwiftlyTokens.Colors.badgeTileSurface.color,
+                                in: RoundedRectangle(cornerRadius: 15, style: .continuous))  // lint-components: allow the check's own corner from the TV measures
+            case .text(let word):
+                Text(verbatim: word)
+                    .font(.app(size: SwiftlyTokens.TypeScale.captionStrong.size * Self.wordFactor, weight: .semibold))
+                    .lineLimit(1)
+                    .modifier(SwiftlyTileBadgePlate(factor: Self.wordFactor))
+            }
+        }
+        .padding(Self.inset)
+        .accessibilityHidden(true)
     }
 }
 
@@ -218,13 +252,17 @@ struct HeaderBar: View {
     @FocusState private var atBadge: Bool
     @FocusState private var atProfile: Bool
     @State private var profileCatchUp: Task<Void, Never>?
+    /// Between the offer badge, the bookmark and the profile picture.
+    private static let rightGap: CGFloat = 12
+
     /// Disabled as soon as another page lies on top (`barPresent`), so re-claiming focus no
     /// longer pulls it back.
     @Environment(\.isEnabled) private var released
 
     var body: some View {
         HStack(spacing: SwiftlyTokens.TV.Spacing.xl) {
-            HStack(spacing: SwiftlyPartsTheme.tvSpaced(SwiftlyTokens.Spacing.xs)) {
+            // The tabs lie side by side in one glass capsule; the open one is a lighter capsule in it.
+            HStack(spacing: 0) {
                 // **The watchlist is a tab again.** It was briefly a round button next to
                 // the profile picture, but two circles side by side looked muddy, so it
                 // came back. As a word in the bar it sits among the other sections, where
@@ -233,8 +271,7 @@ struct HeaderBar: View {
                 // The watchlist is no tab: it is the filled symbol at the right, as on the iPhone.
                 ForEach(Region.allCases.filter { $0 != .watchlist && ($0 != .live || liveShown) }) { b in
                     Button { section = b } label: {
-                        // The sidebar row's glyph-to-name gap (`Spacing.md`) at the TV factor.
-                        HStack(spacing: SwiftlyPartsTheme.tvSpaced(SwiftlyTokens.Spacing.md)) {
+                        HStack(spacing: SwiftlyTVLook.tabGap) {
                             TVTabGlyph(image: b.glyph(selected: section == b), open: section == b)
                             Text(b.name)
                         }
@@ -243,6 +280,8 @@ struct HeaderBar: View {
                         .focused($atTab, equals: b)
                 }
             }
+            .swiftlyTVBar()
+            .onChange(of: atTab != nil || atBadge || atProfile, initial: true) { _, now in LiveBack.barHasFocus = now }
             .focusSection()
             // Focus entering the bar lands on the open tab, never on the first one.
             .defaultFocus($atTab, section)
@@ -266,7 +305,7 @@ struct HeaderBar: View {
             // between the tabs and this group, which is too much between badge, heart and
             // profile picture. They belong together; apart, it looked as if the badge had not
             // found room.
-            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
+            HStack(spacing: Self.rightGap) {
                 if !takeover.isEmpty || !groups.isEmpty {
                     OfferingBadge(continueWatching: takeover, groups: groups,
                                       action: badgePressed)
@@ -297,8 +336,8 @@ struct HeaderBar: View {
                     let image = model.userImageURL()
                     ProfileCharacter(name: model.session?.userName ?? "?",
                                   image: image,
-                                  // As tall as the tabs beside it.
-                                  size: SwiftlyChipTheme.tvTabHeight,
+                                  // As tall as the glass bar beside it.
+                                  size: SwiftlyTVLook.barHeight,
                                   withoutImage: image.map { AccountSwitchTransition.shared.withoutImage.contains($0) } ?? false)
                         // **One view per image URL**, otherwise the old profile picture
                         // would flash briefly on landing (like `ProfileTarget` on iPhone).
@@ -422,16 +461,17 @@ struct ProfileStyle: ButtonStyle {  // lint-components: allow tv focus style, pa
 ///
 /// The heart used to borrow `ProfileStyle`, and its accent ring around a bare symbol
 /// looked like a badge rather than a key.
-/// The bookmark at the top right: accent while the watchlist is open, and dark on the white focus circle like every
-/// other symbol; the label's own white beat the style's dark.
+/// The bookmark at the top right: in the accent on a round glass as high as the bar while the watchlist is open, and dark
+/// on the white focus circle like every other symbol; the label's own white beat the style's dark.
 private struct WatchlistGlyph: View {
     let open: Bool
     @Environment(\.isFocused) private var focused
     var body: some View {
         Image("icon.bookmark-simple.fill").renderingMode(.template)
-            .font(.app(size: Theme.tabGlyph, weight: .regular))
+            .font(.app(size: SwiftlyTVLook.tabGlyph, weight: .regular))
             .foregroundStyle(focused ? Theme.reason : (open ? Theme.accent : Theme.font))
-            .frame(width: SwiftlyChipTheme.tvTabHeight, height: SwiftlyChipTheme.tvTabHeight)
+            .frame(width: SwiftlyTVLook.barHeight, height: SwiftlyTVLook.barHeight)
+            .background { if open, !focused { Color.clear.swiftlyGlass(.knopf, in: Circle()) } }
             .contentShape(Circle())
     }
 }
@@ -448,8 +488,8 @@ struct SymbolStyle: ButtonStyle {  // lint-components: allow tv focus style, pac
         var body: some View {
             configuration.label
                 .foregroundStyle(focus ? Theme.reason : Theme.font)
-                .background { Circle().fill(.white).opacity(focus ? 1 : 0) }
-                .scaleEffect(configuration.isPressed ? 0.97 : (focus ? Theme.focusMagnifierSmall : 1))
+                .background { Circle().fill(Theme.focusWhite).opacity(focus ? 1 : 0) }
+                .scaleEffect(configuration.isPressed ? 0.97 : (focus ? Theme.focusPillMagnifier : 1))
                 .animation(Theme.focusAnimation, value: focus)
         }
     }
@@ -457,22 +497,59 @@ struct SymbolStyle: ButtonStyle {  // lint-components: allow tv focus style, pac
 
 // MARK: - Action panel
 
+/// **A panel fades in with its glass, but is there from the first frame.** From presence 0 its rows count as absent, and an
+/// assignment of the focus there is lost, at times for good (measured: twelve in a row): the focus stayed on the disabled
+/// trigger, and Menu closed the app.
+private struct PanelFade: ViewModifier {
+    let presence: Double
+    static let floor = 0.02
+    func body(content: Content) -> some View { content.swiftlyFadeAsOne(presence) }
+}
+
+extension AnyTransition {
+    static var tvPanel: AnyTransition {
+        .modifier(active: PanelFade(presence: PanelFade.floor), identity: PanelFade(presence: 1))
+    }
+}
+
 /// The card of a panel under its trigger, the same for every one: the rows stand `ActionPanel.inset` in from the edge, so the
 /// focused first or last row keeps its own round corners instead of being cut by the card's (SP-030).
 struct PanelCard: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(ActionPanel.inset)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-            // **Hairline, no shadow.** Depth comes from surface brightness: `erhoeht` is
-            // already one step above the background. With radius 40 the shadow was the largest
-            // in the app, contradicts the brand rule "no shadows, anywhere", and turns to mud
-            // at three meters anyway.
-            .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-            // Like the iPhone sheets: a 1 pt hairline (`margin`) instead of a shadow.
-            .overlay(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous)
-                .strokeBorder(Theme.margin, lineWidth: 1).allowsHitTesting(false))
+            .clipShape(RoundedRectangle(cornerRadius: SwiftlyTVLook.card, style: .continuous))
+            // **The app's flat glass, no shadow.** `.knopf`, not `.menue`: the menu level carries a soft shadow, and glass on
+            // the TV has none. The page behind is darkened by `ActionPanel.veil`.
+            .swiftlyGlass(.knopf, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.card, style: .continuous))
             .focusSection()
+    }
+}
+
+
+/// A row of a menu: 76 high, white with dark ink in focus, like every row of the TV. The package's `.tvRow` is a row of a
+/// page (84 high, its own corner).
+struct TVMenuRowStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
+    static let height: CGFloat = 76
+
+    func makeBody(configuration: Configuration) -> some View { EntryBody(configuration: configuration) }
+
+    private struct EntryBody: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.isFocused) private var focus
+        @Environment(\.isEnabled) private var released
+
+        var body: some View {
+            configuration.label
+                // One weight in both states: a changing weight would tween with the focus.
+                .partText(SwiftlyPartsTheme.rowTitleTV)
+                .foregroundStyle(!released ? Theme.fontVeryQuiet : (focus ? Theme.reason : SwiftlyTokens.Colors.textOnGlass.color))
+                .padding(.horizontal, ActionPanel.categoryInset)
+                .frame(height: TVMenuRowStyle.height)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(focus ? Theme.focusWhite : .clear,
+                            in: RoundedRectangle(cornerRadius: SwiftlyTVLook.menuRow, style: .continuous))
+        }
     }
 }
 
@@ -533,13 +610,13 @@ struct ActionPanel: View {
         }
         .frame(width: panelWidth)
         .modifier(PanelCard())
-        .task { focus = start }
+        .task { await swiftlyTakeFocus(free: { focus == nil }) { focus = start } }
         .onExitCommand { opened = false }
     }
 
-    /// Rows are 72 high; a heading adds about 80.
+    /// A heading adds about 80.
     private var contentHeight: CGFloat {
-        CGFloat(actions.count) * 72 + CGFloat(actions.indices.filter { category($0) != nil }.count) * 80
+        CGFloat(actions.count) * TVMenuRowStyle.height + CGFloat(actions.indices.filter { category($0) != nil }.count) * 80
     }
 
     private var rows: some View {
@@ -556,7 +633,7 @@ struct ActionPanel: View {
                             .font(Theme.group)
                             .tracking(Theme.lockGroup)
                             .textCase(.uppercase)
-                            .foregroundStyle(Theme.fontVeryQuiet)
+                            .foregroundStyle(SwiftlyTokens.Colors.textOnGlass.color)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, Self.categoryInset)
                             .padding(.top, Theme.railsHeaderPadding)
@@ -580,7 +657,7 @@ struct ActionPanel: View {
                             Image(icon: pair.element.symbol)
                                 .frame(width: 38)
                         }
-                        // One line: the row is 72 high, a long season or library name wrapped out of it.
+                        // One line: the row has a fixed height, a long season or library name wrapped out of it.
                         pair.element.label.lineLimit(1)
                         Spacer(minLength: 0)
                     }
@@ -590,7 +667,7 @@ struct ActionPanel: View {
                         row
                     }
                 }
-                .buttonStyle(.tvRow(quiet: pair.offset != selected))
+                .buttonStyle(TVMenuRowStyle())
                 .accessibilityAddTraits(pair.offset == selected ? .isSelected : [])
                 .focused($focus, equals: pair.offset)
                 .id(pair.offset)
@@ -603,7 +680,9 @@ struct ActionPanel: View {
     /// longer labels keep the wide panel.
     private var panelWidth: CGFloat { (selected != nil ? Self.menuWidth : Self.width) - 2 * Self.inset }
     static let menuWidth: CGFloat = 420
-    static let inset: CGFloat = 10
+    static let inset: CGFloat = 12
+    /// How dark the page behind an open panel is.
+    static let veil: Double = 0.32
 
     /// **The width is fixed, the position is not.**
     ///
@@ -614,7 +693,7 @@ struct ActionPanel: View {
     /// Space between trigger and panel.
     static let padding: CGFloat = 16
 
-    /// The inset of the heading: the same as a row's text (`SwiftlyPlainRowTV`) and the
+    /// The inset of the heading: the same as a row's text (`TVMenuRowStyle`) and the
     /// `SeparatorLine`, so everything sits on one edge.
     static let categoryInset: CGFloat = 26
 
@@ -693,6 +772,11 @@ extension View {
                 if let name, let section = anchor[name] {
                     let firer = area[section]
                     let top = firer.maxY + ActionPanel.padding
+                    Color.black.opacity(ActionPanel.veil)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
                     content()
                         .environment(\.panelRoom, max(0, area.size.height - top))
                         .offset(x: ActionPanel.left(firer: firer,
@@ -725,11 +809,10 @@ struct TVTabGlyph: View {
     let open: Bool
     @Environment(\.isFocused) private var focused
     var body: some View {
-        // **Set as type, like the iPad sidebar** (`.font` at the glyph size, not stretched into the box): a symbol at
-        // 44 pt draws about as tall as the 32 pt name, where a resized image filled all 44.
+        // **Set as type, like the iPad sidebar** (`.font` at the glyph size, not stretched into the box).
         let glyph = image.renderingMode(.template)
-            .font(.app(size: Theme.tabGlyph, weight: .regular))
-            .frame(width: Theme.tabGlyph, height: Theme.tabGlyph)
+            .font(.app(size: SwiftlyTVLook.tabGlyph, weight: .regular))
+            .frame(width: SwiftlyTVLook.tabGlyph, height: SwiftlyTVLook.tabGlyph)
             .accessibilityHidden(true)
         // Only the open tab at rest sets its own colour; otherwise the glyph takes the tab's label colour (dark on the
         // white focus surface). `.foreground` resolved to plain white there: white icons on white.
@@ -893,7 +976,7 @@ struct HeaderInfo<End: View>: View {
                 .padding(.top, Theme.detailsPadding)
 
             descriptionText
-                .padding(.top, Theme.spacingAboveButtons)
+                .padding(.top, Theme.descriptionGap)
         }
         // **Fixed height**: the rails below never move when focus changes the title.
         .frame(width: Theme.detailWidth,
@@ -1172,7 +1255,7 @@ struct Backdrop: View {
             BackdropImage.shared.remember(loaded, for: url)
             // A stand-in is replaced by a short ease-out dissolve; an empty backdrop fades in slowly.
             let hasStandIn = standIn != nil || blur != nil
-            withAnimation(Theme.motion(hasStandIn ? SwiftlyMotion.toggle : SwiftlyMotion.animation(.glow))) {
+            withAnimation(Theme.motion(hasStandIn ? SwiftlyMotion.toggle : SwiftlyMotion.backdrop)) {
                 image = loaded
             }
         }
@@ -1389,7 +1472,7 @@ extension AppParts {
         // White at rest like the iPad's open tab, the focus plate rounded like Play beside it (#12).
         .buttonStyle(SwiftlyButtonStyle(.quiet, stretches: false, tinted: true,
                                         look: SwiftlyButtonLook(accent: SwiftlyTokens.Colors.textPrimary.color),
-                                        radius: SwiftlyTokens.TV.Radius.button))
+                                        radius: SwiftlyTVLook.button))
         // The word starts on the rail headings' line; the quiet button's padding hangs out to the left.
         .padding(.leading, -SwiftlyButtonStyle.horizontalPadding(.quiet))
         .accessibilityLabel(Text("Staffel wählen, \(name)"))

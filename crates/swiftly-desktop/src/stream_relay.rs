@@ -5,9 +5,15 @@
 //! opens `http://127.0.0.1:<port>/<mark>/...`; the relay fetches the same address from the server with the app's own
 //! transport (headers, redirect rule, certificates, proxy) and passes status, seek fields and body on.
 //!
-//! - Only for a server with own headers; every other address goes to the engine as it is.
-//! - Only on 127.0.0.1, on a free port, and only while the engine lives. The first path segment is a random mark of 128
-//!   bits; without it the answer is 404.
+//! - Only for a server with own headers; every other address goes to the engine as it is. Behind a switch that is off
+//!   ([`relays_sign_ins`]) also for an address that carries a sign-in: then a redirect the engine would follow by itself is
+//!   followed by the app's rule, for converted and live streams too, which [`crate::stream_way`] does not ask for.
+//! - Only on 127.0.0.1, on a free port, and only until the engine is stopped or gone: then the port and every connection
+//!   close. The first path segment is a random mark of 128 bits, good for the title that is open; without it the answer is
+//!   404.
+//! - What another server had a hand in stays apart: a playlist that came over one leads nothing back through the relay, and
+//!   an address elsewhere never holds the sign-in, whoever names it.
+//! - An answer without a length goes on in chunks, so that the player can tell its end from a break.
 //! - One thread per connection, and its writes block: a paused player reads nothing, so nothing more is fetched.
 //!
 //! The rules (marks, passed fields, playlists) are `swiftly_playback::stream_forwarder`, shared with the other systems.
@@ -17,10 +23,33 @@ use std::sync::Arc;
 use swiftly_net::TlsOptions;
 use swiftly_playback::engine::PlaybackEngine;
 
+/// Whether an address that carries a sign-in goes through the relay, too. **Off until it is measured** (4K, seeking, Live TV,
+/// a long pause); `SWIFTLY_RELAY_SIGN_IN=1` turns it on for that.
+#[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos")))]
+pub(crate) fn relays_sign_ins() -> bool {
+    std::env::var_os("SWIFTLY_RELAY_SIGN_IN").is_some_and(|v| v == "1")
+}
+
+/// The mobile shells have no relay of this kind.
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
+pub(crate) fn relays_sign_ins() -> bool {
+    false
+}
+
 /// `engine` behind a relay of its own, which uses the certificates and the proxy in `tls`.
 #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos")))]
 pub fn in_front_of(engine: Arc<dyn PlaybackEngine>, tls: &TlsOptions) -> Arc<dyn PlaybackEngine> {
-    Arc::new(real::Relayed::new(engine, tls))
+    in_front_of_with(engine, tls, relays_sign_ins())
+}
+
+/// [`in_front_of`] with the switch given: `sign_ins` as in [`relays_sign_ins`].
+#[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos")))]
+pub fn in_front_of_with(
+    engine: Arc<dyn PlaybackEngine>,
+    tls: &TlsOptions,
+    sign_ins: bool,
+) -> Arc<dyn PlaybackEngine> {
+    Arc::new(real::Relayed::new(engine, tls, sign_ins))
 }
 
 /// The mobile shells bring a relay of their own.
@@ -31,19 +60,19 @@ pub fn in_front_of(engine: Arc<dyn PlaybackEngine>, _tls: &TlsOptions) -> Arc<dy
 
 #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos")))]
 mod real {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, VecDeque};
     use std::future::Future;
     use std::io::{self, Read, Write};
-    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
     use std::time::Duration;
 
-    use futures_util::StreamExt as _;
+    use futures_util::{StreamExt as _, stream};
     use swiftly_jellyfin::OwnHeaders;
     use swiftly_net::{
         HttpRequest, HttpStream, HttpTransport, Method, ReqwestTransport, TlsOptions,
-        TransportConfig, Url,
+        TransportConfig, Url, carries_sign_in, same_server, without_sign_in,
     };
     use swiftly_playback::decoder_choice::AudioOutputMode;
     use swiftly_playback::engine::{
@@ -53,12 +82,18 @@ mod real {
 
     /// A server that says nothing for this many seconds counts as gone.
     const SILENCE: u32 = 60;
-    /// So many at once; a player has a handful.
-    const CONNECTIONS: usize = 32;
+    /// So many may be open without having named the mark; the player does that at once. Beyond it the oldest of them closes, so
+    /// a stranger that says nothing never keeps the player out. With the mark a connection is the player's: those are not
+    /// counted, else many subtitles from a slow server would hold up the picture or a jump.
+    const STRANGERS: usize = 32;
     /// How long the player may take for its request.
     const ASKING: Duration = Duration::from_secs(30);
     /// The whole time one answer may take: a paused film stays open for hours.
     const WHOLE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+    fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// The engine and its relay. The relay ends with it.
     pub(super) struct Relayed {
@@ -67,11 +102,16 @@ mod real {
     }
 
     impl Relayed {
-        pub(super) fn new(engine: Arc<dyn PlaybackEngine>, tls: &TlsOptions) -> Self {
+        pub(super) fn new(
+            engine: Arc<dyn PlaybackEngine>,
+            tls: &TlsOptions,
+            sign_ins: bool,
+        ) -> Self {
             Self {
                 engine,
                 relay: Relay {
                     tls: tls.clone(),
+                    sign_ins,
                     running: Mutex::new(None),
                 },
             }
@@ -80,6 +120,7 @@ mod real {
 
     impl PlaybackEngine for Relayed {
         fn load(&self, mut request: EngineLoad) {
+            self.relay.forget();
             request.url = self.relay.address(&request.url);
             for file in &mut request.external_subtitles {
                 file.url = self.relay.address(&file.url);
@@ -130,6 +171,7 @@ mod real {
         }
         fn stop(&self, reset_display: bool) {
             self.engine.stop(reset_display);
+            self.relay.end();
         }
         fn pip(&self, command: PipCmd) {
             self.engine.pip(command);
@@ -142,55 +184,77 @@ mod real {
     /// Starts with the first address that needs it.
     struct Relay {
         tls: TlsOptions,
+        /// Addresses that carry a sign-in go through it, too.
+        sign_ins: bool,
         running: Mutex<Option<Arc<Service>>>,
     }
 
     impl Relay {
         /// The address the engine opens for `url`.
         fn address(&self, url: &str) -> String {
-            let Some(parsed) = guarded(url) else {
+            let Some(parsed) = guarded(url, self.sign_ins) else {
                 return url.to_owned();
             };
-            let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut running = lock(&self.running);
             if running.is_none() {
-                match Service::start(&self.tls) {
+                match Service::start(&self.tls, self.sign_ins) {
                     Ok(service) => *running = Some(service),
                     Err(e) => eprintln!("stream relay: cannot start: {e}"),
                 }
             }
             running
                 .as_ref()
-                .map_or_else(|| url.to_owned(), |s| s.address_for(&parsed))
+                .map_or_else(|| url.to_owned(), |s| s.marked(&parsed, true))
+        }
+
+        /// Another title comes: the addresses of the one before lead nowhere any more.
+        fn forget(&self) {
+            if let Some(service) = &*lock(&self.running) {
+                *lock(&service.table) = rules::ForwardTable::new();
+            }
+        }
+
+        /// The port and every connection close; the next address starts anew.
+        fn end(&self) {
+            let Some(service) = lock(&self.running).take() else {
+                return;
+            };
+            service.ended.store(true, Ordering::SeqCst);
+            // Also one that waits for a paused player.
+            for player in lock(&service.players).drain(..) {
+                if let Some(player) = player.upgrade() {
+                    let _ = player.shutdown(Shutdown::Both);
+                }
+            }
+            // Wakes the listener, which then sees the end.
+            let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, service.port));
         }
     }
 
     impl Drop for Relay {
         fn drop(&mut self) {
-            let running = self
-                .running
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(service) = running.take() {
-                service.ended.store(true, Ordering::SeqCst);
-                // Wakes the listener, which then sees the end.
-                let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, service.port));
-            }
+            self.end();
         }
     }
 
-    /// `url` when it belongs to a server with own headers.
-    fn guarded(url: &str) -> Option<Url> {
+    /// `url` when it belongs to a server with own headers, and with `sign_ins` also when it carries a sign-in.
+    fn guarded(url: &str, sign_ins: bool) -> Option<Url> {
         Url::parse(url)
             .ok()
-            .filter(|u| !OwnHeaders::of(u).is_empty())
+            .filter(|u| !OwnHeaders::of(u).is_empty() || (sign_ins && carries_sign_in(u)))
     }
 
     struct Service {
         port: u16,
         table: Mutex<rules::ForwardTable>,
         net: ReqwestTransport,
+        sign_ins: bool,
         /// Of its own: the connections of the transport live on the runtime that opened them.
         rt: Option<tokio::runtime::Runtime>,
+        /// The open connections, to close them at the end.
+        players: Mutex<Vec<Weak<TcpStream>>>,
+        /// Those among them that have not named the mark yet, the oldest first.
+        strangers: Mutex<VecDeque<Weak<TcpStream>>>,
         ended: AtomicBool,
     }
 
@@ -213,7 +277,7 @@ mod real {
     }
 
     impl Service {
-        fn start(tls: &TlsOptions) -> io::Result<Arc<Self>> {
+        fn start(tls: &TlsOptions, sign_ins: bool) -> io::Result<Arc<Self>> {
             let config = TransportConfig {
                 connect_timeout: Duration::from_secs(15),
                 cookies: false,
@@ -231,7 +295,10 @@ mod real {
                 port: listener.local_addr()?.port(),
                 table: Mutex::default(),
                 net,
+                sign_ins,
                 rt: Some(rt),
+                players: Mutex::default(),
+                strangers: Mutex::default(),
                 ended: AtomicBool::new(false),
             });
             let me = Arc::clone(&service);
@@ -251,35 +318,50 @@ mod real {
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 };
-                // Every connection holds the service, and so do this thread and the relay.
-                if Arc::strong_count(&self) >= CONNECTIONS + 2 {
-                    continue;
+                // The head and the first bytes are small: they do not wait for each other.
+                let _ = player.set_nodelay(true);
+                let player = Arc::new(player);
+                {
+                    let mut players = lock(&self.players);
+                    // The end closes what is in the list, so nothing joins it afterwards.
+                    if self.ended.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    players.retain(|p| p.strong_count() > 0);
+                    players.push(Arc::downgrade(&player));
+                }
+                {
+                    let mut strangers = lock(&self.strangers);
+                    strangers.retain(|p| p.strong_count() > 0);
+                    strangers.push_back(Arc::downgrade(&player));
+                    if strangers.len() > STRANGERS
+                        && let Some(oldest) = strangers.pop_front().and_then(|p| p.upgrade())
+                    {
+                        let _ = oldest.shutdown(Shutdown::Both);
+                    }
                 }
                 let me = Arc::clone(&self);
                 let _ = std::thread::Builder::new()
                     .name("stream-relay-one".into())
                     .spawn(move || {
                         // An error here is a player that went away.
-                        let _ = me.serve(player);
+                        let _ = me.serve(&player);
                     });
             }
         }
 
-        /// The relay's address for `url`, or `url` itself when its server has no own headers.
-        fn address_for(&self, url: &Url) -> String {
-            let mine = !OwnHeaders::of(url).is_empty();
+        /// The relay's address for `url` when it is `mine` to fetch, else `url` itself.
+        fn marked(&self, url: &Url, mine: bool) -> String {
             let Some(mark) = mark() else {
                 return url.to_string();
             };
-            self.table
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+            lock(&self.table)
                 .address_for(url, self.port, mine, || mark)
                 .to_string()
         }
 
-        /// Waits for `answer`; `None` when the server stays silent or the player is gone.
-        fn wait<F: Future>(&self, answer: F) -> Option<F::Output> {
+        /// Waits for `answer`; `None` when the server stays silent or `player` is gone. Dropped, the request ends.
+        fn wait<F: Future>(&self, player: &TcpStream, answer: F) -> Option<F::Output> {
             self.rt.as_ref()?.block_on(async {
                 let mut answer = std::pin::pin!(answer);
                 for _ in 0..SILENCE {
@@ -290,13 +372,16 @@ mod real {
                     if let Ok(got) = tokio::time::timeout(second, &mut answer).await {
                         return Some(got);
                     }
+                    if is_gone(player) {
+                        return None;
+                    }
                 }
                 None
             })
         }
 
         /// One request of the player.
-        fn serve(&self, mut player: TcpStream) -> io::Result<()> {
+        fn serve(&self, mut player: &TcpStream) -> io::Result<()> {
             player.set_read_timeout(Some(ASKING))?;
             let Some(petition) = read_head(&mut player)? else {
                 return Ok(());
@@ -305,64 +390,126 @@ mod real {
             if !rules::method_allowed(&petition.procedure) {
                 return player.write_all(&empty(405));
             }
-            let target = self
-                .table
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .target_for(&petition.target);
+            let target = lock(&self.table).target_for(&petition.target);
             let Some((url, _)) = target else {
                 return player.write_all(&empty(404));
             };
+            lock(&self.strangers).retain(|p| !std::ptr::eq(p.as_ptr(), player));
             let named_list = is_list_name(&url);
-            let mut answer =
-                match self.wait(self.net.send_stream(request(&url, &petition, named_list))) {
-                    Some(Ok(answer)) => answer,
-                    failed => {
-                        // Never the address: its query holds the sign-in.
-                        let why = failed.and_then(Result::err);
-                        eprintln!("stream relay: no answer from the server: {why:?}");
-                        return player.write_all(&empty(502));
-                    }
-                };
+            let sent = request(&url, &petition, named_list);
+            let mut answer = match self.wait(player, self.net.send_stream(sent.clone())) {
+                Some(Ok(answer)) => answer,
+                failed => {
+                    // Never the address: its query holds the sign-in.
+                    let why = failed.and_then(Result::err);
+                    eprintln!("stream relay: no answer from the server: {why:?}");
+                    return player.write_all(&empty(502));
+                }
+            };
             let mut fields = rules::passed_fields(|n| answer.header(n).map(str::to_owned));
-            if petition.procedure == "HEAD" {
-                return player.write_all(&rules::response_head(answer.status, &fields, None));
-            }
             let from = answer.url.clone().unwrap_or_else(|| url.clone());
-            let list = (200..300).contains(&answer.status)
+            let mut list = (200..300).contains(&answer.status)
                 && (named_list
                     || is_list_name(&from)
                     || fields
                         .get("Content-Type")
                         .is_some_and(|t| t.to_ascii_lowercase().contains("mpegurl")));
-            if !list {
-                player.write_all(&rules::response_head(answer.status, &fields, None))?;
-                return self.pass_on(&mut answer, &mut player);
+            // The player knows a playlist by its beginning, so that counts here, too.
+            if !list
+                && matches!(answer.status, 200 | 206)
+                && rules::type_is_open(fields.get("Content-Type").map(String::as_str))
+            {
+                match self.starts_list(player, &mut answer) {
+                    Some(found) => list = found,
+                    None => return player.write_all(&empty(502)),
+                }
             }
-            let Some(text) = self.whole_list(&mut answer) else {
+            // Of a playlist only the whole can be rewritten.
+            let part = answer.status == 206 && rules::is_part(answer.header("Content-Range"));
+            if list {
+                // Another length than the server's, and always the whole of it.
+                for name in ["Content-Length", "Content-Range", "Accept-Ranges", "ETag"] {
+                    fields.remove(name);
+                }
+            }
+            if petition.procedure == "HEAD" {
+                let status = if list { 200 } else { answer.status };
+                return player.write_all(&rules::response_head(status, &fields, None));
+            }
+            if !list {
+                let chunks = !fields.contains_key("Content-Length") && answer.status != 204;
+                if chunks {
+                    fields.insert("Transfer-Encoding".to_owned(), "chunked".to_owned());
+                }
+                player.write_all(&rules::response_head(answer.status, &fields, None))?;
+                return self.pass_on(&mut answer, player, chunks);
+            }
+            let text = (!part).then(|| self.whole_list(player, &mut answer));
+            let Some(text) = text.flatten() else {
                 return player.write_all(&empty(502));
             };
-            let text = self.rewritten(&text, &url, &from);
-            // Another length than the server's, and always the whole of it.
-            for name in ["Content-Length", "Content-Range", "Accept-Ranges", "ETag"] {
-                fields.remove(name);
-            }
+            let text = self.rewritten(&text, &sent, &from, answer.elsewhere);
             player.write_all(&rules::response_head(200, &fields, Some(text.len() as u64)))?;
             player.write_all(text.as_bytes())
         }
 
-        /// The body, piece by piece. The write waits for the player, and nothing is read meanwhile.
-        fn pass_on(&self, answer: &mut HttpStream, player: &mut TcpStream) -> io::Result<()> {
-            while let Some(Some(Ok(piece))) = self.wait(answer.body.next()) {
-                player.write_all(&piece)?;
+        /// The body, piece by piece. The write waits for the player, and nothing is read meanwhile. In `chunks` only a body
+        /// that is whole gets its end.
+        fn pass_on(
+            &self,
+            answer: &mut HttpStream,
+            mut player: &TcpStream,
+            chunks: bool,
+        ) -> io::Result<()> {
+            loop {
+                match self.wait(player, answer.body.next()) {
+                    // An empty chunk would be the end.
+                    Some(Some(Ok(piece))) if piece.is_empty() => {}
+                    Some(Some(Ok(piece))) if chunks => {
+                        player.write_all(format!("{:x}\r\n", piece.len()).as_bytes())?;
+                        player.write_all(&piece)?;
+                        player.write_all(b"\r\n")?;
+                    }
+                    Some(Some(Ok(piece))) => player.write_all(&piece)?,
+                    Some(None) if chunks => return player.write_all(b"0\r\n\r\n"),
+                    _ => return Ok(()),
+                }
             }
-            player.flush()
         }
 
-        fn whole_list(&self, answer: &mut HttpStream) -> Option<String> {
+        /// Whether the body begins as a playlist does. Only its first piece is read for that as a rule, and it stays in the
+        /// body; `None` as in [`Self::wait`].
+        fn starts_list(&self, player: &TcpStream, answer: &mut HttpStream) -> Option<bool> {
+            let (mut head, mut read) = (Vec::<u8>::new(), Vec::new());
+            let found = loop {
+                if let Some(found) = rules::starts_list(&head) {
+                    break found;
+                }
+                match self.wait(player, answer.body.next())? {
+                    Some(Ok(piece)) => {
+                        head.extend(piece.iter().take(128));
+                        read.push(Ok(piece));
+                    }
+                    Some(broken) => {
+                        read.push(broken);
+                        break false;
+                    }
+                    None => {
+                        // An ended body is not asked again.
+                        answer.body = Box::pin(stream::iter(read));
+                        return Some(false);
+                    }
+                }
+            };
+            let rest = std::mem::replace(&mut answer.body, Box::pin(stream::empty()));
+            answer.body = Box::pin(stream::iter(read).chain(rest));
+            Some(found)
+        }
+
+        fn whole_list(&self, player: &TcpStream, answer: &mut HttpStream) -> Option<String> {
             let mut all = Vec::new();
             loop {
-                match self.wait(answer.body.next())? {
+                match self.wait(player, answer.body.next())? {
                     None => return Some(String::from_utf8_lossy(&all).into_owned()),
                     Some(piece) => all.extend_from_slice(&piece.ok()?),
                 }
@@ -372,20 +519,33 @@ mod real {
             }
         }
 
-        /// The playlist with every address leading to its piece, seen from where the list lies: `url` was asked for, `from`
-        /// answered. If the own server went from http to https in between, what the list names there is asked for at the
-        /// http address the headers belong to; the server sends it on again, and the transport decides again whether the
-        /// headers may go along.
-        fn rewritten(&self, text: &str, url: &Url, from: &Url) -> String {
+        /// The playlist with every address leading to its piece, seen from where the list lies: `sent` asked for it, `from`
+        /// answered, over another server when `elsewhere`. That one could name anything in it, so nothing of such a list goes
+        /// through the relay. An address at another server stays outside, too, and is left without the sign-in; over http that
+        /// also is the own name behind https.
+        ///
+        /// If the own server went from http to https in between, what the list names there is asked for at the http address
+        /// the headers belong to; the server sends it on again, and the transport decides again whether the headers may go
+        /// along.
+        fn rewritten(&self, text: &str, sent: &HttpRequest, from: &Url, elsewhere: bool) -> String {
+            let url = &sent.url;
             let moved_up = url.scheme() == "http"
                 && from.scheme() == "https"
                 && url.host_str() == from.host_str();
             rules::list_map(text, &mut |a| {
-                let Ok(piece) = from.join(a) else {
+                let Ok(mut piece) = from.join(a) else {
                     return a.to_owned();
                 };
                 if !matches!(piece.scheme(), "http" | "https") {
                     return a.to_owned();
+                }
+                let vouched = self.net.certificate_counts(&piece);
+                let own = !elsewhere
+                    && (same_server(url, &piece, vouched) || same_server(from, &piece, vouched));
+                if !own {
+                    // Also when there are own headers for that address, too: the player fetches it itself, with nothing.
+                    without_sign_in(&mut piece, sent);
+                    return piece.to_string();
                 }
                 if moved_up && piece.origin() == from.origin() && OwnHeaders::of(&piece).is_empty()
                 {
@@ -394,12 +554,28 @@ mod real {
                     known.set_query(piece.query());
                     // Outside the folder of the headers there is no reason to leave https.
                     if !OwnHeaders::of(&known).is_empty() {
-                        return self.address_for(&known);
+                        return self.marked(&known, true);
                     }
                 }
-                self.address_for(&piece)
+                // Also a piece without a sign-in: a playlist below this one may name addresses that have one.
+                self.marked(&piece, self.sign_ins || !OwnHeaders::of(&piece).is_empty())
             })
         }
+    }
+
+    /// Whether the player closed the connection. It has said everything, so there is nothing else to come from it.
+    fn is_gone(player: &TcpStream) -> bool {
+        if player.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let gone = match player.peek(&mut [0u8; 1]) {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ),
+        };
+        player.set_nonblocking(false).is_err() || gone
     }
 
     fn is_list_name(url: &Url) -> bool {
@@ -408,22 +584,23 @@ mod real {
 
     /// The request to the server. A playlist is always asked for as a whole: it is rewritten.
     fn request(url: &Url, petition: &rules::RequestHeader, list: bool) -> HttpRequest {
-        let own: Vec<(String, String)> = OwnHeaders::of(url)
-            .into_iter()
-            .map(|h| (h.name, h.value))
-            .collect();
         let mut request = HttpRequest::new(Method::Get, url.clone());
-        for (name, value) in rules::inject_headers(&own, petition) {
-            if !(list && matches!(name.as_str(), "Range" | "If-Range")) {
-                request.set_header(&name, &value);
-            }
+        for (name, value) in rules::inject_headers(&[], petition) {
+            request.set_header(&name, &value);
+        }
+        // Another server gets the player's value where one of them has the same name.
+        OwnHeaders::apply(&mut request);
+        if list {
+            request.headers.retain(|(n, _)| {
+                !n.eq_ignore_ascii_case("Range") && !n.eq_ignore_ascii_case("If-Range")
+            });
         }
         request.timeout = Some(WHOLE);
         request
     }
 
     /// The head of the player's request; `None` when it is none.
-    fn read_head(player: &mut TcpStream) -> io::Result<Option<rules::RequestHeader>> {
+    fn read_head(player: &mut impl Read) -> io::Result<Option<rules::RequestHeader>> {
         let mut head = Vec::new();
         let mut piece = [0u8; 4096];
         while rules::find_head_end(&head).is_none() {

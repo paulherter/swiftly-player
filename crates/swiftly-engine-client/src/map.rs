@@ -156,10 +156,8 @@ pub fn items(list: &[v1::Item]) -> Vec<Item> {
 
 /// A page as the Jellyfin `ItemsResponse`.
 pub fn page(p: &v1::ItemPage) -> ItemsResponse {
-    ItemsResponse {
-        items: items(&p.items),
-        total_record_count: i64::try_from(p.total).unwrap_or(i64::MAX),
-    }
+    ItemsResponse::new(items(&p.items), i64::try_from(p.total).unwrap_or(i64::MAX))
+        .of_delivered(p.items.len())
 }
 
 /// A library as the entry `UserViews` has for it.

@@ -526,7 +526,7 @@ fn tile(cx: &Cx, hub: &HubSlot, p: &Person, picked: Option<&str>) -> Node {
         cx,
         &p.name,
         swiftly_design::TextStyle {
-            size: 17.0,
+            size: swiftly_design::tokens_generated::touch::TEXT_BODY_LARGE.size,
             weight: 400,
             tracking: 0.04,
             uppercase: false,
@@ -647,7 +647,7 @@ fn view(p: &Parts, env: &Env, cx: &Cx, hub: &HubSlot) -> Node {
         cx,
         swiftly_l10n::tr("Wer schaut?"),
         swiftly_design::TextStyle {
-            size: 28.0,
+            size: swiftly_design::tokens_generated::desktop::TEXT_TITLE_SUBPAGE.size,
             weight: 700,
             // `LaunchWhoScreen`: `.font(.app(size: titleLarge, weight: .bold))`, no tracking of its own.
             tracking: 0.0,
@@ -672,7 +672,7 @@ fn view(p: &Parts, env: &Env, cx: &Cx, hub: &HubSlot) -> Node {
         cx,
         shown,
         swiftly_design::TextStyle {
-            size: 13.0,
+            size: swiftly_design::tokens_generated::touch::TEXT_CAPTION_DEFAULT.size,
             weight: 400,
             tracking: 0.1,
             uppercase: false,
@@ -704,7 +704,7 @@ fn view(p: &Parts, env: &Env, cx: &Cx, hub: &HubSlot) -> Node {
         cx,
         swiftly_l10n::tr("Nicht mehr fragen"),
         swiftly_design::TextStyle {
-            size: 15.0,
+            size: swiftly_design::tokens_generated::desktop::TEXT_LABEL_ROW_TITLE.size,
             weight: 600,
             tracking: 0.0,
             uppercase: false,
@@ -984,6 +984,51 @@ mod tests {
         w.touch_down(dot[0] + dot[2] / 2.0, dot[1] + dot[3] / 2.0, 1010.0);
         w.touch_up(dot[0] + dot[2] / 2.0, dot[1] + dot[3] / 2.0, 1050.0);
         assert_eq!(w.parts.page, 0);
+    }
+
+    #[test]
+    fn a_tap_picks_the_person_that_is_shown_on_every_server_page() {
+        let person = |key: &str, server: &str, active| Person {
+            key: key.to_owned(),
+            name: key.to_owned(),
+            address: None,
+            active,
+            server: server.to_owned(),
+        };
+        let people = || {
+            vec![
+                person("ada", "a.test", false),
+                person("bo", "b.test", true),
+                person("cy", "a.test", false),
+            ]
+        };
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);
+        for (active, shown) in [("a.test", "ada"), ("b.test", "bo")] {
+            let mut w = WhoCover::new(env, Cx::deterministic(), people(), active, None, None);
+            let _ = w.frame(0.0);
+            let _ = w.frame(3000.0);
+            let front = if active == "a.test" { 0 } else { 1 };
+            if w.parts.page != front {
+                w.parts.page = front;
+                w.ui.set_parts(w.parts.clone());
+                let _ = w.frame(3010.0);
+                let _ = w.frame(6000.0);
+            }
+            let f =
+                w.ui.frame_of(format!("who:{shown}").as_str())
+                    .expect("its tile");
+            let (x, y) = (f[0] + f[2] / 2.0, f[1] + f[3] / 2.0);
+            assert!(
+                (0.0..1280.0).contains(&x),
+                "{shown} stands on screen: {f:?}"
+            );
+            if shown == "bo" {
+                assert!((x - 640.0).abs() < 1.0, "alone in the middle: {f:?}");
+            }
+            w.touch_down(x, y, 6010.0);
+            w.touch_up(x, y, 6050.0);
+            assert_eq!(w.take_choice(), Some(Choice::Pick(shown.to_owned())));
+        }
     }
 
     #[test]

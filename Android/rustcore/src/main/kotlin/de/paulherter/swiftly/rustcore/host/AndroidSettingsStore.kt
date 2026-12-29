@@ -162,6 +162,7 @@ class AndroidSettingsStore(
         "utAussehen" to Kind.DATA,
         "utAuto" to Kind.BOOL,
         "utAutoNachgezogen" to Kind.BOOL,
+        "utAutoAusFuer" to Kind.LIST,
         "tonSprache" to Kind.TEXT,
         "utSprache" to Kind.TEXT,
         "naechsteAuto" to Kind.BOOL,

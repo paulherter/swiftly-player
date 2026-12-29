@@ -154,7 +154,11 @@ fn the_season_button_opens_a_dropdown_under_itself_not_a_level_of_its_own() {
         "the list stands at the button"
     );
     let [x, y, w, h] = s.frame_of("season-box").expect("the box");
-    assert_eq!((w, h), (300.0, 2.0 * 44.0 + 12.0), "300 wide, two rows");
+    assert_eq!(
+        (w, h),
+        (300.0, 2.0 * 44.0 + 2.0 * swiftly_ui::corner::MENU_PAD),
+        "300 wide, two rows"
+    );
     assert!((y - (by + bh + 6.0)).abs() < 0.6, "6 under the button: {y}");
     assert!(
         (x - (bx + bw - 300.0).max(12.0)).abs() < 0.6,

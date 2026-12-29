@@ -266,7 +266,7 @@ private fun TvLevelView(spec: LevelSpec, modifier: Modifier, maxHeight: Dp, act:
     fun Modifier.landing(id: String) = if (id == initial) this.focusRequester(first) else this
     LaunchedEffect(spec) {
         delay(50)
-        repeat(8) { if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect; delay(TvTheme.focusDeadline) }
+        repeat(8) { if (first.findsTarget()) return@LaunchedEffect; delay(TvTheme.focusDeadline) }
     }
     Column(modifier.fillMaxWidth().heightIn(max = maxHeight)) {
         spec.backTitle?.let { t ->
@@ -316,7 +316,7 @@ private fun TvMenuItem(modifier: Modifier = Modifier, label: String, height: Dp 
     FocusArea(modifier.fillMaxWidth().focusProperties { canFocus = enabled }.semantics { contentDescription = label },
         magnifier = 1f, perform = perform) { lit ->
         Row(Modifier.fillMaxWidth().heightIn(min = height).clip(smoothRoundedShape(radius))
-                .background(if (lit) Color.White else Color.Transparent).padding(horizontal = TvMenuMetric.pad),
+                .background(if (lit) TvTheme.focusWhite else Color.Transparent).padding(horizontal = TvMenuMetric.pad),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (centre) Arrangement.Center else Arrangement.spacedBy(gap)) { content(lit) }
     }

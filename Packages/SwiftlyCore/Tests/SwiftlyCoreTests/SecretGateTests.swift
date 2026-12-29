@@ -65,6 +65,29 @@ struct SecretGateTests {
         #expect(try a.get(name: "aktiveArt") == nil)
     }
 
+    #if DEBUG && SWIFTLY_FIXTURE_TRUST
+    @Test func theTestAppKeepsItsAccountsInAFileOverANewStart() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("swiftly.gate.\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("accounts.plist"), service = "swiftly.gate.\(UUID().uuidString)"
+        func start() -> KeychainSecretStore {
+            let gate = SecretGate(memoryOnly: true)
+            gate.keep(in: file)
+            return KeychainSecretStore(service: service, dataProtection: false, gate: gate)
+        }
+        try start().set(name: "konten", value: "first")
+        #expect(try start().get(name: "konten") == "first")
+        try start().set(name: "konten", value: "second")
+        #expect(try start().get(name: "konten") == "second")
+        try start().remove(name: "konten")
+        #expect(try start().get(name: "konten") == nil)
+        #expect(SecItemCopyMatching(query(service, "konten") as CFDictionary, nil) == errSecItemNotFound)
+        let system = SecretGate(memoryOnly: false)
+        system.keep(in: file)
+        #expect(system.delete(query(service, "none") as CFDictionary) == errSecItemNotFound, "the system's gate takes no file")
+    }
+    #endif
+
     /// Nothing but the gate may talk to the Keychain for accounts: a new `SecItem…` call elsewhere would reopen the hole.
     @Test func onlyTheGateCallsTheKeychain() throws {
         var root = URL(fileURLWithPath: #filePath)

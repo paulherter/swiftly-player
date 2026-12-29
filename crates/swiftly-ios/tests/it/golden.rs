@@ -8,8 +8,8 @@ use swiftly_ios::host::{Form, Host};
 use swiftly_render::RgbaImage;
 use swiftly_ui::{Cx, Idiom};
 
-// The goldens come from macOS; the software renderer rounds a little differently on other systems (seen: up to 10 levels).
-const TOLERANCE: u8 = if cfg!(target_os = "macos") { 2 } else { 12 };
+// The software renderer draws the same picture on macOS and Linux; a wider level tolerance hid goldens that were out of date.
+const TOLERANCE: u8 = 2;
 
 fn golden(name: &str, img: &RgbaImage) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -43,6 +43,9 @@ fn golden(name: &str, img: &RgbaImage) {
         "golden {name}: max diff {max}, differing {:.4} %",
         share * 100.0
     );
+    if let (true, Some(dir)) = (max > 0, std::env::var_os("GOLDEN_ACTUAL_DIR")) {
+        let _ = img.write_png(&std::path::PathBuf::from(dir).join(format!("{name}.png")));
+    }
     // Text edges come from the system rasteriser, so a few edge pixels may differ by more than the tolerance.
     assert!(
         max <= TOLERANCE || share < 0.0001,

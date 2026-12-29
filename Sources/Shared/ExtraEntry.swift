@@ -13,6 +13,8 @@ struct ExtraEntry: View {
     let missing: () -> Void
     let play: (PlayRequest) -> Void
 
+    static let width = CGFloat(210)
+
     var body: some View {
         Button {
             Theme.jerk(.medium)
@@ -24,7 +26,7 @@ struct ExtraEntry: View {
             SwiftlyTile(mode: .landscape, size: AppTile.size, url: look?.image ?? model.imageURL(for: extra, maxHeight: 300),
                         title: look?.title ?? extra.name,
                         subtitle: look != nil ? look?.subtitle : runtimeLine(extra.runtimeSeconds),
-                        width: 210, fixedLines: false)
+                        width: Self.width, fixedLines: false)
         }
         .buttonStyle(Theme.PressButton())
         .disabled(prepares)

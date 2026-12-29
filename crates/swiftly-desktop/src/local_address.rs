@@ -28,26 +28,60 @@ fn with_local(lower: Option<&str>, upper: Option<&str>) -> Option<String> {
     (lower.map(str::trim) != Some(whole.as_str())).then_some(whole)
 }
 
-/// Adds 127.0.0.1 to `no_proxy` in a run whose environment names a proxy and whose settings hold own headers. Without own
-/// headers no title comes from an address of the app, and the environment stays as it is.
+/// Adds 127.0.0.1 to `no_proxy` in a run whose environment names a proxy. It does not wait for own headers: the first ones may
+/// be entered at any time, and by then other threads read the environment. Every other address goes the way it went.
 ///
-/// Known limits: on Windows the exceptions of the system (`ProxyOverride`) count for the app's requests only while no
-/// `no_proxy` is there, so with own headers and a proxy in the environment and no `no_proxy` they no longer do. And the
-/// first own headers of a profile count here from the next start on.
+/// Known limit: on Windows the exceptions of the system (`ProxyOverride`) count for the app's requests only while no
+/// `no_proxy` is there. Where that is so they stay in force until own headers are saved ([`waits`]); the first own headers
+/// of such a profile count here from the next start on, and the exceptions no longer do.
 ///
 /// Only for the start of `main`: no other thread may run yet.
 pub fn keep_from_the_proxy() {
+    keep(system_has_exceptions);
+}
+
+/// The same with the answer to whether the system names exceptions: a test gives its own, else it would hang on the computer.
+fn keep(system_has_exceptions: impl FnOnce() -> bool) {
     let var = |name: &str| std::env::var(name).ok();
+    let filled = |name: &&str| var(name).is_some_and(|v| !v.trim().is_empty());
     if !["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"]
         .iter()
-        .any(|name| var(name).is_some_and(|p| !p.is_empty()))
-        || !own_headers_saved()
+        .any(filled)
+        || waits(
+            ["no_proxy", "NO_PROXY"].iter().any(filled),
+            system_has_exceptions(),
+            || own_headers_saved() || crate::stream_relay::relays_sign_ins(),
+        )
     {
         return;
     }
     if let Some(value) = with_local(var("no_proxy").as_deref(), var("NO_PROXY").as_deref()) {
         set_no_proxy(&value);
     }
+}
+
+/// Whether a new `no_proxy` would only switch off exceptions of the system: there are some, the environment names none
+/// itself, and no title comes from an address of the app so far (`relayed`).
+fn waits(named: bool, system: bool, relayed: impl FnOnce() -> bool) -> bool {
+    system && !named && !relayed()
+}
+
+/// Whether the system names addresses that go past its proxy, read as the app's transport reads them.
+#[cfg(windows)]
+fn system_has_exceptions() -> bool {
+    windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        .is_ok_and(|s| {
+            s.get_u32("ProxyEnable").unwrap_or(0) != 0
+                && s.get_string("ProxyOverride")
+                    .is_ok_and(|v| !v.trim().is_empty())
+        })
+}
+
+/// Elsewhere the transport knows no such list.
+#[cfg(not(windows))]
+fn system_has_exceptions() -> bool {
+    false
 }
 
 /// Whether the settings hold own headers of any server. Only reads the file: it is too early for the store.
@@ -96,7 +130,7 @@ fn set_no_proxy(value: &str) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{keep_from_the_proxy, with_local};
+    use super::{keep, own_headers_saved, waits, with_local};
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::process::Command;
@@ -125,8 +159,14 @@ mod tests {
         let Ok(local) = std::env::var("SWIFTLY_TEST_LOCAL") else {
             return;
         };
-        keep_from_the_proxy();
+        let exceptions = std::env::var_os("SWIFTLY_TEST_EXCEPTIONS").is_some();
+        keep(|| exceptions);
         println!("NAMED {:?}", std::env::var("no_proxy").ok());
+        println!("HEADERS {}", own_headers_saved());
+        if exceptions {
+            // Made up, so the transport of this process does not know them.
+            return;
+        }
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -145,26 +185,25 @@ mod tests {
         let local = format!("http://127.0.0.1:{}/film", answers("direct"));
         let dir = std::env::temp_dir().join(format!("swiftly-f475-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // Without saved own headers no title comes from the app's address: the environment stays as it is, to the letter.
+        // Also before the first own headers are saved: they may be entered while the app runs.
         let gate = r#"{"net.ownHeaders":"{\"http://nas.lan\":[{\"name\":\"X-Gate\",\"wert\":\"made-up\"}]}"}"#;
         let none = r#"{"net.ownHeaders":"{}"}"#;
         let marked = r#"{"net.ownHeaders":"swiftly:protected"}"#;
-        let (past, all) = (["direct", "proxy"], ["proxy", "proxy"]);
-        for (saved, kept, named, expected) in [
-            (Some(gate), None, r#"Some("127.0.0.1")"#, past),
-            (
-                Some(gate),
-                Some("nas.lan"),
-                r#"Some("nas.lan,127.0.0.1")"#,
-                past,
-            ),
-            (Some(marked), None, r#"Some("127.0.0.1")"#, past),
-            (Some(none), None, "None", all),
-            (None, None, "None", all),
-            (None, Some("nas.lan"), r#"Some("nas.lan")"#, all),
+        let (own, both) = (r#"Some("127.0.0.1")"#, r#"Some("nas.lan,127.0.0.1")"#);
+        for (text, headers, kept, exceptions, named) in [
+            (Some(gate), true, None, false, own),
+            (Some(gate), true, Some("nas.lan"), false, both),
+            (Some(marked), true, None, false, own),
+            (Some(none), false, None, false, own),
+            (None, false, None, false, own),
+            (None, false, Some("nas.lan"), false, both),
+            // Exceptions of the system stay in force until there are own headers.
+            (None, false, None, true, "None"),
+            (Some(gate), true, None, true, own),
+            (None, false, Some("nas.lan"), true, both),
         ] {
             let file = dir.join("settings.json");
-            match saved {
+            match text {
                 Some(text) => std::fs::write(&file, text).unwrap(),
                 None => drop(std::fs::remove_file(&file)),
             }
@@ -181,6 +220,12 @@ mod tests {
             if let Some(kept) = kept {
                 child.env("no_proxy", kept);
             }
+            child.env_remove("SWIFTLY_TEST_EXCEPTIONS");
+            if exceptions {
+                child.env("SWIFTLY_TEST_EXCEPTIONS", "1");
+            }
+            // The switch of the relay is off: this holds in the state that ships.
+            child.env_remove("SWIFTLY_RELAY_SIGN_IN");
             let out = child
                 .args([
                     "--exact",
@@ -192,18 +237,65 @@ mod tests {
                 .env("SWIFTLY_TEST_LOCAL", &local)
                 .output()
                 .unwrap();
-            let text = String::from_utf8_lossy(&out.stdout);
-            let got: Vec<&str> = text
+            let said = String::from_utf8_lossy(&out.stdout);
+            let got: Vec<&str> = said
                 .lines()
                 .filter_map(|l| l.split_once("GOT ").map(|(_, g)| g))
                 .collect();
-            assert_eq!(got, expected, "{saved:?} {kept:?}");
+            let expected: &[&str] = if exceptions {
+                &[]
+            } else {
+                &["direct", "proxy"]
+            };
+            assert_eq!(got, expected, "{text:?} {kept:?}");
             assert!(
-                text.contains(&format!("NAMED {named}")),
-                "{saved:?} {kept:?}"
+                said.contains(&format!("NAMED {named}\n")),
+                "{text:?} {kept:?}"
+            );
+            assert!(
+                said.contains(&format!("HEADERS {headers}\n")),
+                "{text:?} {kept:?}"
             );
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Without a proxy in the environment nothing is written into it.
+    #[test]
+    fn no_proxy_no_change() {
+        if std::env::var_os("SWIFTLY_TEST_NO_PROXY").is_some() {
+            // Without exceptions, which would also keep it from writing anything.
+            keep(|| false);
+            println!("NAMED {:?}", std::env::var("no_proxy").ok());
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        for name in [
+            "http_proxy",
+            "HTTP_PROXY",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ] {
+            child.env_remove(name);
+        }
+        let out = child
+            .args(["--exact", "local_address::tests::no_proxy_no_change"])
+            .args(["--nocapture", "--test-threads=1"])
+            .env("SWIFTLY_TEST_NO_PROXY", "1")
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("NAMED None\n"));
+    }
+
+    #[test]
+    fn exceptions_of_the_system_stay_until_there_are_own_headers() {
+        assert!(waits(false, true, || false));
+        assert!(!waits(false, true, || true));
+        // Named in the environment, the list of the system does not count anyway.
+        assert!(!waits(true, true, || false));
+        assert!(!waits(false, false, || false));
     }
 
     #[test]

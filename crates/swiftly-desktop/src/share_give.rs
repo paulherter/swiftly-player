@@ -10,7 +10,7 @@ use swiftly_licence::copy::{self, Sentence};
 use swiftly_licence::device::DeviceClass;
 use swiftly_licence::give::{Devices, GiveState, Giver};
 use swiftly_licence::target;
-use swiftly_licence::wire::{Again, Problem, Proof};
+use swiftly_licence::wire::{Again, Connected, Problem, Proof};
 use swiftly_livetv::time::ZoneOffset;
 use swiftly_vm::Shared;
 
@@ -56,8 +56,10 @@ pub enum CodeStep {
     Confirm {
         /// The symbol of its kind.
         symbol: &'static str,
-        /// The device, and what it takes the place of.
+        /// The device, and that one has to leave for it.
         line: String,
+        /// The devices one of which leaves for it, chosen by the owner; empty = nobody has to.
+        replaces: Vec<Device>,
     },
     /// The owner said yes; it is being connected.
     Connecting {
@@ -113,6 +115,8 @@ pub struct GiveView {
     pub now: GiveNow,
     /// The code as typed.
     pub code: String,
+    /// The id of the device the owner chose to replace.
+    pub leaves: Option<String>,
     /// The code field has the keyboard.
     pub focus: bool,
     /// What the editor of the code field shows.
@@ -133,8 +137,8 @@ pub trait GiveLink {
     fn remove(&self, id: &str);
     /// Looks at the device behind a code.
     fn look(&self, code: &str);
-    /// The owner said yes to the device on screen.
-    fn confirm(&self);
+    /// The owner said yes to the device on screen; `replace` is the id of the one that leaves for it.
+    fn confirm(&self, replace: Option<&str>);
     /// The owner said no, or left.
     fn close(&self);
 }
@@ -158,6 +162,7 @@ fn symbol(class: DeviceClass) -> &'static str {
         C::Ipad => "device-tablet",
         C::AppleTv | C::AndroidTv => "television",
         C::Mac | C::Linux | C::Windows => "laptop",
+        C::Engine => "hard-drives",
     }
 }
 
@@ -211,19 +216,21 @@ fn list(devices: Devices) -> ListStep {
     match devices {
         Devices::Loading => ListStep::Loading,
         Devices::Failed(problem) => ListStep::Failed(sentence(copy::giving(problem))),
-        Devices::Shown { devices, leaving } => ListStep::Shown(
-            devices
-                .into_iter()
-                .map(|d| Device {
-                    symbol: symbol(d.platform),
-                    name: called(d.platform, d.name.as_deref()),
-                    since: swiftly_l10n::t_args("Verbunden am %@", &[day(d.added).into()]),
-                    leaving: leaving.as_ref() == Some(&d.device_id),
-                    id: d.device_id,
-                })
-                .collect(),
-        ),
+        Devices::Shown { devices, leaving } => ListStep::Shown(rows(devices, leaving.as_deref())),
     }
+}
+
+fn rows(devices: Vec<Connected>, leaving: Option<&str>) -> Vec<Device> {
+    devices
+        .into_iter()
+        .map(|d| Device {
+            symbol: symbol(d.platform),
+            name: copy::listed(&d, swiftly_l10n::t),
+            since: swiftly_l10n::t_args("Verbunden am %@", &[day(d.added).into()]),
+            leaving: leaving == Some(d.device_id.as_str()),
+            id: d.device_id,
+        })
+        .collect()
 }
 
 fn step(state: GiveState) -> CodeStep {
@@ -238,13 +245,15 @@ fn step(state: GiveState) -> CodeStep {
             let name = asked(class, name.as_deref());
             CodeStep::Confirm {
                 symbol: symbol(class),
-                line: match replaces {
-                    Some(since) => swiftly_l10n::t_args(
-                        "%@. Es ersetzt das Gerät, das du am %@ verbunden hast.",
-                        &[name.into(), day(since).into()],
-                    ),
-                    None => name,
+                line: if replaces.is_empty() {
+                    name
+                } else {
+                    swiftly_l10n::t_args(
+                        "%@. Zwei solche Geräte sind schon verbunden. Welches soll es ersetzen?",
+                        &[name.into()],
+                    )
                 },
+                replaces: rows(replaces, None),
             }
         }
         GiveState::Connecting { class, name } => CodeStep::Connecting {
@@ -303,14 +312,14 @@ impl GiveLink for ScriptedGive {
                 GiveState::Confirm {
                     class: DeviceClass::AndroidTv,
                     name: None,
-                    replaces: None,
+                    replaces: Vec::new(),
                 }
             } else {
                 GiveState::Failed(Problem::NotACode)
             });
         });
     }
-    fn confirm(&self) {
+    fn confirm(&self, replace: Option<&str>) {
         self.change(|now| {
             let class = DeviceClass::AndroidTv;
             now.step = step(GiveState::Done { class, name: None });
@@ -322,7 +331,10 @@ impl GiveLink for ScriptedGive {
                 leaving: false,
             };
             match &mut now.list {
-                ListStep::Shown(devices) => devices.insert(0, new),
+                ListStep::Shown(devices) => {
+                    devices.retain(|d| Some(d.id.as_str()) != replace);
+                    devices.insert(0, new);
+                }
                 other => *other = ListStep::Shown(vec![new]),
             }
         });
@@ -442,12 +454,15 @@ impl GiveLink for LiveGive {
         });
     }
 
-    fn confirm(&self) {
+    fn confirm(&self, replace: Option<&str>) {
         let Some(run) = self.run.clone() else { return };
-        let proof = proofs(&self.core);
+        let (proof, replace) = (proofs(&self.core), replace.map(str::to_owned));
         self.core.spawn(async move {
             // The new device belongs on the list, also when the page was left meanwhile.
-            if matches!(run.confirm().await, GiveState::Done { .. }) {
+            if matches!(
+                run.confirm(replace.as_deref()).await,
+                GiveState::Done { .. }
+            ) {
                 run.load(&proof).await;
             }
         });
@@ -469,7 +484,7 @@ impl Drop for LiveGive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swiftly_licence::wire::Connected;
+    use swiftly_licence::wire::AskingApp;
 
     #[test]
     fn a_field_keeps_eight_characters_and_reads_a_pasted_link() {
@@ -493,21 +508,32 @@ mod tests {
         let CodeStep::Confirm { line, .. } = step(GiveState::Confirm {
             class: DeviceClass::Windows,
             name: None,
-            replaces: None,
+            replaces: Vec::new(),
         }) else {
             panic!("the question");
         };
         assert_eq!(line, swiftly_l10n::t("Computer"));
-        let CodeStep::Confirm { line, .. } = step(GiveState::Confirm {
+        let CodeStep::Confirm { line, replaces, .. } = step(GiveState::Confirm {
             class: DeviceClass::Windows,
             name: Some("Büro".to_owned()),
-            replaces: Some(1_798_000_000),
+            replaces: vec![Connected {
+                device_id: "a".to_owned(),
+                platform: DeviceClass::Windows,
+                name: None,
+                app: Some(AskingApp::Music),
+                added: 1_798_000_000,
+            }],
         }) else {
             panic!("the question");
         };
-        assert!(line.starts_with("Computer \u{b7} Büro"), "{line}");
+        assert!(line.starts_with("Computer \u{b7} Büro. "), "{line}");
+        assert!(
+            replaces[0].name.ends_with(" \u{b7} Swiftly Music"),
+            "{}",
+            replaces[0].name
+        );
         for text in [
-            line,
+            replaces[0].since.clone(),
             sentence(copy::giving(Problem::PlaceWait {
                 after: 1_798_000_000,
             })),
@@ -522,6 +548,7 @@ mod tests {
             device_id: id.to_owned(),
             platform: DeviceClass::Linux,
             name: None,
+            app: None,
             added: 1_798_000_000,
         };
         let ListStep::Shown(rows) = list(Devices::Shown {

@@ -204,6 +204,27 @@ pub fn refusal_sentence_in(body: String) -> Option<String> {
     swiftly_net::refusal_sentence_in(&body).map(|key| swiftly_l10n::tr(key).to_owned())
 }
 
+/// Heading and sentence of a page without a server, while that server says it is starting.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerStartWords {
+    /// The heading, in the language of the app.
+    pub title: String,
+    /// The sentence below it.
+    pub text: String,
+}
+
+/// The words for "Server ist abgetaucht" while the server at this address (`server`: with its port and path, not the name on
+/// the page) says it is starting; `None` for every other server and once it answers (`swiftly_vm::LoadFailure::start_words`).
+#[uniffi::export]
+pub fn server_start_words(server: String) -> Option<ServerStartWords> {
+    swiftly_vm::LoadFailure::Offline
+        .start_words(&server)
+        .map(|(title, text)| ServerStartWords {
+            title: title.to_owned(),
+            text: text.to_owned(),
+        })
+}
+
 /// Where a screen's load stands (`swiftly_vm::Load`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum LoadState {

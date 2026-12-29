@@ -43,6 +43,86 @@ impl Default for Extras {
     }
 }
 
+impl Extras {
+    /// A title that starts: the quality chosen in the settings, the server's own before the device-wide one.
+    fn of_settings(
+        settings: &swiftly_settings::JsonFileStore,
+        account: &swiftly_vm::AccountRef,
+    ) -> Self {
+        let quality = quality_from_store(settings, account);
+        Extras {
+            max_bitrate: swiftly_rules::playback_levels::bitrate_limit_of(
+                quality.direct_play,
+                quality.limit,
+            ),
+            ..Extras::default()
+        }
+    }
+
+    fn is_limited(self) -> bool {
+        self.max_bitrate < swiftly_playback::device_profile::DEFAULT_MAX_BITRATE
+    }
+
+    fn unlimited(self) -> Self {
+        Extras {
+            max_bitrate: swiftly_playback::device_profile::DEFAULT_MAX_BITRATE,
+            ..self
+        }
+    }
+}
+
+/// How long a start waits for the account's right to have video converted before it asks without knowing it.
+const RIGHT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether an account may have video converted, as its server last said (`EnableVideoPlaybackTranscoding`), by account key.
+#[derive(Debug, Default)]
+pub struct ConvertRights(Mutex<std::collections::HashMap<String, bool>>);
+
+impl ConvertRights {
+    /// The answer kept for the account `key`; `None` while the server has not said.
+    pub fn get(&self, key: &str) -> Option<bool> {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.get(key).copied()
+    }
+
+    /// Keeps what the server said; an answer without the right changes nothing.
+    pub fn learn(&self, key: &str, right: Option<bool>) {
+        if let Some(right) = right {
+            let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.insert(key.to_owned(), right);
+        }
+    }
+
+    /// Someone signs in or changes over: the account `key` is asked again.
+    pub fn forget(&self, key: &str) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.remove(key);
+    }
+}
+
+/// `extras` for this account: a limit only makes sense where the server may convert, so an account without that right asks
+/// without one and gets the original. Without a limit nothing is asked. A right that cannot be learned leaves the limit.
+async fn within_the_right(
+    client: &Arc<Client>,
+    rights: &ConvertRights,
+    account: &str,
+    extras: Extras,
+) -> Extras {
+    if !extras.is_limited() {
+        return extras;
+    }
+    if rights.get(account).is_none() {
+        let server = Server::Jellyfin(Arc::clone(client));
+        let own = tokio::time::timeout(RIGHT_WAIT, server.account_defaults()).await;
+        rights.learn(account, own.ok().flatten().and_then(|g| g.convert_allowed));
+    }
+    if rights.get(account) == Some(false) {
+        extras.unlimited()
+    } else {
+        extras
+    }
+}
+
 /// What a press on Play asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayRequest {
@@ -162,6 +242,8 @@ pub struct ReadyExtra {
     pub tech: Option<crate::player_host::TechFacts>,
     /// This episode's code ("S1 · F3").
     pub code: Option<String>,
+    /// The chosen limit left nothing to play, so this start was asked without it: the player says "Original".
+    pub without_limit: bool,
 }
 
 /// The track memory (`utJeTitel` / `tonJeTitel`): a table in settings.json, the form the settings sync reads and writes.
@@ -174,13 +256,29 @@ impl SettingsMemory {
     }
 }
 
-impl TrackMemoryStore for SettingsMemory {
-    fn load(&self, key: &str) -> std::collections::HashMap<String, String> {
+impl SettingsMemory {
+    /// The picks of this app alone.
+    fn own(&self, key: &str) -> std::collections::HashMap<String, String> {
         match self.0.get(key) {
             Some(Value::StrMap(all)) => all.into_iter().collect(),
             Some(Value::Str(s)) => serde_json::from_str(&s).unwrap_or_default(),
             _ => std::collections::HashMap::new(),
         }
+    }
+}
+
+impl TrackMemoryStore for SettingsMemory {
+    /// The picks of this app, and those of the old one where there is none.
+    fn load(&self, key: &str) -> std::collections::HashMap<String, String> {
+        let mut all = self.own(key);
+        crate::old_app_tracks::fill(&*self.0, key, &mut all);
+        all
+    }
+    /// Not through [`load`](Self::load): the picks of the old app would become the person's own and travel to the server.
+    fn remember(&self, key: &str, title: &str, choice: &track_rule::Choice) {
+        let mut all = self.own(key);
+        track_rule::write_choice(&mut all, title, choice);
+        self.save(key, &all);
     }
     fn save(&self, key: &str, all: &std::collections::HashMap<String, String>) {
         let all = all.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -232,14 +330,6 @@ impl swiftly_library::KeyValue for SettingsKv {
     }
     fn set(&self, key: &str, value: &str) {
         crate::store::set_logged(&*self.0, key, Value::Str(value.to_owned()));
-    }
-}
-
-/// "Untertitel automatisch" (`utAuto`): what the settings hold, else the one default of the track rule (on).
-pub(crate) fn automatic_subtitles(store: &swiftly_settings::JsonFileStore) -> bool {
-    match store.get("utAuto") {
-        Some(Value::Bool(on)) => on,
-        _ => track_rule::AUTOMATIC_SUBTITLES_DEFAULT,
     }
 }
 
@@ -361,6 +451,9 @@ impl Prepared {
     }
 }
 
+/// Where the kept stops are in the settings file.
+const PENDING_REPORTS: &str = "pending.reports";
+
 /// Stops that did not get through are kept in the settings file (`pending.reports`).
 pub(crate) struct SettingsPending(pub(crate) Arc<swiftly_settings::JsonFileStore>);
 
@@ -368,7 +461,11 @@ pub(crate) struct SettingsPending(pub(crate) Arc<swiftly_settings::JsonFileStore
 static PENDING: Mutex<()> = Mutex::new(());
 
 pub(crate) fn read_pending(store: &swiftly_settings::JsonFileStore) -> Vec<PendingReport> {
-    match store.get("pending.reports") {
+    pending_in(store)
+}
+
+fn pending_in<S: KeyValueStore + ?Sized>(store: &S) -> Vec<PendingReport> {
+    match store.get(PENDING_REPORTS) {
         Some(Value::Str(s)) => serde_json::from_str(&s).unwrap_or_default(),
         _ => Vec::new(),
     }
@@ -378,14 +475,23 @@ fn change_pending(
     store: &swiftly_settings::JsonFileStore,
     change: impl FnOnce(Vec<PendingReport>) -> Vec<PendingReport>,
 ) {
+    crate::store::logged(PENDING_REPORTS, try_change_pending(store, change));
+}
+
+/// Changes the kept stops; an error means nothing was stored.
+pub(crate) fn try_change_pending<S: KeyValueStore + ?Sized>(
+    store: &S,
+    change: impl FnOnce(Vec<PendingReport>) -> Vec<PendingReport>,
+) -> Result<(), swiftly_settings::StoreError> {
     let _g = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
-    let before = read_pending(store);
+    let before = pending_in(store);
     let after = change(before.clone());
-    if after != before
-        && let Ok(text) = serde_json::to_string(&after)
-    {
-        crate::store::set_logged(store, "pending.reports", Value::Str(text));
+    if after == before {
+        return Ok(());
     }
+    let text = serde_json::to_string(&after)
+        .map_err(|e| swiftly_settings::StoreError::Unsupported(e.to_string()))?;
+    store.set(PENDING_REPORTS, Value::Str(text))
 }
 
 /// Keeps a stop for later: one per title and account, the newer one wins.
@@ -557,14 +663,17 @@ async fn episode_of_series<S: swiftly_vm::DetailServer>(
 }
 
 /// [`prepare_title`]; a series ("Abspielen" on its tile) starts at its next episode. The question is asked only when
-/// the title itself has nothing to play, so a film starts without a further request.
+/// the title itself has nothing to play, so a film starts without a further request. Every start of a Jellyfin title comes
+/// through here, so the limit is weighed against the account's right in one place ([`within_the_right`]).
 async fn prepare(
     client: Arc<Client>,
     account: String,
     req: PlayRequest,
     store: Arc<swiftly_settings::JsonFileStore>,
     extras: Extras,
+    rights: &ConvertRights,
 ) -> Result<Prepared, String> {
+    let extras = within_the_right(&client, rights, &account, extras).await;
     let first = prepare_title(
         Arc::clone(&client),
         account.clone(),
@@ -593,6 +702,27 @@ async fn prepare(
     }
 }
 
+/// The server answered, but names nothing that plays: no version, or one it allows no way to play (a Swiftly Engine whose
+/// account may not have video converted).
+fn no_file(
+    answer: &Result<Option<swiftly_playback::playback_plan::PlaybackPlan>, swiftly_net::ErrorKind>,
+) -> bool {
+    match answer {
+        Ok(None) => true,
+        Ok(Some(plan)) => plan.source.as_ref().is_some_and(|s| {
+            [
+                s.supports_direct_play,
+                s.supports_direct_stream,
+                s.supports_transcoding,
+            ]
+            .iter()
+            .all(|way| *way == Some(false))
+        }),
+        Err(swiftly_net::ErrorKind::PlaybackRejected(reason)) => reason == "NoCompatibleStream",
+        Err(_) => false,
+    }
+}
+
 /// Fetches the plan and the title side by side (`PlayRequest.start`) and builds the spec; everything else is read beside the
 /// start ([`Late`]). Runs on the network runtime.
 async fn prepare_title(
@@ -602,21 +732,30 @@ async fn prepare_title(
     store: Arc<swiftly_settings::JsonFileStore>,
     extras: Extras,
 ) -> Result<Prepared, String> {
-    let profile = DeviceProfile::for_flavour(flavour(), extras.max_bitrate);
-    let (plan, item) = futures_util::join!(
+    let ask = |max_bitrate: i64| {
         // AV1 Dolby Vision 10.0 does not render right through mpv: the server transcodes it (shared rule).
         swiftly_vm::fetch_plan_for(
             &*client,
             &req.item_id,
-            profile,
+            DeviceProfile::for_flavour(flavour(), max_bitrate),
             req.source_id.as_deref(),
             Some((
                 flavour(),
                 swiftly_playback::dolby_vision::HostDecoders::default(),
             )),
-        ),
-        client.item(&req.item_id),
-    );
+        )
+    };
+    let (mut plan, item) = futures_util::join!(ask(extras.max_bitrate), client.item(&req.item_id));
+    // Nothing plays within the limit: once more without it, for this start alone. The setting never keeps a title from
+    // starting. A failed question is no such answer, and a series has no file of its own ([`prepare`] asks for its episode).
+    let without_limit = extras.is_limited()
+        && no_file(&plan)
+        && item
+            .as_ref()
+            .is_ok_and(|i| i.kind() != swiftly_model::ItemKind::Series);
+    if without_limit {
+        plan = ask(extras.unlimited().max_bitrate).await;
+    }
     let plan = plan
         .map_err(|e| crate::live::say(&e))?
         .ok_or(swiftly_l10n::tr(
@@ -643,7 +782,7 @@ async fn prepare_title(
             remembered_subtitle: track_rule::read_choice(&subs, &track_title),
             server_audio: source.and_then(|s| s.default_audio_stream_index),
             server_subtitle: source.and_then(|s| s.default_subtitle_stream_index),
-            automatic: automatic_subtitles(&store),
+            automatic: swiftly_settings::automatic_subtitles(&*store),
             audio_language: &text(&store, "tonSprache"),
             subtitle_language: &text(&store, "utSprache"),
             device_language: device.as_deref(),
@@ -696,6 +835,7 @@ async fn prepare_title(
         season_id: item.season_id.clone(),
         tech: Some(crate::player_host::TechFacts::from_plan(&plan)),
         code: swiftly_vm::episode_code(swiftly_l10n::current_locale(), &item),
+        without_limit,
     };
     let runtime = plan
         .source
@@ -793,7 +933,7 @@ async fn prepare_plex(
         settings: StartSettings {
             audio_language: text(&store, "tonSprache"),
             subtitle_language: text(&store, "utSprache"),
-            automatic_subtitles: automatic_subtitles(&store),
+            automatic_subtitles: swiftly_settings::automatic_subtitles(&*store),
             device_language: crate::device_language::device_language(),
             max_bitrate: extras.max_bitrate,
             buffer_level: buffer_level(&store),
@@ -929,6 +1069,7 @@ async fn prepare_plex(
             code: swiftly_vm::episode_code(swiftly_l10n::current_locale(), &r.item),
             account_next: defaults.as_ref().and_then(|g| g.next_episode_automatic),
             convert_allowed: defaults.as_ref().and_then(|g| g.convert_allowed),
+            without_limit: false,
         },
         late: None,
     })))
@@ -947,7 +1088,9 @@ impl Core {
         match self.server_for(account) {
             Ok(Server::Jellyfin(client)) => {
                 let key = account.key();
+                let extras = Extras::of_settings(&self.settings, account);
                 let store = Arc::clone(&self.settings);
+                let rights = Arc::clone(&self.convert_rights);
                 self.spawn(async move {
                     let server = Server::Jellyfin(Arc::clone(&client));
                     let done = match crate::live_offline::prepare_file(
@@ -960,7 +1103,7 @@ impl Core {
                     .await
                     {
                         Some(file) => file,
-                        None => prepare(client, key, req, store, Extras::default()).await,
+                        None => prepare(client, key, req, store, extras, &rights).await,
                     };
                     if let Ok(Prepared::Ready(ready)) = &done {
                         ask_the_way(&ways, ready, false).await;
@@ -997,6 +1140,7 @@ impl Core {
                             account.clone(),
                             req,
                             Arc::clone(&store),
+                            // A Plex server is never asked with a limit; the plan the page remembered stays usable.
                             Extras::default(),
                         )
                     };
@@ -1422,6 +1566,7 @@ impl Core {
         }
         screen.set_marks(p.chapters, p.sections);
         screen.set_store(Arc::clone(&self.settings), now);
+        screen.set_without_limit(extra.without_limit);
         screen
             .vm()
             .set_memory(Some(p.memory as Arc<dyn TrackMemoryStore>));
@@ -1456,6 +1601,10 @@ impl Ready {
     /// The facts about the title and the account the screen gets.
     pub fn extra(&self) -> &ReadyExtra {
         &self.extra
+    }
+    /// What the player starts with.
+    pub fn spec(&self) -> &PlayerSpec {
+        &self.spec
     }
     /// The second the title starts at.
     pub fn start_at(&self) -> f64 {
@@ -1511,6 +1660,7 @@ pub struct CorePlanner {
     sleeper: Arc<dyn swiftly_vm::Sleeper>,
     warm: Mutex<Option<Warm>>,
     ways: Arc<crate::stream_way::Ways>,
+    rights: Arc<ConvertRights>,
 }
 
 /// The part of a per-server settings key that names the account's server.
@@ -1569,6 +1719,7 @@ impl CorePlanner {
     fn start(&self, ask: &PlanAsk) -> Pending<Result<Switched, String>> {
         let (tx, rx) = Pending::channel();
         let ways = Arc::clone(&self.ways);
+        let rights = Arc::clone(&self.rights);
         let (handle, net, host, settings, account, ask) = (
             self.handle.clone(),
             Arc::clone(&self.net),
@@ -1614,6 +1765,7 @@ impl CorePlanner {
                             req.clone(),
                             Arc::clone(&settings),
                             extras,
+                            &rights,
                         )
                         .await?
                     }
@@ -1805,6 +1957,7 @@ impl Core {
             sleeper: self.sleeper(),
             warm: Mutex::new(None),
             ways: Arc::clone(&self.ways),
+            rights: Arc::clone(&self.convert_rights),
         })
     }
 }

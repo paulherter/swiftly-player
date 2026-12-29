@@ -22,8 +22,6 @@ enum SearchLayout {
     static var keysWidth: CGFloat { keyboardWidth - 2 * keyboardInset }
     /// The field and the bottom row are 72 high.
     static let fieldHeight: CGFloat = 72
-    /// The card's corner runs concentric with the field's capsule inside it: the capsule's radius plus the inset (52).
-    static var cardRadius: CGFloat { fieldHeight / 2 + keyboardInset }
     /// Left edge of the right column ("Zuletzt gesucht") and its width.
     static let historyLeft: CGFloat = 620
     static let historyWidth: CGFloat = 760
@@ -55,7 +53,7 @@ struct TVSearchKeyboard: View {
     @Binding var term: String
     var focus: FocusState<SearchTarget?>.Binding
     /// The grey text of the empty field; Live TV says "Sender oder Sendung".
-    var placeholder: String = String(localized: "Titel, Serie, Person")
+    var placeholder: String = String(localized: "Filme, Serien und Folgen")
 
     var body: some View {
         VStack(spacing: TVSpec.searchFieldGap) {
@@ -68,8 +66,9 @@ struct TVSearchKeyboard: View {
         .padding(SearchLayout.keyboardInset)
         .frame(width: SearchLayout.keyboardWidth)
         // **Glass on the left**:
-        // the keyboard card is the app's menu glass, the field the iPhone search page's floating glass capsule.
-        .swiftlyGlass(.menue, in: RoundedRectangle(cornerRadius: SearchLayout.cardRadius, style: .continuous))
+        // the keyboard card is the glass of the bar above it, the field a capsule on it. The card's corner (52) runs
+        // concentric with the capsule: its radius plus the inset.
+        .swiftlyGlass(.knopf, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.keyboard, style: .continuous))
         // A hardware keyboard on the TV (or a Bluetooth one) types into the field as well.
         .onKeyPress(phases: [.down, .repeat]) { press in
             if press.key == .delete {
@@ -107,6 +106,8 @@ struct TVSearchKeyboard: View {
                     Text(placeholder)
                         .foregroundStyle(SwiftlyTokens.Colors.textSecondary.color)
                         .lineLimit(1)
+                        // "Filme, Serien und Folgen" is a little wider than the field at full size.
+                        .minimumScaleFactor(0.75)
                         // Design: the caret overlaps the gap by 12, the text follows 4 after it.
                         .padding(.leading, SwiftlyTokens.TV.Spacing.xs)
                 } else {
@@ -207,7 +208,7 @@ struct TVSearchKeyboard: View {
             .accessibilityHint(Text("Halten löscht alles"))
 
         case .speak:
-            SpeakKey(term: $term, focus: focus, id: key.id)
+            SpeakKey(term: $term, focus: focus, id: key.id, placeholder: placeholder)
                 .frame(width: width(key.span), height: SearchLayout.fieldHeight)
         }
     }
@@ -221,11 +222,13 @@ private struct SpeakKey: View {
     @Binding var term: String
     var focus: FocusState<SearchTarget?>.Binding
     let id: String
+    /// The field's grey text, also over the system keyboard.
+    let placeholder: String
 
     private var focused: Bool { focus.wrappedValue == .key(id) }
 
     var body: some View {
-        TextField("Titel, Serie, Person", text: $term)  // lint-components: allow tv system keyboard field, package search field has no tv mode
+        TextField(placeholder, text: $term)  // lint-components: allow tv system keyboard field, package search field has no tv mode
             .textFieldStyle(.plain)
             .autocorrectionDisabled()
             .foregroundStyle(.clear)
@@ -236,19 +239,18 @@ private struct SpeakKey: View {
             .overlay {
                 Image(icon: "mic")
                     .font(.app(size: 36, weight: .medium))  // tv-spec: unrelated  // lint-components: allow tv type role pending (Design)
-                    .foregroundStyle(focused ? Theme.reason : Theme.fontQuiet)
+                    .foregroundStyle(focused ? Theme.reason : SwiftlyTokens.Colors.textOnGlass.color)
                     .allowsHitTesting(false)
             }
-            .background(focused ? Color.white : .clear,
-                        in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
-            .settingsLift(focused)
-            .scaleEffect(focused ? Theme.focusMagnifierSmall : 1)
+            .background(focused ? Theme.focusWhite : .clear,
+                        in: RoundedRectangle(cornerRadius: SwiftlyTVLook.key, style: .continuous))
+            .scaleEffect(focused ? Theme.focusPillMagnifier : 1)
             .animation(Theme.focusAnimation, value: focused)
             .accessibilityLabel(Text("Sprechen"))
     }
 }
 
-/// A key: bare character at rest, white surface with dark character in focus, one step closer.
+/// A key: bare character at rest, white surface with dark character in focus, no growth.
 private struct SearchKeyStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     /// The key does nothing right now (space after a space, delete on an empty field).
     var muted = false
@@ -266,9 +268,8 @@ private struct SearchKeyStyle: ButtonStyle {  // lint-components: allow tv focus
             configuration.label
                 .foregroundStyle(character)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(surface, in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
-                .settingsLift(focus)
-                .scaleEffect((focus ? Theme.focusMagnifierSmall : 1) * (configuration.isPressed ? TVSpec.pressScale : 1))
+                .background(surface, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.key, style: .continuous))
+                .scaleEffect((focus ? Theme.focusPillMagnifier : 1) * (configuration.isPressed ? TVSpec.pressScale : 1))
                 .animation(Theme.focusAnimation, value: focus)
                 .animation(Theme.pressCurve(configuration.isPressed), value: configuration.isPressed)
         }
@@ -276,12 +277,12 @@ private struct SearchKeyStyle: ButtonStyle {  // lint-components: allow tv focus
         /// A muted key in focus gets only the calm surface, not white, and keeps a readable character.
         private var surface: Color {
             guard focus else { return .clear }
-            return muted ? Theme.focusArea : Color.white
+            return muted ? Theme.focusArea : Theme.focusWhite
         }
 
         private var character: Color {
             if focus { return muted ? Theme.fontQuiet : Theme.reason }
-            return muted ? Theme.fontVeryQuiet : Theme.fontQuiet
+            return muted ? Theme.fontVeryQuiet : SwiftlyTokens.Colors.textOnGlass.color
         }
     }
 }

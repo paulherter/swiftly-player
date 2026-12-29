@@ -127,6 +127,53 @@ pub struct FollowFetch {
     pub states: Vec<(String, UserItemData)>,
 }
 
+/// Asks the server about the downloaded titles `ids`, a hundred at a time; `ask` sends one query (`None`: no answer, then
+/// nothing is said about any title). Every title comes back under the id it was asked with: a Swiftly Engine that took the
+/// place of a Jellyfin knows the old ids but answers with its own, and every download read "no longer on the server".
+pub async fn follow_fetch<F, A>(ids: &[String], ask: F) -> Option<FollowFetch>
+where
+    F: Fn(ItemsQuery) -> A,
+    A: Future<Output = Option<Vec<swiftly_model::Item>>>,
+{
+    let query = |piece: &[String]| ItemsQuery {
+        limit: i64::try_from(piece.len()).unwrap_or(100),
+        ids: piece.to_vec(),
+        ..ItemsQuery::default()
+    };
+    let mut found = FollowFetch {
+        available: Vec::new(),
+        states: Vec::new(),
+    };
+    let mut take = |id: String, state: Option<UserItemData>| {
+        if let Some(state) = state {
+            found.states.push((id.clone(), state));
+        }
+        found.available.push(id);
+    };
+    for piece in ids.chunks(100) {
+        let mut missing: Vec<&String> = piece.iter().collect();
+        let mut renamed = false;
+        for title in ask(query(piece)).await? {
+            if piece.contains(&title.id) {
+                missing.retain(|id| **id != title.id);
+                take(title.id, title.user_data);
+            } else {
+                renamed = true;
+            }
+        }
+        // An id nobody asked for is one of the missing titles. Which one, only a question for that title alone tells.
+        if renamed {
+            for id in missing {
+                let one = ask(query(std::slice::from_ref(id))).await?;
+                if let Some(title) = one.into_iter().next() {
+                    take(id.clone(), title.user_data);
+                }
+            }
+        }
+    }
+    Some(found)
+}
+
 impl<S: DetailServer> DetailOf<S> {
     /// The external text subtitles that travel with a finished download, as `[{"index","adresse","endung"}]`
     /// (`SubtitleFile::with_load`): the files next to the film and, for a built file, the server-extracted embedded
@@ -212,23 +259,11 @@ impl<S: DetailServer> DetailOf<S> {
     /// What the server says about the downloaded titles (the first half of `Kern.downloadsCatchUp`; the rule that puts it
     /// into the entries is the core's). `None` when any answer is missing, so nothing changes.
     pub async fn download_follow_fetch(&self, ids: &[String]) -> Option<FollowFetch> {
-        let mut available = Vec::new();
-        let mut states = Vec::new();
-        for piece in ids.chunks(100) {
-            let q = ItemsQuery {
-                limit: i64::try_from(piece.len()).unwrap_or(100),
-                ids: piece.to_vec(),
-                ..ItemsQuery::default()
-            };
-            let answer = DetailServer::items(&*self.client, &q).await.ok()?;
-            for t in answer.items {
-                available.push(t.id.clone());
-                if let Some(u) = t.user_data {
-                    states.push((t.id, u));
-                }
-            }
-        }
-        Some(FollowFetch { available, states })
+        let client = &*self.client;
+        follow_fetch(ids, |q| async move {
+            Some(DetailServer::items(client, &q).await.ok()?.items)
+        })
+        .await
     }
 
     /// The series' episodes (`{"Items":[...]}`) and the next episode's landscape image for a watched download

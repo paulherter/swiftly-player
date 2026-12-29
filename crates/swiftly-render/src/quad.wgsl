@@ -74,8 +74,17 @@ fn vs_main(@builtin(vertex_index) vertex: u32, inst: Instance) -> Varyings {
         pad = pad + 3.0 * inst.params.y * s;
     }
     // Pixel bounds: the rect grown by the AA / shadow margin, cut to the clip.
-    let lo = max(inst.rect.xy * s - vec2<f32>(pad), inst.clip.xy * s);
-    let hi = min((inst.rect.xy + inst.rect.zw) * s + vec2<f32>(pad), inst.clip.zw * s);
+    // A turned quad (round_radius.w, radians clockwise about its centre) takes the bounds of its turned rectangle.
+    var reach = inst.rect.zw * s * 0.5;
+    let turn = inst.round_radius.w;
+    if turn != 0.0 {
+        let c = abs(cos(turn));
+        let n = abs(sin(turn));
+        reach = vec2<f32>(reach.x * c + reach.y * n, reach.x * n + reach.y * c);
+    }
+    let middle = (inst.rect.xy + inst.rect.zw * 0.5) * s;
+    let lo = max(middle - reach - vec2<f32>(pad), inst.clip.xy * s);
+    let hi = min(middle + reach + vec2<f32>(pad), inst.clip.zw * s);
     let px = mix(lo, max(lo, hi), corners[vertex]);
     var out: Varyings;
     out.position = vec4<f32>(px.x / g.target_px.x * 2.0 - 1.0, 1.0 - px.y / g.target_px.y * 2.0, 0.0, 1.0);
@@ -218,14 +227,24 @@ fn round_clip_mask(in: Varyings) -> f32 {
     return clamp(0.5 - sd_round_box(in.position.xy - lo - hs, hs, min(r * s, min(hs.x, hs.y))), 0.0, 1.0);
 }
 
+// What is left of a quad that runs out to the right: gone at round_radius.y (points), whole round_radius.z before it. Under a
+// corner fade (flag 64) the two mean something else. Mirrored by `run_out_mask` in software.rs.
+fn run_out_mask(in: Varyings) -> f32 {
+    let depth = in.round_radius.z;
+    if depth <= 0.0 || (u32(in.params.w) & 64u) != 0u {
+        return 1.0;
+    }
+    return clamp((in.round_radius.y * g.scale - in.position.x) / (depth * g.scale), 0.0, 1.0);
+}
+
 @fragment
 fn fs_main(in: Varyings) -> @location(0) vec4<f32> {
-    return shape_main(in) * window_mask(in.position.xy) * round_clip_mask(in);
+    return shape_main(in) * window_mask(in.position.xy) * round_clip_mask(in) * run_out_mask(in);
 }
 
 fn shape_main(in: Varyings) -> vec4<f32> {
     let s = g.scale;
-    let p = in.position.xy;
+    var p = in.position.xy;
     if p.x < in.clip.x * s || p.x >= in.clip.z * s || p.y < in.clip.y * s || p.y >= in.clip.w * s {
         discard;
     }
@@ -233,7 +252,15 @@ fn shape_main(in: Varyings) -> vec4<f32> {
     let origin = in.rect.xy * s;
     let size = in.rect.zw * s;
     let hs = size * 0.5;
-    let rel = p - origin - hs;
+    var rel = p - origin - hs;
+    let turn = in.round_radius.w;
+    if turn != 0.0 {
+        // Turned back into the quad's own frame: everything below draws it upright.
+        let c = cos(turn);
+        let n = sin(turn);
+        rel = vec2<f32>(rel.x * c + rel.y * n, rel.y * c - rel.x * n);
+        p = origin + hs + rel;
+    }
     let opacity = in.params.z;
     let corner = min(radius_at(rel, in.radii) * s, min(hs.x, hs.y));
 

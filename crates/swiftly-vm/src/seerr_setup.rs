@@ -20,8 +20,9 @@ use crate::settings_sync_run::seerr_cookie_name;
 use swiftly_seerr::{
     AddressEntry, Attempt, CookieJar, HttpsMove, LinkEvent, LinkReason, MoveEnd, MovedSessions,
     RefusedMoves, Seerr, SeerrAccess, SeerrLink, SeerrMode, SeerrServerConfig, SeerrSetup,
-    SetupEvent, SignInCause, SignInKind, SignInMethod, has_scheme, is_leftover_of_search,
-    is_local_address, may_sign_in_by_itself, move_to_https, same_address,
+    SetupEvent, SignInCause, SignInKind, SignInMethod, config_at_engine, has_scheme,
+    is_leftover_of_search, is_local_address, link::is_seerr_behind, may_sign_in_at_engine,
+    may_sign_in_by_itself, move_to_https, same_address,
 };
 
 /// A person opened the page: what was refused before is asked again.
@@ -155,8 +156,8 @@ pub struct SeerrSetupInfo {
     /// Shown over the form for a user who signed in with Quick Connect: Seerr needs the password
     /// once (typed in the Jellyfin row, never stored).
     pub quick_connect_note: Option<String>,
-    /// The stored Seerr address was not trusted by the automatic mode (no origin, or an address of this device): the host
-    /// deletes it from its settings (and so from the sync).
+    /// The stored Seerr address is one of this device, left by a test run, and nothing was found to replace it: the host
+    /// deletes it from its settings (and so from the sync). Any other address stays: a Seerr that is not found may be back later.
     pub forget_server_config: bool,
     /// The stored session is for another address than the automatic mode uses: the host disconnects it.
     pub forget_session: bool,
@@ -210,7 +211,8 @@ pub struct SeerrLinkInfo {
     pub status: String,
     /// Why, in one sentence, when it did not work.
     pub detail: Option<String>,
-    /// The Seerr address when signed in.
+    /// The Seerr address when signed in, and the one the password goes to while the page asks for it
+    /// ([`asks_password`](Self::asks_password)): the page shows it next to the field.
     pub address: Option<String>,
     /// The two modes.
     pub modes: Vec<SeerrModeRow>,
@@ -278,15 +280,47 @@ struct Inner {
     mode: SeerrMode,
     /// The media server's address, where the host gave it (`start_linked`).
     media_address: Option<String>,
+    /// The media server is a Swiftly Engine (see [`SeerrSetupVm::set_engine`]).
+    engine: bool,
+    /// The person signed in to Seerr with a Seerr account of its own (see [`SeerrSetupVm::set_own_account`]).
+    own_account: bool,
+    /// The page of the last [`SeerrSetupVm::start_linked`] is for such an account: it asks for no password of the media server.
+    asks_own: bool,
     /// The host holds a password of the media server account for the automatic sign-in (read at the start of the page).
     has_password: bool,
-    /// The automatic mode did not trust the stored address (no origin, or an address of this device): the host deletes it.
+    /// The stored address is a stray one of this device: the host deletes it.
     forget_server_config: bool,
     /// The stored session belongs to another address than the one the automatic mode uses: the host deletes it.
     forget_session: bool,
     /// The http session an earlier search left and what opening the page made of it (see [`SeerrSetupVm::left`]).
     left: Option<(SeerrAccess, MoveEnd)>,
+    /// What the search found while Seerr did not answer at its old address: kept for the server only once a person signed in
+    /// there (see [`SeerrSetupVm::offer_other`]).
+    offered: Option<SeerrServerConfig>,
+    /// The page offers another address because Seerr does not answer at its own: the status says so.
+    offers: bool,
+    /// The form is open next to a session that still works ([`SeerrSetupVm::edit_address`]): the status row stays its own until a
+    /// sign-in replaces it.
+    standing: bool,
     version: u64,
+}
+
+/// What the search found, with the server's own headers where it is the address that was stored already.
+fn with_headers_kept(
+    mut found: SeerrServerConfig,
+    stored: Option<&SeerrServerConfig>,
+) -> SeerrServerConfig {
+    if let Some(stored) = stored
+        && same_address(&stored.address, &found.address)
+    {
+        found.headers.clone_from(&stored.headers);
+    }
+    found
+}
+
+/// Whether `new` would take the server from https to http. The search alone never does that to a stored address.
+fn leaves_https(old: Option<&SeerrServerConfig>, new: &str) -> bool {
+    old.is_some_and(|c| has_scheme(&c.address, "https")) && has_scheme(new, "http")
 }
 
 /// The configuration for the calls, with the person's own headers of the session where it has none of its own.
@@ -337,10 +371,16 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
                 link: SeerrLink::new(),
                 mode: SeerrMode::Auto,
                 media_address: None,
+                engine: false,
+                own_account: false,
+                asks_own: false,
                 has_password: false,
                 forget_server_config: false,
                 forget_session: false,
                 left: None,
+                offered: None,
+                offers: false,
+                standing: false,
                 version: 0,
             }),
         }
@@ -359,6 +399,19 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
     pub fn with_sessions(mut self, sessions: Arc<MovedSessions>) -> Self {
         self.sessions = sessions;
         self
+    }
+
+    /// The media server of the next [`start_linked`](Self::start_linked) is a Swiftly Engine: it answers requests itself, so
+    /// the automatic mode uses it and looks for nothing else. Only a Seerr whose address a person typed comes before it.
+    pub fn set_engine(&self, engine: bool) {
+        self.lock().engine = engine;
+    }
+
+    /// The person last signed in to Seerr with a Seerr account of its own ([`swiftly_seerr::own_account_slot`]): the next
+    /// [`start_linked`](Self::start_linked) does not sign in by itself with the media server account when the session has
+    /// ended, and the status is "Nicht angemeldet". A Swiftly Engine's own requests are the account's either way.
+    pub fn set_own_account(&self, own: bool) {
+        self.lock().own_account = own;
     }
 
     /// Keeps the session in the host's secret store, one slot per (server, user).
@@ -463,9 +516,9 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
     /// After a run ended: the status row says what the sign-in state says. A connected session is asked for the
     /// name Seerr shows for the account.
     async fn settle_link(&self) {
-        let (state, mode) = {
+        let (state, mode, asks_own) = {
             let g = self.lock();
-            (g.state.clone(), g.mode)
+            (g.state.clone(), g.mode, g.asks_own)
         };
         let event = match state {
             SeerrSetup::Connected { access, .. } => {
@@ -478,6 +531,10 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
             SeerrSetup::Impossible { .. } => LinkEvent::Failed(LinkReason::NoPassword),
             SeerrSetup::NotConnected { entry } => match (mode, entry) {
                 (SeerrMode::Manual, _) => LinkEvent::Begin(SeerrMode::Manual),
+                // "Nicht angemeldet": the media server's password is not what is missing.
+                (SeerrMode::Auto, AddressEntry::Known { .. }) if asks_own => {
+                    LinkEvent::Begin(SeerrMode::Manual)
+                }
                 (SeerrMode::Auto, AddressEntry::Known { .. }) => {
                     LinkEvent::Failed(LinkReason::NoPassword)
                 }
@@ -519,7 +576,11 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
                 LinkReason::NoPassword => (
                     LinkState::NeedsPassword,
                     None,
-                    t.t("Passwort nötig"),
+                    if g.offers {
+                        t.t("Seerr antwortet nicht")
+                    } else {
+                        t.t("Passwort nötig")
+                    },
                     Some(t.t("Seerr braucht einmal dein Jellyfin-Passwort. Gib es hier ein, danach meldet Swiftly dich selbst an.")),
                 ),
                 LinkReason::NotFound => (
@@ -542,10 +603,6 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
                 }
             },
         };
-        let address = match &g.state {
-            SeerrSetup::Connected { access, .. } => Some(access.address.clone()),
-            _ => None,
-        };
         let automatic =
             g.mode == SeerrMode::Auto && !matches!(g.state, SeerrSetup::Connected { .. });
         let asks_address = automatic && matches!(g.state.entry(), AddressEntry::Ask);
@@ -557,6 +614,15 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
                         LinkReason::NoPassword | LinkReason::Refused(SignInCause::Wrong(_))
                     )
                 ));
+        let address = match &g.state {
+            SeerrSetup::Connected { access, .. } => Some(access.address.clone()),
+            // Nobody types a password for an address the page does not show.
+            state if asks_password => match state.entry() {
+                AddressEntry::Known { address, .. } => Some(address.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
         SeerrLinkInfo {
             asks_address,
             asks_password,
@@ -606,6 +672,9 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
             g.config = with_headers_of(config.clone(), stored.as_ref());
             g.to_store = None;
             g.left = None;
+            g.offered = None;
+            g.offers = false;
+            g.standing = false;
         }
         self.apply(SetupEvent::Begin {
             is_admin,
@@ -645,6 +714,12 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
     /// address there.
     ///
     /// What became of such a session is in [`left`](Self::left).
+    ///
+    /// A Seerr that does not answer has given no verdict: the stored session, the address and its headers stay. The automatic
+    /// mode then looks whether Seerr is somewhere else and offers that: the page shows the address and asks for the password.
+    ///
+    /// Next to a Swiftly Engine ([`set_engine`](Self::set_engine)) the address is the Engine's own, and a session of a Seerr
+    /// the search had found goes ([`SeerrSetupInfo::forget_session`]); that Seerr is not asked any more.
     pub async fn start_linked(
         &self,
         mode: SeerrMode,
@@ -654,18 +729,41 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
         stored: Option<SeerrAccess>,
         auto: impl FnOnce() -> Option<SignInKind> + Send,
     ) -> bool {
+        let engine = media_address.filter(|_| self.lock().engine);
+        // An address the search stored is the Engine's own from now on, for the other devices too.
+        let before = config.clone();
+        let config = match engine {
+            Some(engine) if mode == SeerrMode::Auto => config_at_engine(engine, config),
+            _ => config,
+        };
+        let replaced = config.clone().filter(|_| config != before);
+        // Whether signing in at the address would take the media server account where the person uses another one.
+        let own_account = self.lock().own_account;
+        let asks_own = |c: Option<&SeerrServerConfig>| {
+            own_account
+                && !engine.is_some_and(|e| {
+                    c.map_or(mode == SeerrMode::Auto, |c| same_address(&c.address, e))
+                })
+        };
+        let own = asks_own(config.as_ref());
         // Read once, up front: the page must know whether it has to ask for the password.
-        let credentials = auto();
+        let credentials = if own && engine.is_none() {
+            None
+        } else {
+            auto()
+        };
         {
             let mut g = self.lock();
             g.mode = mode;
             g.media_address = media_address.map(str::to_owned);
-            g.has_password = credentials.is_some();
+            g.asks_own = own;
+            g.has_password = credentials.is_some() && !own;
             g.version += 1;
         }
         self.apply_link(LinkEvent::Begin(mode));
         let old = stored.clone().filter(|a| {
             mode == SeerrMode::Auto
+                && engine.is_none()
                 && is_leftover_of_search(media_address, config.as_ref(), &a.address)
         });
         let had = stored.clone();
@@ -702,38 +800,64 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
             }
         }
         let stored = stored.filter(|_| !given_up);
-        let allowed =
-            |c: &SeerrServerConfig| may_sign_in_by_itself(media_address, Some(c), &c.address);
+        let allowed = |c: &SeerrServerConfig| match engine {
+            Some(engine) => may_sign_in_at_engine(engine, Some(c), &c.address),
+            None => may_sign_in_by_itself(media_address, Some(c), &c.address),
+        };
         let blocked =
             mode == SeerrMode::Auto && config.as_ref().is_some_and(|c| c.trusted() && !allowed(c));
         // A session the search would not come back to: one of an http address an earlier search found, one an older version
-        // stored without saying where the address came from, or one of another address than the search found. It is asked
-        // first, at its own address, and never lost unseen.
+        // stored without saying where the address came from, or one of another address than the server has now (found, or typed
+        // by another profile). It is asked first, at its own address, and never lost unseen. Next to a Swiftly Engine one of a
+        // Seerr the search found gives way to the Engine.
         let on_http = media_address.is_some_and(|m| has_scheme(m, "http"));
-        let elsewhere = on_http
-            && config.as_ref().is_some_and(|c| {
-                c.is_found()
-                    && stored
-                        .as_ref()
-                        .is_some_and(|a| !same_address(&c.address, &a.address))
-            });
+        let elsewhere = config.as_ref().is_some_and(|c| {
+            (engine.is_none() || !c.is_found())
+                && stored
+                    .as_ref()
+                    .is_some_and(|a| !same_address(&c.address, &a.address))
+        });
         let unsure = mode == SeerrMode::Auto
             && (blocked || elsewhere || !config.as_ref().is_some_and(SeerrServerConfig::trusted));
         // An address of this device is what a test run left in the sync, unless the media server runs here too.
         let here = on_http && media_address.is_some_and(is_local_address);
         let stray = |address: &str| is_local_address(address) && !here;
-        if unsure && stored.as_ref().is_some_and(|a| !stray(&a.address)) {
+        // Whether the stored session got no answer, and what the search found on https since then.
+        let mut unanswered = false;
+        let mut searched = None;
+        if unsure && let Some(session) = stored.clone().filter(|a| !stray(&a.address)) {
             let known = config.clone().filter(|c| !elsewhere && !stray(&c.address));
             self.start_core(is_admin || known.is_none(), known, stored.clone(), || None)
                 .await;
-            // Still good: nothing to change. No answer: no verdict, unless a server on https has its Seerr
-            // on https below.
+            // Still good: nothing to change. No answer: no verdict.
             let (works, silent) = match &self.lock().state {
                 SeerrSetup::Connected { .. } => (true, false),
                 SeerrSetup::Failed { .. } => (false, true),
                 _ => (false, false),
             };
-            if works || (silent && (on_http || self.find(media_address).await.is_none())) {
+            unanswered = silent;
+            // Something else takes over from a silent one by itself only where the rules say so: a Swiftly Engine, which answers
+            // requests itself, and next to a server on https a Seerr on https from one on http. An address a person typed for
+            // the server comes before both.
+            let typed = config.as_ref().is_some_and(SeerrServerConfig::is_typed);
+            let to_https = !on_http && has_scheme(&session.address, "http");
+            let looks = silent && !typed && engine.is_none() && to_https;
+            if looks {
+                searched = self.find(media_address).await;
+            }
+            let gives_way = !typed && (engine.is_some() || searched.is_some());
+            if works || (silent && !gives_way) {
+                // Looked for a moment ago, and nothing was there.
+                if silent && !looks {
+                    self.offer_other(
+                        media_address,
+                        is_admin,
+                        config.as_ref(),
+                        Some(&session),
+                        &session.address,
+                    )
+                    .await;
+                }
                 {
                     let mut g = self.lock();
                     g.forget_server_config = false;
@@ -746,22 +870,46 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
                 return false;
             }
         }
+        // An address of unknown origin that Seerr answers at: the page asks for the password there, nothing goes by itself.
+        let mut confirm = None;
         let had_stored = stored.clone();
         let (is_admin, config, found, dropped_config) = match (mode, config) {
             (SeerrMode::Manual, config) => (true, config, None, false),
             (SeerrMode::Auto, Some(config)) if config.trusted() && !blocked => {
-                (is_admin, Some(config), None, false)
+                (is_admin, Some(config), replaced, false)
             }
             (SeerrMode::Auto, untrusted) => {
-                let config = self.find(media_address).await;
-                // Something stored that was not trusted, and nothing found to replace it: it goes. A found http
-                // address stays stored: another profile may still have a session for it.
-                let dropped = untrusted.is_some() && config.is_none() && !blocked;
+                if searched.is_none() {
+                    searched = self.find(media_address).await;
+                }
+                let mut config = searched.map(|found| with_headers_kept(found, untrusted.as_ref()));
+                // A stored https address of unknown origin is asked before the search takes the server to http. Silent, it
+                // stays the server's all the same: only this profile goes on where Seerr was found.
+                let mut stores = true;
+                if engine.is_none()
+                    && let Some(old) = untrusted.as_ref().filter(|c| !stray(&c.address))
+                    && config
+                        .as_ref()
+                        .is_some_and(|c| leaves_https(Some(old), &c.address))
+                {
+                    stores = false;
+                    // The header for its gateway may stand in the ended session alone. Without it the gateway refuses, and the
+                    // password would go to http by itself.
+                    let headers = with_headers_of(Some(old.clone()), had.as_ref())
+                        .map_or_else(Vec::new, |c| c.headers);
+                    if is_seerr_behind(&self.transport, &old.address, &headers).await {
+                        config = Some(old.clone());
+                        confirm = SeerrServerConfig::typed(&old.address, &old.headers);
+                    }
+                }
+                // Nothing found is no verdict: Seerr may be down, and other profiles still use the stored address and its
+                // headers. Only a stray address of this device goes.
+                let dropped = config.is_none() && untrusted.is_some_and(|c| stray(&c.address));
                 // Not found: every user is asked for the address, not only the admin.
                 (
                     is_admin || config.is_none(),
                     config.clone(),
-                    config,
+                    config.filter(|_| stores),
                     dropped,
                 )
             }
@@ -781,8 +929,18 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
             }),
             _ => stored,
         };
-        let credentials = credentials.filter(|_| config.as_ref().is_none_or(allowed));
+        // The search may have found another address than the stored one (the Engine itself).
+        let own = asks_own(config.as_ref());
+        let credentials = credentials
+            .filter(|_| !own && confirm.is_none() && config.as_ref().is_none_or(allowed));
+        {
+            let mut g = self.lock();
+            g.asks_own = own;
+            g.has_password =
+                confirm.is_none() && (g.has_password || (credentials.is_some() && !own));
+        }
         let known = config.is_some();
+        let asked = config.clone();
         // A session given up a moment ago still knows the headers for its host.
         let config = with_headers_of(config, had.as_ref());
         let refused = self
@@ -790,12 +948,42 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
             .await;
         {
             let mut g = self.lock();
-            if let Some(found) = found {
+            // Found while the stored session got no answer: the server's address changes only with a sign-in there.
+            let signed_in = matches!(g.state, SeerrSetup::Connected { .. });
+            if unanswered && !signed_in {
+                g.offers = found.is_some();
+                g.offered = found;
+            } else if let Some(found) = found {
                 g.to_store = Some(found);
             }
+            if confirm.is_some() && !signed_in {
+                g.offered = confirm;
+            }
             g.forget_server_config = dropped_config;
-            // Seerr went away between the two questions: the next opening asks again.
-            g.forget_session = dropped_session || (given_up && known && !g.state.is_silent());
+            // A session that got no answer goes only when a new one is there. Seerr went away between the two questions: the
+            // next opening asks again.
+            g.forget_session = (dropped_session && (!unanswered || signed_in))
+                || (given_up && known && !g.state.is_silent());
+        }
+        let silent = matches!(
+            self.lock().state,
+            SeerrSetup::Failed {
+                cause: SignInCause::Unreachable | SignInCause::NoSeerr,
+                ..
+            }
+        );
+        if mode == SeerrMode::Auto
+            && silent
+            && let Some(asked) = asked
+        {
+            self.offer_other(
+                media_address,
+                is_admin,
+                Some(&asked),
+                had.as_ref(),
+                &asked.address,
+            )
+            .await;
         }
         if let Some(old) = &old {
             let end = if given_up {
@@ -807,6 +995,52 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
         }
         self.settle_link().await;
         refused
+    }
+
+    /// Seerr does not answer at `silent_at`, where the page asked it: where it is now, at the address the server has by now
+    /// (`config`) or where the search finds it. That is only offered: the page shows the address and asks for the password.
+    /// Nothing is signed in or stored by itself, and nothing is forgotten, because the old one may just be down. Next to a
+    /// Swiftly Engine nothing is looked for.
+    async fn offer_other(
+        &self,
+        media_address: Option<&str>,
+        is_admin: bool,
+        config: Option<&SeerrServerConfig>,
+        session: Option<&SeerrAccess>,
+        silent_at: &str,
+    ) {
+        let seen = self.version();
+        let mut other = None;
+        if let Some(c) = config
+            && c.trusted()
+            && !same_address(&c.address, silent_at)
+            && may_sign_in_by_itself(media_address, Some(c), &c.address)
+            && is_seerr_behind(&self.transport, &c.address, &c.headers).await
+        {
+            other = Some(c.clone());
+        }
+        let engine = self.lock().engine;
+        if other.is_none() && !engine {
+            let found = self.find(media_address).await;
+            other = found.filter(|f| !same_address(&f.address, silent_at));
+        }
+        // Another profile or a sign-in meanwhile: the answer is not for it.
+        if self.version() != seen {
+            return;
+        }
+        let Some(other) = other else {
+            return;
+        };
+        // An address a person typed for the server stays the server's, and so does one on https next to a find on http; only
+        // this profile's session is elsewhere then.
+        let keep = config != Some(&other)
+            && !config.is_some_and(SeerrServerConfig::is_typed)
+            && !leaves_https(config, &other.address);
+        let offer = with_headers_of(Some(other.clone()), session);
+        self.begin(is_admin, offer, None);
+        let mut g = self.lock();
+        g.offered = keep.then_some(other);
+        g.offers = true;
     }
 
     /// Keeps what opening the page made of the http session `old`; `end` where the screen came to no verdict of its own.
@@ -862,8 +1096,11 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
         refused
     }
 
-    /// The Seerr next to the media server, as the configuration to keep.
+    /// The Seerr next to the media server, as the configuration to keep. A Swiftly Engine is that itself.
     async fn find(&self, media_address: Option<&str>) -> Option<SeerrServerConfig> {
+        if self.lock().engine {
+            return SeerrServerConfig::found(media_address?);
+        }
         let found = swiftly_seerr::link::detect(&self.transport, media_address?).await?;
         SeerrServerConfig::found(&found)
     }
@@ -923,8 +1160,20 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
     /// The user signs in. The address comes from the per-server configuration when there is one (the
     /// typed text and `headers` are then ignored); the admin's first sign-in uses what was typed.
     pub async fn sign_in(&self, typed: &str, headers: &[OwnHeader], kind: SignInKind) {
-        self.lock().left = None;
+        {
+            let mut g = self.lock();
+            g.left = None;
+            // Said when the page opened; what is stored after a sign-in is the new address and session.
+            g.forget_server_config = false;
+            g.forget_session = false;
+        }
         self.sign_in_core(typed, headers, kind).await;
+        let failed = self.connection().is_none();
+        // The form says what went wrong; the session it was opened next to still answers.
+        if failed && self.lock().standing {
+            return;
+        }
+        self.lock().standing = false;
         self.settle_link().await;
     }
 
@@ -985,8 +1234,11 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
                             g.config.as_ref(),
                             &access.address,
                         );
+                    let offered = g.offered.take();
                     if asked || chosen {
                         g.to_store = Some(SeerrServerConfig::of(&access));
+                    } else if let Some(offered) = offered {
+                        g.to_store = Some(offered);
                     }
                 }
                 self.apply(SetupEvent::Signed(access));
@@ -998,9 +1250,15 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
         }
     }
 
-    /// The admin wants to change the address.
+    /// "Adresse ändern": the form for another address. Next to a session that works nothing is disconnected: the host keeps it, and
+    /// only a sign-in that worked takes its place.
     pub fn edit_address(&self) -> bool {
-        self.apply(SetupEvent::EditAddress)
+        let standing = self.connection().is_some();
+        let moved = self.apply(SetupEvent::EditAddress);
+        if moved && standing {
+            self.lock().standing = true;
+        }
+        moved
     }
 
     /// "Trennen": back to the form; the platform cookies of the address are forgotten here. The host deletes its stored session.

@@ -6,8 +6,6 @@ internal object TvPlayerRules {
     const val CONTROLS_STAY_MS = 8000L
     /** A short hint above the bar. */
     const val HINT_MS = 4000L
-    /** The ring over a standing picture: a jump always stalls for a moment, and a ring at every key is worse than none. */
-    const val STALL_MS = 900L
     /** A held Left or Right counts only when the picture had been there this long as the key went down. */
     const val HOLD_AFTER_PICTURE_MS = 1500L
 

@@ -74,4 +74,13 @@ class WebSocketHeadersTest {
         withTimeout(10_000) { link.connect(address(own)); assertEquals("hello", link.receive()) }
         link.closeLink()
     }
+
+    @Test fun `a followed redirect leaves the sign-in in the address behind`() = runBlocking {
+        own.enqueue(MockResponse().setResponseCode(302).setHeader("Location", foreign.url("/socket?ApiKey=t&device=d")))
+        foreign.enqueue(upgrade())
+        val link = AndroidWebSocketLink({ emptyMap() })
+        withTimeout(10_000) { link.connect(address(own)); assertEquals("hello", link.receive()) }
+        assertEquals("/socket?device=d", foreign.takeRequest().path)
+        link.closeLink()
+    }
 }

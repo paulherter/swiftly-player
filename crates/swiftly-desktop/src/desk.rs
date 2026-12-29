@@ -6,6 +6,7 @@ use crate::home::{self, Form};
 use crate::tile_menu::{self, Cx as TCx, Entry};
 use std::rc::Rc;
 use swiftly_design::tokens_generated::color;
+use swiftly_design::tokens_generated::desktop as dsk;
 use swiftly_layout::{Align, Alignment, EdgeInsets, Point};
 use swiftly_motion::Os;
 use swiftly_render::{Color, DrawList};
@@ -346,22 +347,27 @@ impl NavArrows {
 /// What a click on the top row did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopTap {
+    /// The way back of a pushed page.
+    Back,
+    /// The page's share button.
+    Share,
     /// Focus here. Only the first committed text opens Search.
     Search,
     /// The profile picture: the profile and settings.
     Profile,
 }
 
-/// The search field and the profile picture of a root page's top row (`PadTopSearch` in `MainView.swift:191-202`,
-/// `TopSearch.swift`): the field fills the row after the arrows (12 apart), the picture is 42 at its end, 12 from the
-/// field, both on the 52 pt strip's centre line. The Mac's right margin is `Theme.edgeSpacing` (36); here the window
-/// buttons stand at the right edge, so the row ends before them (see [`TopRow::right_edge`]).
+/// The top row of every page beside the sidebar (`SwiftlyTopSearch` with a `lead`, `TopSearch.swift`): the way back, the search
+/// field across the row, a title page's share button and the profile picture, each 48 and 8 apart, 16 to the window's edges and to the
+/// sidebar. The window draws it once over all pages, so it stands still while a page comes or goes; the way back of a root page
+/// rests (quiet glyph, no button) and keeps its place.
 pub struct TopRow {
     ui: Ui<TopRowParts>,
     pub(crate) field: swiftly_ui::field::FieldState,
     hub: crate::hub::HubSlot,
     width: f32,
     live: bool,
+    page: RowPage,
 }
 
 /// What the top row draws (its `Ui` input).
@@ -375,18 +381,33 @@ struct TopRowParts {
     arrows_x: f32,
     pictures: u64,
     /// The Search page draws the live field itself (in its own picture, so typing and the caret stay there): the row
-    /// keeps the place and draws the picture only.
+    /// keeps the place and draws the other controls only.
     live: bool,
+    /// What the page in front adds to the row.
+    page: RowPage,
+}
+
+/// What the page in front gives the top row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowPage {
+    /// A page stands behind this one: the way back works.
+    pub back: bool,
+    /// A title page that can be shared.
+    pub share: bool,
 }
 
 /// The field's height (`SwiftlyTokens.Size.searchField`).
 pub(crate) const TOP_FIELD_H: f32 = 48.0;
-/// The profile picture in the top row (`SwiftlyTopSearch.avatarTopBar`).
-const TOP_AVATAR: f32 = 42.0;
-/// Gap between arrows, field and picture (`Spacing.md`).
-const TOP_GAP: f32 = 12.0;
-/// The Mac's margin right of the picture (`Theme.edgeSpacing`).
-const TOP_MARGIN: f32 = 28.0;
+/// The profile picture as it is drawn, in the middle of its 48 place (`SwiftlyTopRow.pictureMac`): a filled picture weighs more
+/// than the glass beside it. The place, and with it the click area, stays [`TOP_FIELD_H`].
+const TOP_AVATAR: f32 = 40.0;
+/// Between two controls of the row (`SwiftlyTopRow.gap`).
+const TOP_GAP: f32 = 8.0;
+/// The margin of the wide layout (`SwiftlyTopRow.edge`): the row and the pages keep it to the window's edges and to the sidebar.
+pub const EDGE: f32 = 16.0;
+/// The glyph of a round control of the row (`iconGlyph`) and how far a chevron or the share arrow moves to look centred.
+const TOP_GLYPH: f32 = 20.0;
+const TOP_OPTICAL: f32 = 3.0;
 
 /// `swiftlyGlass(.chip, in: Capsule())` (`Glass.swift`): the one shared glass at the chip recipe; the rim is [`glass_rim`].
 pub(crate) fn glass_chip(radius: f32) -> Node {
@@ -421,6 +442,64 @@ pub(crate) fn glass_rim(height: f32) -> Node {
 /// `swiftlyGlass(.chip, in: RoundedRectangle(cornerRadius: menuRow))`).
 pub(crate) fn glass_rim_radius(height: f32, radius: f32) -> Node {
     swiftly_ui::components::glass_rim(&swiftly_design::look_generated::glass::CHIP, height, radius)
+}
+
+/// A round glass control of the top row, 48 across.
+fn round_control(
+    icons: &swiftly_ui::icons::Icons,
+    glyph: &str,
+    optical: EdgeInsets,
+    key: &str,
+    label: &str,
+) -> Node {
+    let lit = Color::new(1.0, 1.0, 1.0, 0.14);
+    let none = Color::new(1.0, 1.0, 1.0, 0.0);
+    let disc = Node::rect(none, TOP_FIELD_H / 2.0)
+        .toned(swiftly_ui::Tones::new(none, none).lit(lit))
+        .frame(Some(TOP_FIELD_H), Some(TOP_FIELD_H), Alignment::CENTER)
+        .background(knob_glass(TOP_FIELD_H), Alignment::CENTER);
+    icons
+        .node(
+            glyph,
+            TOP_GLYPH,
+            true,
+            color(swiftly_ui::components::ON_GLASS),
+        )
+        .padding(optical)
+        .frame(Some(TOP_FIELD_H), Some(TOP_FIELD_H), Alignment::CENTER)
+        .background(disc, Alignment::CENTER)
+        .hoverable()
+        .a11y_label(swiftly_ui::a11y::Role::Button, label)
+        .tooltip(label)
+        .key(key)
+        .on_tap(Action::from(key))
+}
+
+/// The way back at the row's start; `works` is false on a root page: the same disc with a quiet glyph (`SwiftlyTopBackRest`).
+fn way_back(icons: &swiftly_ui::icons::Icons, works: bool) -> Node {
+    let optical = home::ins(0.0, 0.0, 0.0, TOP_OPTICAL);
+    if works {
+        return round_control(
+            icons,
+            "caret-left",
+            optical,
+            "top.back",
+            swiftly_l10n::tr("Zur\u{fc}ck"),
+        );
+    }
+    let ink = swiftly_ui::components::ON_GLASS;
+    icons
+        .node(
+            "caret-left",
+            TOP_GLYPH,
+            true,
+            home::rgba(ink, feel::DISABLED_OPACITY as f32),
+        )
+        .padding(optical)
+        .frame(Some(TOP_FIELD_H), Some(TOP_FIELD_H), Alignment::CENTER)
+        .background(knob_glass(TOP_FIELD_H), Alignment::CENTER)
+        .a11y_hidden()
+        .key("top.back.rest")
 }
 
 const TOP_HINT: &str = "Filme, Serien und Folgen";
@@ -502,7 +581,7 @@ impl TopRow {
                         cx,
                         &p.card.initial(),
                         swiftly_design::TextStyle {
-                            size: 17.0,
+                            size: dsk::TEXT_HEADING_CATEGORY.size,
                             weight: 600,
                             tracking: 0.0,
                             uppercase: false,
@@ -535,17 +614,28 @@ impl TopRow {
                         swiftly_ui::a11y::Role::Button,
                         swiftly_l10n::tr("Profil"),
                     ))
-                    .key("top.profile")
-                    .hover_grow();
-                // The Search page draws the live field itself, but the row keeps the field's 48 pt height: the picture stays
-                // centred on `TOP_CENTER` (a spacer alone made the row 42 high and the picture 3 pt too high).
+                    .hover_grow()
+                    .frame(Some(TOP_FIELD_H), Some(TOP_FIELD_H), Alignment::CENTER)
+                    .key("top.profile");
+                // The Search page draws the live field itself; the row keeps the field's place and its 48 pt height.
                 let field = if p.live { Node::spacer() } else { field };
-                let row = Node::hstack(Align::Center, Some(TOP_GAP), vec![field, face]).frame(
+                let mut parts = vec![way_back(&icons, p.page.back), field];
+                if p.page.share {
+                    parts.push(round_control(
+                        &icons,
+                        "share",
+                        home::ins(0.0, 0.0, TOP_OPTICAL, 0.0),
+                        "top.share",
+                        swiftly_l10n::tr("Teilen"),
+                    ));
+                }
+                parts.push(face);
+                let row = Node::hstack(Align::Center, Some(TOP_GAP), parts).frame(
                     None,
                     Some(TOP_FIELD_H),
                     Alignment::CENTER,
                 );
-                let left = p.arrows_x - 20.0 + TOP_MARGIN;
+                let left = p.arrows_x - 20.0 + EDGE;
                 let right = TopRow::right_edge_for(p.width);
                 home::fill_frame(
                     row.padding(home::ins(
@@ -565,6 +655,7 @@ impl TopRow {
                 arrows_x: crate::sidebar_width::OPEN + 20.0,
                 pictures: 0,
                 live: false,
+                page: RowPage::default(),
             },
             env,
             cx,
@@ -575,12 +666,23 @@ impl TopRow {
             hub,
             width: env.size.w,
             live: false,
+            page: RowPage::default(),
         }
     }
 
     /// The trailing page inset in the client area, independent of the window manager.
     fn right_edge_for(width: f32) -> f32 {
-        width - TOP_MARGIN
+        width - EDGE
+    }
+
+    /// The square place of the control `n` places from the row's end.
+    fn end_place(width: f32, n: f32) -> [f32; 4] {
+        [
+            Self::right_edge_for(width) - TOP_FIELD_H - n * (TOP_FIELD_H + TOP_GAP),
+            TOP_CENTER - TOP_FIELD_H / 2.0,
+            TOP_FIELD_H,
+            TOP_FIELD_H,
+        ]
     }
 
     /// The picture hub the profile picture loads through.
@@ -599,36 +701,66 @@ impl TopRow {
         self.live = live;
     }
 
-    /// Where the field stands in a window `width` wide, `(x, y, w, h)` in window points.
+    /// What the page in front adds to the row.
+    pub fn set_page(&mut self, page: RowPage) {
+        self.page = page;
+    }
+
+    /// Where the field of a page without a share button stands in a window `width` wide, `(x, y, w, h)` in window points.
     pub(crate) fn field_rect_for(width: f32) -> [f32; 4] {
-        let x = arrows_rect()[0] - 20.0 + TOP_MARGIN;
-        let end = Self::right_edge_for(width) - TOP_AVATAR - TOP_GAP;
+        Self::field_rect_with(width, false)
+    }
+
+    fn field_rect_with(width: f32, share: bool) -> [f32; 4] {
+        let back = Self::back_rect();
+        let x = back[0] + back[2] + TOP_GAP;
+        let end = Self::end_place(width, if share { 1.0 } else { 0.0 })[0] - TOP_GAP;
         [
             x,
             TOP_CENTER - TOP_FIELD_H / 2.0,
             (end - x).max(0.0),
+            TOP_FIELD_H,
+        ]
+    }
+
+    /// The place of the profile picture with its room to press (the profile menu hangs under it).
+    pub fn face_place(&self) -> [f32; 4] {
+        Self::end_place(self.width, 0.0)
+    }
+
+    fn back_rect() -> [f32; 4] {
+        [
+            arrows_rect()[0] - 20.0 + EDGE,
+            TOP_CENTER - TOP_FIELD_H / 2.0,
+            TOP_FIELD_H,
             TOP_FIELD_H,
         ]
     }
 
     fn field_rect(&self) -> [f32; 4] {
-        let x = arrows_rect()[0] - 20.0 + TOP_MARGIN;
-        let end = Self::right_edge_for(self.width) - TOP_AVATAR - TOP_GAP;
-        [
-            x,
-            TOP_CENTER - TOP_FIELD_H / 2.0,
-            (end - x).max(0.0),
-            TOP_FIELD_H,
-        ]
+        Self::field_rect_with(self.width, self.page.share)
     }
 
+    /// Where the drawn picture stands, in the middle of its place.
     fn face_rect(&self) -> [f32; 4] {
-        [
-            Self::right_edge_for(self.width) - TOP_AVATAR,
-            TOP_CENTER - TOP_AVATAR / 2.0,
-            TOP_AVATAR,
-            TOP_AVATAR,
-        ]
+        let [x, y, w, _] = Self::end_place(self.width, 0.0);
+        let inset = (w - TOP_AVATAR) / 2.0;
+        [x + inset, y + inset, TOP_AVATAR, TOP_AVATAR]
+    }
+
+    /// Where the way back and the share button stand (tests).
+    #[doc(hidden)]
+    pub fn control_rects(&self) -> ([f32; 4], Option<[f32; 4]>) {
+        (
+            Self::back_rect(),
+            self.page.share.then(|| Self::end_place(self.width, 1.0)),
+        )
+    }
+
+    /// The drawn frame of the row's control `key` (tests).
+    #[doc(hidden)]
+    pub fn frame_of(&self, key: &str) -> Option<[f32; 4]> {
+        self.ui.frame_of(key)
     }
 
     /// Where the field and the picture sit, `(x, y, w, h)` in window points (tests).
@@ -640,8 +772,12 @@ impl TopRow {
     /// What `(x, y)` is on.
     pub fn hit(&self, x: f32, y: f32) -> Option<TopTap> {
         let inside = |r: [f32; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
-        if inside(self.face_rect()) {
+        if inside(Self::end_place(self.width, 0.0)) {
             Some(TopTap::Profile)
+        } else if self.page.back && inside(Self::back_rect()) {
+            Some(TopTap::Back)
+        } else if self.page.share && inside(Self::end_place(self.width, 1.0)) {
+            Some(TopTap::Share)
         } else if inside(self.field_rect()) {
             Some(TopTap::Search)
         } else {
@@ -652,6 +788,21 @@ impl TopRow {
     /// What a screen reader gets for the field and the picture.
     pub fn a11y_nodes(&self) -> Vec<swiftly_ui::a11y::A11yNode> {
         self.ui.a11y_nodes()
+    }
+
+    /// The pointer moved over the row (light under a control, its name).
+    pub fn pointer(&mut self, x: f32, y: f32, now: f64) {
+        self.ui.pointer_move(x, y, now);
+    }
+
+    /// The pointer left the row.
+    pub fn leave(&mut self, now: f64) {
+        self.ui.pointer_leave(now);
+    }
+
+    /// A press on the row hides the name of the control under the pointer.
+    pub fn pressed(&mut self) {
+        self.ui.dismiss_tooltip();
     }
 
     /// The row over the page at `now`.
@@ -667,6 +818,7 @@ impl TopRow {
             arrows_x: arrows_rect()[0],
             pictures: self.hub.stamp(),
             live: self.live,
+            page: self.page,
         });
         let mut list = self.ui.frame(now);
         self.hub.finish(&mut list);
@@ -822,7 +974,7 @@ impl DiscordCard {
                     )
                     .closing("discord-x");
                     let body = swiftly_design::TextStyle {
-                        size: 15.0,
+                        size: dsk::TEXT_BODY_DEFAULT.size,
                         weight: 400,
                         tracking: 0.0,
                         uppercase: false,
@@ -948,6 +1100,8 @@ pub enum Go {
     Live,
     /// The "Anfragen" row (only while Seerr is connected).
     Requests,
+    /// The "Downloads" row (only while downloads are switched on).
+    Downloads,
     /// A tab row of the sidebar was tapped (while a page is pushed the sidebar still belongs to the tabs).
     Tab(usize),
     /// The offer row ("Hier weiterschauen", "Gemeinsam schauen", "Läuft gerade") was tapped.
@@ -966,6 +1120,11 @@ pub struct Offer {
     pub under: String,
     /// How many entries the picker would have; a counter shows from two.
     pub count: usize,
+}
+
+/// The host of a server address with its scheme.
+pub(crate) fn host_of(address: &str) -> String {
+    host_without_port(address.split_once("://").map_or(address, |a| a.1))
 }
 
 /// Only the host of a server address, the way `URL.host` gives it (`LoginModel.serverAddress`): no port, no path, no
@@ -1023,6 +1182,20 @@ impl Card {
         }
     }
 
+    /// The address of the account's server with its port and path, without the scheme; `None` without an account.
+    pub fn server_address(&self) -> Option<&str> {
+        match self {
+            Card::Account { server, .. } if !server.is_empty() => Some(server),
+            _ => None,
+        }
+    }
+
+    /// [`Self::server_address`] for a page that names `shown`: `None` when that is another server than the account's (Seerr).
+    pub fn address_of(&self, shown: &str) -> Option<&str> {
+        self.server_address()
+            .filter(|_| self.server_name() == shown)
+    }
+
     /// The same card with the user's picture address.
     #[must_use]
     pub fn with_picture(self, address: Option<String>) -> Card {
@@ -1041,6 +1214,14 @@ impl Card {
         match self {
             Card::Account { picture, .. } => picture.as_deref(),
             _ => None,
+        }
+    }
+
+    /// The user's name ("Swiftly" when there is none).
+    pub(crate) fn user_name(&self) -> &str {
+        match self {
+            Card::Account { name, .. } => name.as_str(),
+            _ => "Swiftly",
         }
     }
 
@@ -1074,8 +1255,9 @@ pub const BASE_FACTOR: f32 = swiftly_design::look_generated::scale::MAC as f32;
 /// The room the Mac window's title bar holds above the pages (32 pt of safe area, `MacTopRoom`), in layout points: the sidebar's
 /// first row starts here. The page inset is independent of the OS frame.
 pub const TITLE_ROOM: f32 = 32.0 / BASE_FACTOR;
-/// The room under the window strip (Windows, Linux) where the Mac's traffic lights would be: the strip already is the title bar.
-pub const STRIP_TITLE_ROOM: f32 = 4.0;
+/// The room under the window strip (Windows, Linux): the strip is the title bar and holds the window's buttons, so the first row
+/// starts on the line of the top row, 16 under the strip like everything else at the window's edge.
+pub const STRIP_TITLE_ROOM: f32 = EDGE;
 
 thread_local! {
     /// Whether the window strip is up (the shell sets it once per frame; per thread, the one that
@@ -1096,12 +1278,17 @@ pub fn title_room() -> f32 {
         TITLE_ROOM
     }
 }
-/// The centre line of the top row (search field and profile picture), measured on the Catalyst picture: 47.25 pt in the window.
-pub const TOP_CENTER: f32 = 54.0;
-/// Where a root page's first row starts (the title of the first rail), measured on the Catalyst picture: 116.5 pt centre line.
-pub const ROOT_TOP: f32 = 120.4;
+/// The centre line of the top row: [`EDGE`] under the window's edge.
+pub const TOP_CENTER: f32 = EDGE + TOP_FIELD_H / 2.0;
+/// Where a root page's first row starts (the title of the first rail), measured on the Mac's picture of the new top row (0b2198491a):
+/// "Weiterschauen" stands 70 window points under the search field's words, the first picture 145 layout points from the edge.
+pub const ROOT_TOP: f32 = 108.0;
 /// Where the title line of a library page (Filme, Serien, Merkliste) starts.
-pub const LIB_TOP: f32 = 96.0;
+/// Mac: "Filme" 53.5 window points under the search field's words, the posters 160.
+pub const LIB_TOP: f32 = 84.0;
+/// Where the Search page's content starts. Measured on the iPad's picture of the results (the same page frame at scale 1, its top row
+/// 16 lower): the posters stand 92 under the search field.
+pub const SEARCH_TOP: f32 = 100.0;
 
 /// What the interface draws at on top of the OS scale factor: [`BASE_FACTOR`] times the chosen size ([`ui_factor`]).
 pub fn render_factor() -> f32 {
@@ -1146,18 +1333,24 @@ thread_local! {
     static TOGETHER_OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static REPORT_OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DELETES: std::cell::RefCell<Vec<(String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
-    static PLAYS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static PLAYS: std::cell::RefCell<Vec<(String, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
     static DELETE_OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A tile menu's "Abspielen" was picked for title `id`: the suite starts it from the saved position, a series with the
 /// episode that is next.
 pub fn request_play(id: &str) {
-    PLAYS.with(|p| p.borrow_mut().push(id.to_owned()));
+    PLAYS.with(|p| p.borrow_mut().push((id.to_owned(), -1.0)));
 }
 
-/// The titles whose "Abspielen" was picked since the last call, oldest first.
-pub fn take_play_requests() -> Vec<String> {
+/// "Von vorn" of a tile menu was picked for title `id`: the suite starts it at its beginning.
+pub fn request_play_from_start(id: &str) {
+    PLAYS.with(|p| p.borrow_mut().push((id.to_owned(), 0.0)));
+}
+
+/// The titles whose "Abspielen" or "Von vorn" was picked since the last call, oldest first, each with the second it starts
+/// at (negative: the saved position).
+pub fn take_play_requests() -> Vec<(String, f64)> {
     PLAYS.with(|p| std::mem::take(&mut *p.borrow_mut()))
 }
 
@@ -1272,8 +1465,7 @@ pub fn list_changes() -> u64 {
     LIST_CHANGES.with(std::cell::Cell::get)
 }
 
-/// The app tells the sidebars that the Downloads page is in front: on the Mac Downloads is a section of its own without
-/// a row, so no row is the active one, the tab behind it neither.
+/// The app tells the sidebars that the Downloads page is in front: its row is the active one, the tab behind it is not.
 pub fn set_downloads_front(on: bool) {
     DOWNLOADS_FRONT.with(|d| d.set(on));
 }
@@ -1284,8 +1476,8 @@ pub fn set_settings_front(on: bool) {
     SETTINGS_FRONT.with(|d| d.set(on));
 }
 
-/// The app tells the sidebars whether the Merkliste is shown and whether Downloads are on (their list opens from the
-/// profile and with its shortcut), each by its setting
+/// The app tells the sidebars whether the Merkliste is shown and whether Downloads have a row: switched on, and the account
+/// may load. The list also opens from the profile, there by its setting alone
 /// (`Region.mineGroup(downloads:watchlist:)`).
 pub fn set_mine(watchlist: bool, downloads: bool) {
     MINE.with(|m| m.set((watchlist, downloads, m.get().2)));
@@ -1422,7 +1614,7 @@ pub fn settings_front() -> bool {
     SETTINGS_FRONT.with(|d| d.get())
 }
 
-/// Whether the Downloads page is in front (the sidebar highlights no row).
+/// Whether the Downloads page is in front (the sidebar highlights its row).
 pub fn downloads_front() -> bool {
     DOWNLOADS_FRONT.with(|d| d.get())
 }
@@ -1435,6 +1627,8 @@ pub fn note_tap(a: &Action) {
         GO.with(|g| g.set(Some(Go::Live)));
     } else if *a == Action::from("go:requests") {
         GO.with(|g| g.set(Some(Go::Requests)));
+    } else if *a == Action::from("go:downloads") {
+        GO.with(|g| g.set(Some(Go::Downloads)));
     } else if let Some(i) =
         (0..BOOKMARKS_SHOWN).find(|i| *a == Action::from(format!("go:bm:{i}").as_str()))
     {
@@ -1465,6 +1659,15 @@ pub fn take_go() -> Option<Go> {
 /// entrance again (it went dark for a moment on a right click).
 #[must_use]
 pub fn over(page: Node, top: Option<Node>, align: Alignment) -> Node {
+    page.overlay(
+        top.map_or_else(|| Node::fixed(0.0, 0.0), Node::over_window),
+        align,
+    )
+}
+
+/// [`over`] for a part of the page itself (a page over a page, a pill): the window's top row stays above it.
+#[must_use]
+pub(crate) fn lay(page: Node, top: Option<Node>, align: Alignment) -> Node {
     page.overlay(top.unwrap_or_else(|| Node::fixed(0.0, 0.0)), align)
 }
 
@@ -1482,20 +1685,23 @@ pub fn device_menu(devices: &[(String, String)], prefix: &str) -> Vec<MenuEntry>
         .collect()
 }
 
-/// The rows of a tile menu; row `i` reports the action `"{prefix}{i}"`. No shortcuts and no red row, as in
-/// `Shared/TileMenu.swift`.
+/// The rows of a tile menu; row `i` reports the action `"{prefix}{i}"`. No shortcuts, as in `Shared/TileMenu.swift`; only
+/// "Download entfernen" is red.
 pub fn tile_rows(entries: &[Entry], tile: &Tile, host: &TCx, prefix: &str) -> Vec<MenuEntry> {
     entries
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            MenuEntry::Item(
-                MenuItem::new(
-                    Action::from(format!("{prefix}{i}").as_str()),
-                    tile_menu::label(e, host, Some(tile)),
-                )
-                .icon(tile_menu::icon(e, host)),
+            let row = MenuItem::new(
+                Action::from(format!("{prefix}{i}").as_str()),
+                tile_menu::label(e, host, Some(tile)),
             )
+            .icon(tile_menu::icon(e, host));
+            MenuEntry::Item(if *e == Entry::Unload {
+                row.destructive()
+            } else {
+                row
+            })
         })
         .collect()
 }
@@ -1619,6 +1825,15 @@ mod card_tests {
                 picture: None,
             }
         );
+    }
+
+    #[test]
+    fn a_page_finds_the_whole_address_of_its_own_server_only() {
+        let card = Card::account("demo", "http://nas.test:8097/base/");
+        assert_eq!(card.address_of("nas.test"), Some("nas.test:8097/base"));
+        assert_eq!(card.address_of("seerr.test"), None);
+        assert_eq!(Card::Demo.address_of(&Card::Demo.server_name()), None);
+        assert_eq!(Card::Hidden.address_of(&Card::Hidden.server_name()), None);
     }
 
     #[test]

@@ -160,6 +160,9 @@ fn raw_values_of_options() {
         s.store().get_string("pufferstufe").as_deref(),
         Some("schlecht")
     );
+    s.set(&keys::PUFFERSTUFE, "sehrSchlecht".to_owned())
+        .unwrap();
+    assert_eq!(s.buffer_level(), BufferLevel::VeryBad);
     s.set(&keys::PUFFERSTUFE, "kaputt".to_owned()).unwrap();
     assert_eq!(s.buffer_level(), BufferLevel::Normal);
 }
@@ -177,6 +180,25 @@ fn subtitle_auto_migration_runs_once() {
     let t = mem();
     assert!(t.migrate_subtitle_auto().unwrap());
     assert!(t.get(&keys::UT_AUTO_NACHGEZOGEN));
+}
+
+#[test]
+fn automatic_subtitles_are_off_without_a_choice_only_for_who_came_along() {
+    let s = Settings::new(MemoryStore::new());
+    s.set(&keys::UT_AUTO_AUS_FUER, vec!["a|u1".into()]).unwrap();
+    assert!(!s.get(&keys::UT_AUTO));
+    assert!(!s.is_set(&keys::UT_AUTO));
+    assert!(ENTRIES.iter().all(|e| e.name != "utAutoAusFuer"));
+    for (who, on) in [("a|u2", true), ("a|u1", false)] {
+        s.store()
+            .set("profileSlotsOwner", Value::Str(who.into()))
+            .unwrap();
+        assert_eq!(s.get(&keys::UT_AUTO), on, "{who}");
+    }
+    s.set(&keys::UT_AUTO, true).unwrap();
+    assert!(s.get(&keys::UT_AUTO), "a choice goes before it");
+    s.reset_all().unwrap();
+    assert!(s.get(&keys::UT_AUTO), "back to the app's default");
 }
 
 #[test]
@@ -247,6 +269,7 @@ fn every_key_name_is_documented_in_the_apple_notes() {
         "startReihenfolge",
         "seerrArrivalHint",
         "seerrRequestsRail",
+        "utAutoAusFuer",
         "seerrArrivalDismissed",
         "seerrServer",
         "droppedneedleServer",

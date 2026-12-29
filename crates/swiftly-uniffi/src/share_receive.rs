@@ -1,5 +1,6 @@
 //! "Ich bin schon Unterstützer" for the host: this device shows a code and gets the support from another one. Only in
-//! builds with the feature `share-receive` (Android); the Apple core does not contain it.
+//! builds with the feature `share-receive` (Android) or `share-mac` (the Mac app outside the App Store); the core of the App
+//! Store does not contain it.
 
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use swiftly_licence::key::Plan;
 use swiftly_licence::receive::{ReceiveState, Receiver};
 use swiftly_licence::standing::Standing;
 use swiftly_licence::target;
-use swiftly_licence::wire::Problem;
+use swiftly_licence::wire::{Asker, AskingApp, Problem};
 use swiftly_runtime::clock::SystemClock;
 
 use crate::accounts::SecretsAdapter;
@@ -43,6 +44,7 @@ pub enum ReceivedSupport {
     /// Colours and app icons are open.
     Active {
         monthly: bool,
+        yearly: bool,
         /// The purchase day, Unix seconds.
         since: f64,
     },
@@ -94,7 +96,7 @@ impl Core {
         let service = service(self.transport_handle().foreign().clone())?;
         // The one of this app, in whatever language it is asked for.
         let receiver = self.support_receiver.get(&address, || {
-            Some(Receiver::new(
+            let receiver = Receiver::new(
                 service,
                 secrets,
                 device.into(),
@@ -102,7 +104,12 @@ impl Core {
                 target::trust(),
                 Arc::new(SystemClock::new()),
                 Arc::new(CoreTimer),
-            ))
+            );
+            Some(receiver.asking(Asker {
+                app: AskingApp::Player,
+                // From the website: no store brings this app a purchase by itself.
+                from_store: !cfg!(any(feature = "share-web", feature = "share-mac")),
+            }))
         });
         Ok(Arc::new(ReceiveModel {
             receiver: receiver.ok_or_else(|| CoreError::Failed {
@@ -141,6 +148,7 @@ impl ReceiveModel {
             support: match standing {
                 Standing::Active { plan, since, .. } => ReceivedSupport::Active {
                     monthly: plan == Plan::Monthly,
+                    yearly: plan == Plan::Yearly,
                     since: since as f64,
                 },
                 Standing::Lapsed { why, .. } => ReceivedSupport::Ended {
@@ -174,10 +182,11 @@ impl ReceiveModel {
         Ok(self.step(self.receiver.open().await))
     }
 
-    /// Waits until the code on screen is confirmed, runs out or is closed.
+    /// Waits until the code on screen is confirmed or closed. A code that ran out is replaced by a new one, which this
+    /// answers with: call it again for as long as it says `Showing`.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn wait(&self) -> Result<ReceiveStep, CoreError> {
-        Ok(self.step(self.receiver.wait().await))
+        Ok(self.step(self.receiver.wait_or_renew().await))
     }
 
     /// Seconds left for the code on screen; nothing without a code.

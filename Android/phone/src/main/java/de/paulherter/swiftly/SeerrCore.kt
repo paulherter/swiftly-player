@@ -29,6 +29,7 @@ import de.paulherter.swiftly.rustcore.SeerrDiscoverRails
 import de.paulherter.swiftly.rustcore.SeerrHub
 import de.paulherter.swiftly.rustcore.SeerrLibrary
 import de.paulherter.swiftly.rustcore.SeerrListsScreen
+import de.paulherter.swiftly.rustcore.ServerKind as MediaServerKind
 import de.paulherter.swiftly.rustcore.SeerrRequestRow
 import de.paulherter.swiftly.rustcore.SeerrRequestsInfo
 import de.paulherter.swiftly.rustcore.SeerrSeasonRowInfo
@@ -57,7 +58,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The shared core's Seerr screens over the stored connection (`SeerrModel.hub` on Apple): one hub per stored
+ * The shared core's Seerr screens over the connection in use (`SeerrModel.hub` on Apple): one hub per
  * access, the screens share it. Everything here is the core's: the words, the quota, the states. The host only
  * keeps the stored access and answers the two library questions ([AndroidSeerrLibrary]).
  * Call from a background thread: the first call builds the core.
@@ -69,9 +70,11 @@ class SeerrScreens(private val app: SwiftlyApplication) {
     val library = AndroidSeerrLibrary(app)
 
     @Synchronized private fun renew() {
-        val now = app.seerrStored()
+        val now = app.seerrAccess()
         if (hubValue != null && now == access) return
         access = now
+        // Before the hub exists: a Seerr address typed next to a Plex server may be the Engine of another account.
+        app.rk.core().seerrNoteEngines(app.seerrEngines())
         val connection = now?.let { connectionOf(it) }
         val model = connection?.let { app.rk.core().seerrModel(it, null) }
         val hub = SeerrHub(model, Texts.language, library)
@@ -82,7 +85,19 @@ class SeerrScreens(private val app: SwiftlyApplication) {
     /** For everything that asks Seerr: waits while the start still decides about the move to https ([SeerrStartGate]). */
     suspend fun ready(): SeerrScreens { app.seerrStart.await(); return this }
 
-    fun hub(): SeerrHub { renew(); return hubValue!! }
+    fun hub(): SeerrHub { renew(); return hubValue!!.also(::tellMediaServer) }
+
+    /** Which media server the account is on: the core offers "Vom Server löschen" by it. Told on every use of the hub, since a server stored as Jellyfin may be recognised as an Engine later. */
+    private fun tellMediaServer(hub: SeerrHub) {
+        val kind = when {
+            app.seerrAtEngine() -> MediaServerKind.SWIFTLY
+            app.kind() == ServerKind.Plex.raw -> MediaServerKind.PLEX
+            app.kind() == "emby" -> MediaServerKind.EMBY
+            else -> MediaServerKind.JELLYFIN
+        }
+        val address = app.rk.account()?.baseUrl ?: app.seerrServer()
+        if (address.isNotEmpty()) hub.setMediaServer(address, kind)
+    }
     fun lists(): SeerrListsScreen { renew(); return listsValue!! }
     fun title(art: String, tmdb: Long) = SeerrTitleScreen(hub(), art, tmdb)
 
@@ -111,9 +126,10 @@ class AndroidSeerrLibrary(private val app: SwiftlyApplication) : SeerrLibrary {
 
     private fun call(method: String, path: String): JSONObject? {
         val s = session() ?: return null
-        val c = java.net.URL(s.optString("serverURL").trimEnd('/') + path).openConnection() as java.net.HttpURLConnection
-        c.requestMethod = method; c.connectTimeout = 8000; c.readTimeout = 8000
-        c.setRequestProperty("Authorization", serverAuthorization(s.optString("accessToken"), app.store.devicesIdentifier().lowercase(), android.os.Build.MODEL, SwiftlyApplication.BuildConfigVersion)); c.setRequestProperty("Accept", "application/json")
+        val address = s.optString("serverURL").trimEnd('/') + path
+        val signIn = serverAuthorization(s.optString("accessToken"), app.store.devicesIdentifier().lowercase(), android.os.Build.MODEL, SwiftlyApplication.BuildConfigVersion)
+        val c = de.paulherter.swiftly.rustcore.host.RedirectWay.open(address, mapOf("Authorization" to signIn, "Accept" to "application/json"),
+            method, own = ownHeadersFields(address)) { it.connectTimeout = 8000; it.readTimeout = 8000 }
         return try { if (c.responseCode in 200..299) (if (method == "GET") JSONObject(c.inputStream.bufferedReader().readText()) else JSONObject()) else null } finally { c.disconnect() }
     }
 
@@ -482,7 +498,7 @@ fun ColumnScope.SeerrSeasonPicker(rows: List<SeerrSeasonRowInfo>, library: List<
         rows.forEach { r ->
             val own = if (r.onServer) library.firstOrNull { it.number?.toLong() == r.number } else null
             if (own != null) {
-                de.paulherter.swiftly.design.parts.SwiftlyRow(de.paulherter.swiftly.design.parts.SwiftlyRowMode.ListEntry, seasonLabel(own.name), // the page tab's name (iOS passes it as a localised key)
+                de.paulherter.swiftly.design.parts.SwiftlyRow(de.paulherter.swiftly.design.parts.SwiftlyRowMode.ListEntry, own.name, // the page tab's name
                     selected = own.id == selected, size = de.paulherter.swiftly.design.parts.sheetRowSize(), look = de.paulherter.swiftly.design.parts.LocalSwiftlySheetLook.current.rowLook, action = { select(own.id) })
             } else {
                 de.paulherter.swiftly.design.parts.SwiftlyRow(de.paulherter.swiftly.design.parts.SwiftlyRowMode.ListEntry, r.title,

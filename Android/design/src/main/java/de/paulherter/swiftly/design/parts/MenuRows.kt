@@ -110,6 +110,10 @@ private fun MenuGlyph(name: String, size: Float?, token: TypeToken = SwiftlyToke
     DrawGlyph(look.icon(name, size), (size ?: token.size).dp, tint)
 }
 
+/** The words and the glyph of a row that is on or chosen stand in the accent. */
+@Composable
+private fun menuInk(lit: Boolean): Color = if (lit) LocalSwiftlyMenuLook.current.accent else SwiftlyTokens.Colors.textOnGlass.color
+
 @Composable
 private fun MenuSpin(diameter: Float) {
     SwiftlySpinner(color = LocalSwiftlyMenuLook.current.accent, diameter = diameter)
@@ -175,13 +179,14 @@ internal fun MenuButton(
 }
 
 @Composable
-private fun MenuValueRow(label: String, value: String?, enabled: Boolean, loading: Boolean, id: String, action: () -> Unit) {
+private fun MenuValueRow(symbol: String?, label: String, value: String?, enabled: Boolean, loading: Boolean, id: String, action: () -> Unit) {
     val row = LocalSwiftlyMenuRowHeight.current
     MenuButton(action, Modifier.fillMaxWidth(), id, enabled, clickable = enabled && !loading) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = SwiftlyMenuMetric.pad.dp).heightIn(min = row.dp),
             horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (symbol != null) Box(Modifier.width(SwiftlyPartsTheme.menuCheckSlot.dp), contentAlignment = Alignment.Center) { MenuGlyph(symbol, 15f) }
             // The label keeps its width; a long value gives way first.
             MenuText(label)
             Flex()
@@ -198,8 +203,9 @@ private fun MenuValueRow(label: String, value: String?, enabled: Boolean, loadin
 }
 
 @Composable
-private fun MenuCheckRow(label: String, detail: String?, selected: Boolean, loading: Boolean, enabled: Boolean, id: String, action: () -> Unit) {
+private fun MenuCheckRow(label: String, detail: String?, selected: Boolean, loading: Boolean, enabled: Boolean, id: String, lit: Boolean = false, action: () -> Unit) {
     val row = LocalSwiftlyMenuRowHeight.current
+    val ink = menuInk(lit)
     val check by animateFloatAsState(if (selected) 1f else 0f, motion(SwiftlyMotion.Role.Toggle), label = "menuCheck")
     MenuButton(action, Modifier.fillMaxWidth(), id, enabled, clickable = enabled && !loading, selected = selected) {
         Row(
@@ -209,10 +215,10 @@ private fun MenuCheckRow(label: String, detail: String?, selected: Boolean, load
             // The slot keeps its width, so the label never moves; a ring replaces the check while it switches.
             Box(Modifier.width(SwiftlyPartsTheme.menuCheckSlot.dp).clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
                 if (loading) MenuSpin(SwiftlyPartsTheme.spinnerSmall)
-                else Box(Modifier.alpha(check)) { MenuGlyph("checkmark", 14f, SwiftlyTokens.TypeScale.labelActionSmall) }
+                else Box(Modifier.alpha(check)) { MenuGlyph("checkmark", 14f, SwiftlyTokens.TypeScale.labelActionSmall, ink) }
             }
             // A long name from the file takes a second line before it is cut.
-            MenuText(label, Modifier.weight(1f, fill = false), lines = 2)
+            MenuText(label, Modifier.weight(1f, fill = false), color = ink, lines = 2)
             Flex()
             if (detail != null) MenuText(detail, Modifier, SwiftlyTokens.TypeScale.captionDefault, SwiftlyTokens.Colors.textTertiary.color)
         }
@@ -388,7 +394,8 @@ private fun MenuFooterRow(buttons: List<SwiftlyMenuFooterButton>, act: (SwiftlyM
 }
 
 @Composable
-private fun MenuDeviceRow(name: String, kind: String, symbol: String, loading: Boolean, enabled: Boolean, id: String, action: () -> Unit) {
+private fun MenuDeviceRow(name: String, kind: String, symbol: String, loading: Boolean, enabled: Boolean, id: String, lit: Boolean = false, action: () -> Unit) {
+    val ink = menuInk(lit)
     val row = LocalSwiftlyMenuRowHeight.current
     val look = LocalSwiftlyMenuLook.current
     MenuButton(action, Modifier.fillMaxWidth(), id, enabled, clickable = enabled && !loading) {
@@ -397,9 +404,9 @@ private fun MenuDeviceRow(name: String, kind: String, symbol: String, loading: B
             horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.width(SwiftlyPartsTheme.menuDeviceSlot.dp), contentAlignment = Alignment.Center) {
-                if (loading) MenuSpin(SwiftlyPartsTheme.spinner - 2) else MenuGlyph(symbol, 17f, SwiftlyTokens.TypeScale.labelField)
+                if (loading) MenuSpin(SwiftlyPartsTheme.spinner - 2) else MenuGlyph(symbol, 17f, SwiftlyTokens.TypeScale.labelField, ink)
             }
-            MenuText(name)
+            MenuText(name, color = ink)
             Flex()
             MenuText(if (loading) look.connecting else kind, Modifier, SwiftlyTokens.TypeScale.captionDefault, SwiftlyTokens.Colors.textTertiary.color)
         }
@@ -465,15 +472,17 @@ private fun MenuSegments(spec: SwiftlyMenuSegmentsSpec, act: (SwiftlyMenuAction)
 private fun MenuRowsView(rows: List<SwiftlyMenuRowSpec>, act: (SwiftlyMenuAction) -> Unit, startsAt: String? = null, placed: (Float, Int) -> Unit = { _, _ -> }) {
     val unit = LocalSwiftlyMenuRowHeight.current
     val look = LocalSwiftlyMenuLook.current
+    val lit = LocalSwiftlyMenuLit.current
+    val symbols = LocalSwiftlyMenuSymbols.current
     for (row in rows) androidx.compose.runtime.key(row.id) {
         when (row) {
-            is SwiftlyMenuRowSpec.Value -> MenuValueRow(row.label, row.value, row.enabled, row.loading, row.id) { act(SwiftlyMenuAction.Select(row.id)) }
+            is SwiftlyMenuRowSpec.Value -> MenuValueRow(symbols[row.id], row.label, row.value, row.enabled, row.loading, row.id) { act(SwiftlyMenuAction.Select(row.id)) }
             is SwiftlyMenuRowSpec.Check -> Box(if (row.id == startsAt) Modifier.onPlaced { placed(it.positionInParent().y, it.size.height) } else Modifier) {
-                MenuCheckRow(row.label, row.detail, row.selected, row.loading, row.enabled, row.id) { act(SwiftlyMenuAction.Select(row.id)) }
+                MenuCheckRow(row.label, row.detail, row.selected, row.loading, row.enabled, row.id, row.id in lit) { act(SwiftlyMenuAction.Select(row.id)) }
             }
             is SwiftlyMenuRowSpec.Toggle -> MenuSwitchRow(row.label, row.isOn, row.id) { act(SwiftlyMenuAction.Toggle(row.id, it)) }
             is SwiftlyMenuRowSpec.Capsules -> MenuCapsuleRow(row.caption, row.items, row.selected, row.compact) { act(SwiftlyMenuAction.Capsule(row.id, it)) }
-            is SwiftlyMenuRowSpec.Device -> MenuDeviceRow(row.name, row.kind, row.symbol, row.loading, row.enabled, row.id) { act(SwiftlyMenuAction.Select(row.id)) }
+            is SwiftlyMenuRowSpec.Device -> MenuDeviceRow(row.name, row.kind, row.symbol, row.loading, row.enabled, row.id, row.id in lit) { act(SwiftlyMenuAction.Select(row.id)) }
             is SwiftlyMenuRowSpec.Person -> Row(
                 Modifier.fillMaxWidth().padding(horizontal = SwiftlyMenuMetric.pad.dp).height(unit.dp).semantics(mergeDescendants = true) { },
                 horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp), verticalAlignment = Alignment.CenterVertically,
@@ -487,8 +496,8 @@ private fun MenuRowsView(rows: List<SwiftlyMenuRowSpec>, act: (SwiftlyMenuAction
                     Modifier.fillMaxWidth().padding(horizontal = SwiftlyMenuMetric.pad.dp).height(unit.dp),
                     horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp), verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (row.symbol != null) Box(Modifier.width(SwiftlyPartsTheme.menuCheckSlot.dp), contentAlignment = Alignment.Center) { MenuGlyph(row.symbol, 15f) }
-                    MenuText(row.label, color = if (row.destructive) SwiftlyTokens.Colors.stateWarning.color else SwiftlyTokens.Colors.textOnGlass.color)
+                    if (row.symbol != null) Box(Modifier.width(SwiftlyPartsTheme.menuCheckSlot.dp), contentAlignment = Alignment.Center) { MenuGlyph(row.symbol, 15f, tint = if (row.id in lit) look.accent else LocalContentColor.current) }
+                    MenuText(row.label, color = if (row.destructive) SwiftlyTokens.Colors.stateWarning.color else menuInk(row.id in lit))
                     Flex()
                 }
             }

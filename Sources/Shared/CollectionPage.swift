@@ -208,6 +208,7 @@ struct CollectionView: View {
             if clamped != offset { offset = clamped }
             titleTravel.setDown($0, until: SwiftlyHeaderTheme.stackedTravel)
         }
+        .pointerCalm()
         // Not moved sideways (``ScrollJump/anchor(index:columns:leading:trailing:usable:spacing:)``).
         .onChange(of: jump) { _, new in
             guard let new, let index = state.items.firstIndex(where: { $0.id == new.id }) else { return }
@@ -472,7 +473,11 @@ struct CollectionRail: View {
                                     .foregroundStyle(Theme.font)
                             }
                             Text(verbatim: rail.collection.item.name)
+                                #if os(tvOS)
                                 .font(Theme.body)
+                                #else
+                                .growing(15)
+                                #endif
                                 .foregroundStyle(Theme.fontQuiet)
                                 .lineLimit(1)
                         }
@@ -486,7 +491,8 @@ struct CollectionRail: View {
                     #endif
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: Theme.tileSpacing) {
+                        // Lazy: a collection can hold thousands; built at once, 2,000 posters froze the page for minutes.
+                        LazyHStack(spacing: Theme.tileSpacing) {
                             ForEach(rail.title) { other in
                                 TitleLink(other) {
                                     SwiftlyTile(model: model, item: other)
@@ -499,6 +505,7 @@ struct CollectionRail: View {
                     }
                     // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
                     .swiftlyRailHoverRoom()
+                    .railPaging(.ownPosters)
                 }
                 .padding(.top, Theme.railsSpacing)
             }

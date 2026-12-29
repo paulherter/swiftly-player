@@ -1,6 +1,10 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.rustcore.PlayerFailure
+import de.paulherter.swiftly.rustcore.playerStartFailure
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The order in which the player tries things when a decoder fails (#94: silent AC-3 in an MKV). */
@@ -39,4 +43,29 @@ class DecoderChainTest {
     }
 
     @Test fun nothingStartsWhileAnotherSwitchRuns() = assertEquals(ErrorStep.GiveUp, step(sound, switching = true))
+
+    /** A picture this device cannot decode and the server does not convert: both pages say that, none of them blames the connection. */
+    @Test fun aRefusedPictureIsNamedOnBothErrorPages() {
+        val words = PlayerFailure("Verbindung unterbrochen", "Prüf die Verbindung und versuch es noch einmal.", "Erneut versuchen", "Schließen")
+        assertEquals(words, playerFailureWords(words, refused = false))
+        val said = playerFailureWords(words, refused = true)
+        assertEquals(playerStartFailure().header, said.header)
+        assertEquals("Dieses Videoformat wird auf diesem Gerät nicht unterstützt.", said.text)
+        assertEquals(listOf(words.primary, words.quiet), listOf(said.primary, said.quiet))
+    }
+
+    /** A conversion that loses its connection is told as that, one the device refuses too stays a format. */
+    @Test fun onlyARefusedPictureIsTheFormat() {
+        assertTrue(pictureRefused(picture))
+        assertFalse(pictureRefused(sound))
+        assertFalse(pictureRefused(network))
+        assertFalse(pictureRefused(null))
+    }
+
+    /** "Erneut versuchen" that is refused at once still shows the loader first. */
+    @Test fun aRetryRefusedAtOnceShowsTheLoaderFirst() {
+        assertEquals(RETRY_LOADER_MS - 60, retryLoaderLeft(1_000, 1_060))
+        assertEquals(0L, retryLoaderLeft(1_000, 1_000 + RETRY_LOADER_MS))
+        assertEquals(0L, retryLoaderLeft(1_000, 60_000))
+    }
 }

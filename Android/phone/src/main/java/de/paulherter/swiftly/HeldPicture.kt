@@ -20,24 +20,30 @@ internal object HeldPicture {
         return runBlocking { settle(address) }?.takeIf { !isHeld(it) } ?: throw IOException("the server did not prove itself")
     }
 
-    private val token = Regex("(?<=[?&])X-Plex-Token=[^&#]*&?")
+    private val token = Regex("(?<=[?&])(?:X-Plex-Token|X-Emby-Token|X-MediaBrowser-Token|api_?key)=[^&#]*&?", RegexOption.IGNORE_CASE)
+    private val tagged = Regex("[?&]tag=[^&#]", RegexOption.IGNORE_CASE)
+    private fun mark(address: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(address.toByteArray())
+        .take(8).joinToString("") { "%02x".format(it) }
     private val dated = Regex("[?&]url=[^&#]*(/|%2F)\\d{9,}(?=[&#]|$)", RegexOption.IGNORE_CASE)
 
     /**
-     * The name of a Plex picture in Coil's memory and on disk, `null` for any other. Without the token; and without the server's address
-     * when the path names the picture's date, so a picture is found at every address of the server and a new one is noticed.
+     * The name in Coil's memory and on disk of a picture whose address carries a token, `null` for any other. Without the token; for Plex
+     * also without the server's address when the path names the picture's date, so a picture is found at every address of the server and
+     * a new one is noticed. Jellyfin and Emby name a picture's version in `tag`; one without it (a person's) keeps a mark that changes
+     * with the sign-in, so an old picture does not stay for good.
      */
     fun name(address: String): String? {
-        if ("X-Plex-Token=" !in address) return null
+        if (!token.containsMatchIn(address)) return null
         val bare = address.replace(token, "")
-        return if (dated.containsMatchIn(bare)) "plex:/" + bare.substringAfter("://").substringAfter('/') else bare
+        if ("X-Plex-Token=" !in address && !tagged.containsMatchIn(address)) return bare + "#" + mark(address)
+        return if ("X-Plex-Token=" in address && dated.containsMatchIn(bare)) "plex:/" + bare.substringAfter("://").substringAfter('/') else bare
     }
 
     /** Under which name the memory holds the picture of [address], for a stand-in: Coil looks that up before [PictureName] runs. */
     fun memoryName(address: String): String = name(address) ?: address
 }
 
-/** Names Plex pictures by [HeldPicture.name]; Coil's own name is the whole address, with the token. */
+/** Names pictures by [HeldPicture.name]; Coil's own name is the whole address, with the token. */
 internal object PictureName : Interceptor {
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
         val request = chain.request
@@ -46,6 +52,12 @@ internal object PictureName : Interceptor {
         val own = request.memoryCacheKey?.let { HeldPicture.name(it) ?: it }
         return chain.withRequest(request.newBuilder().memoryCacheKey(own ?: name).diskCacheKey(name).build()).proceed()
     }
+}
+
+/** Coil keeps the headers of an answer next to its picture: a session a service in front of the server hands out is none of it. */
+internal object PictureWithoutCookie : okhttp3.Interceptor {
+    override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response =
+        chain.proceed(chain.request()).let { if (it.header("Set-Cookie") == null) it else it.newBuilder().removeHeader("Set-Cookie").build() }
 }
 
 /** Gives a fetch its real address. On OkHttp's own thread, so waiting holds up nothing on screen. */

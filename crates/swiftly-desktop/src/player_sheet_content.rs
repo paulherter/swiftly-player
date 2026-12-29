@@ -232,7 +232,7 @@ fn row(c: &Ctx<'_>, it: &Item, hl: Option<usize>, picked: bool, width: f32) -> N
         ),
         Item::Hint(t) => {
             let style = swiftly_design::TextStyle {
-                size: 12.0,
+                size: swiftly_design::tokens_generated::desktop::TEXT_CAPTION_SMALL.size,
                 weight: 400,
                 ..base()
             };
@@ -286,7 +286,7 @@ fn episode_duration(
 }
 
 /// `Radius.tileWide` of the episode and chapter tiles, and `playerTileNowInk` on the "Läuft" mark.
-const TILE_RADIUS: f32 = 20.0;
+const TILE_RADIUS: f32 = swiftly_ui::corner::TILE_WIDE;
 const NOW_INK: swiftly_design::Colour = swiftly_design::Colour {
     r: 17.0 / 255.0,
     g: 17.0 / 255.0,
@@ -627,7 +627,7 @@ pub(super) fn strip(c: &Ctx<'_>, pm: &Pm, page: &Page) -> (Node, Node) {
             c.cx,
             text,
             swiftly_design::TextStyle {
-                size: 15.0,
+                size: swiftly_design::tokens_generated::touch::TEXT_LABEL_CONTROL.size,
                 weight: 500,
                 ..base()
             },

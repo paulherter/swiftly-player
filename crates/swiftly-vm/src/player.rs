@@ -20,8 +20,6 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use std::collections::HashMap;
-
 use swiftly_jellyfin::{PlayMethod, ReportPlan, TrackIndices};
 use swiftly_livetv::{ChannelId, LiveLostCause, SeekInfo};
 use swiftly_playback::decoder_choice::AudioOutputMode;
@@ -213,9 +211,11 @@ pub enum PlayerIntent {
     ScrubEnd(f64),
     /// Tap on the picture.
     ToggleControls,
-    /// Any activity that keeps the controls up (click, key, button): it cancels a running "Next episode" card.
+    /// Any activity that keeps the controls up (click, key, button): it cancels a running "Next episode" card, unless the
+    /// card waits for the controls ([`PlayerVm::set_card_waits_controls`]).
     WakeControls,
-    /// Pointer movement that brings the controls up (`controlsShow(through: .beside)`): the card keeps running.
+    /// Pointer movement that brings the controls up (`controlsShow(through: .beside)`): the card keeps running, unless it
+    /// waits for the controls.
     WakeControlsBeside,
     /// Opens or closes a panel.
     Layer(Option<PlayerLayer>),
@@ -1056,6 +1056,18 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     /// its coarse form.
     pub fn stage(&self) -> PlayerStage {
         self.lock().stage
+    }
+
+    /// The next-episode card gives way to open controls, however they opened: a button takes its place, the countdown waits,
+    /// and the card comes back when they close. Off for every shell that does not ask for it: there the controls the user
+    /// opens cancel the card.
+    pub fn set_card_waits_controls(&self, on: bool) {
+        self.lock().layer.card_waits_controls = on;
+    }
+
+    /// The next-episode card has given way to the open controls right now.
+    pub fn card_waits(&self) -> bool {
+        self.lock().layer.card_waits()
     }
 
     /// The next-episode card's state (hidden, offered, zooming, switching, dismissed).
@@ -1997,11 +2009,12 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         if l.controls && l.hide_at.is_some() && !l.snap.first_image_present && l.error.is_none() {
             l.hide_at = Some(now + CONTROLS_HIDE);
         }
-        // Controls fade out: only while playing, not while scrubbing or with a panel open.
+        // Controls fade out: only while playing, not while scrubbing or with a panel open. After the end of a title too when
+        // the next-episode card waits behind them, or the hand-over would wait forever.
         if l.controls
             && let Some(at) = l.hide_at
             && now >= at
-            && l.snap.running
+            && (l.snap.running || (l.layer.card_waits() && Self::at_the_end(l)))
             && !l.at_push
             && l.open_layer.is_none()
         {
@@ -2076,8 +2089,12 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             return false;
         }
         if l.layer.card_counts() {
-            // Under controls the user opened the countdown stands.
-            return matches!(l.layer.display(), OfferingPresentation::Card { .. });
+            // Under controls the user opened the countdown stands; a waiting card comes back when they fade out.
+            return matches!(l.layer.display(), OfferingPresentation::Card { .. })
+                || (l.layer.card_waits()
+                    && l.controls
+                    && l.hide_at.is_some()
+                    && l.open_layer.is_none());
         }
         l.layer.next_at_end_with(l.prefs.next_automatic)
             && d > 60.0
@@ -2248,9 +2265,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         // The store is foreign code: read and write it after the lock is released.
         let (store, title) = (Arc::clone(store), title.clone());
         self.engine.push(Op::Later(Box::new(move || {
-            let mut all: HashMap<String, String> = store.load(key);
-            track_rule::write_choice(&mut all, &title, &choice);
-            store.save(key, &all);
+            store.remember(key, &title, &choice);
         })));
     }
 
@@ -2338,7 +2353,15 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         } else {
             ControlsEvent::Hide { now }
         });
-        l.layer.controls(visible, through);
+        // A card that waits gives way to the pointer's controls too: they lie on the same place.
+        l.layer.controls(
+            visible,
+            if l.layer.card_waits_controls {
+                Opening::Deliberate
+            } else {
+                through
+            },
+        );
     }
 
     /// Play: a stream that broke off opens again where it stopped, not at the beginning.
@@ -3044,6 +3067,14 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         let view = match l.layer.display() {
             // Nothing is offered over the small window (`offering.visible ... !smallWindow`).
             _ if l.state.pip().1 => OfferView::Hidden,
+            // The card has given way to the controls: the plain button stands in for it.
+            OfferingPresentation::Nothing if l.layer.card_waits() && !l.switch.busy() => {
+                OfferView::Button {
+                    label: ButtonOffering::NextEpisode.label(),
+                    next_episode: true,
+                    countdown: None,
+                }
+            }
             OfferingPresentation::Nothing => OfferView::Hidden,
             OfferingPresentation::Button(b) => OfferView::Button {
                 label: b.label(),

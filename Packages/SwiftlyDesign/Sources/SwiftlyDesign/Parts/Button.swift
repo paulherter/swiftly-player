@@ -71,7 +71,7 @@ public struct SwiftlyButtonStyle: ButtonStyle {
     public var open: Bool
     /// Icon mode: a wider (or narrower) fixed width than the height, e.g. the half of a bar capsule.
     public var width: CGFloat?
-    /// Replaces the play triangle of the play mode (a plus for a request).
+    /// Replaces the app's play icon of the play mode (a plus for a request).
     public var glyph: Image?
     public var look: SwiftlyButtonLook
     /// The app's typeface (Onest); `nil` keeps the environment's.
@@ -160,15 +160,16 @@ extension SwiftlyButtonStyle {
         #if os(tvOS)
         // The same corners, one TV step up (the TV radius tokens are the touch ones at the step).
         switch mode {
-        case .play, .primary, .iconColumn: return SwiftlyTokens.TV.Radius.button
-        case .secondary: return SwiftlyTokens.TV.Radius.control
+        case .play, .primary: return SwiftlyTVLook.play
+        case .iconColumn: return SwiftlyTokens.TV.Radius.button
+        case .secondary: return SwiftlyTVLook.button
         case .icon: return stretches ? SwiftlyTokens.TV.Radius.button : SwiftlyTokens.TV.Radius.pill
         case .quiet: return SwiftlyTokens.TV.Radius.small
         }
         #else
         switch mode {
         case .play, .primary: SwiftlyTokens.Radius.button
-        case .secondary: SwiftlyTokens.Radius.control
+        case .secondary: SwiftlyCorner.control
         case .icon: stretches ? SwiftlyTokens.Radius.button : SwiftlyTokens.Radius.pill
         case .quiet: SwiftlyTokens.Radius.small
         case .iconColumn: SwiftlyTokens.Radius.button
@@ -269,7 +270,7 @@ struct SwiftlyButtonBody: View {
     }
 
     /// Apple TV: a grey or bare button takes the white surface when focused (the label turns dark), as every tvOS
-    /// button does; the white play button keeps its fill and lifts instead.
+    /// button does; the play button takes the same white from `surfaceColor`.
     private var tvFocusedSurface: Bool {
         #if os(tvOS)
         focused && enabled && !whiteFilled && mode != .iconColumn
@@ -280,9 +281,11 @@ struct SwiftlyButtonBody: View {
 
     /// Apple TV: a grey button at rest is the shared glass instead (the look of 86fc803dc and of the player's round
     /// buttons); focused it turns white like every tvOS button.
-    private var tvGlass: Bool {
+    private var tvGlass: Bool { tvGlassAtRest && !focused }
+
+    private var tvGlassAtRest: Bool {
         #if os(tvOS)
-        enabled && !focused && !spec.open && (mode == .secondary || (mode == .icon && spec.filled) || fillMode)
+        enabled && !spec.open && (mode == .secondary || (mode == .icon && spec.filled) || fillMode)
         #else
         false
         #endif
@@ -300,14 +303,20 @@ struct SwiftlyButtonBody: View {
     }
 
     private var surfaceColor: Color {
-        if tvFocusedSurface { return SwiftlyPartsTheme.buttonFill }
+        if tvFocusedSurface { return SwiftlyPartsTheme.tvFocusWhite }
         #if os(tvOS)
         // A field of the action row: the lighter surface the iPad shows while its menu is open, here while focused.
         if mode == .iconColumn && focused && enabled { return SwiftlyPartsTheme.tvColumnFocus }
         #endif
         switch mode {
         case .play, .primary:
-            return enabled ? SwiftlyPartsTheme.buttonFill.opacity(SwiftlyButtonStyle.fillOpacity(pressed: pressed, hovering: isHovering))
+            #if os(tvOS)
+            // White only while focused, so it is the TV's one focus white.
+            let fill = SwiftlyPartsTheme.tvFocusWhite
+            #else
+            let fill = SwiftlyPartsTheme.buttonFill
+            #endif
+            return enabled ? fill.opacity(SwiftlyButtonStyle.fillOpacity(pressed: pressed, hovering: isHovering))
                            : spec.look.lockedFill
         case .secondary, .icon:
             if mode == .icon && !spec.filled {
@@ -339,8 +348,7 @@ struct SwiftlyButtonBody: View {
                 if let glyph = spec.glyph {
                     glyph.font(.system(size: glyphSize, weight: .semibold)).accessibilityHidden(true)
                 } else {
-                    SwiftlyPlayGlyph().frame(width: glyphSize * 0.85, height: glyphSize)
-                        .accessibilityHidden(true)
+                    SwiftlyPlayGlyph(height: glyphSize).accessibilityHidden(true)
                 }
                 configuration.label.partText(token).lineLimit(1).minimumScaleFactor(0.8)
             }
@@ -391,12 +399,27 @@ struct SwiftlyButtonBody: View {
         content
             .opacity(SwiftlyButtonStyle.labelOpacity(mode, pressed: pressed, loading: spec.loading))
             .foregroundStyle(labelColor)
+            #if os(tvOS)
+            .animation(nil, value: focused)   // with its surface
+            #endif
             .padding(.horizontal, spec.stretches ? .zero : SwiftlyButtonStyle.horizontalPadding(mode))
             .frame(width: isIcon && !spec.stretches ? (spec.width ?? height) : nil)
             .frame(maxWidth: spec.stretches ? .infinity : nil, minHeight: height)
             .background {
                 ZStack(alignment: .bottom) {
-                    if tvGlass { Color.clear.swiftlyGlass(.knopf, in: shape).transition(.swiftlyFade) } else { shape.fill(surfaceColor) }
+                    #if os(tvOS)
+                    // Glass and white change at once. Cross-faded, the glass brought its rim in over the white one still going.
+                    if tvGlassAtRest {
+                        Group {
+                            // "Abspielen" at rest stands on a page's own picture or colour: the lighter glass.
+                            if fillMode { Color.clear.swiftlyCoverGlass(in: shape) } else { Color.clear.swiftlyGlass(.knopf, in: shape) }
+                        }
+                        .opacity(tvGlass ? 1 : 0)
+                        .animation(nil, value: tvGlass)
+                    }
+                    #else
+                    shape.fill(surfaceColor)
+                    #endif
                     shape.fill(hoverTone)
                     if fillMode, let shown = SwiftlyButtonStyle.shownProgress(spec.progress, enabled: enabled) {
                         Rectangle().fill(SwiftlyPartsTheme.progressTrackOnFill)
@@ -409,6 +432,18 @@ struct SwiftlyButtonBody: View {
                     }
                 }
                 .clipShape(shape)
+                #if os(tvOS)
+                // The one faint shadow of a focused thing (no ring and no growth on the TV: the white surface carries the focus).
+                // On the surface only: on the whole button the see-through white let the words throw one too, and on the glass it
+                // put the blend layers into a group of their own for as long as it faded, which drew them as a bright second rim.
+                .background {
+                    if !tvGlass {
+                        shape.fill(surfaceColor)
+                            .shadow(color: .black.opacity(focused ? SwiftlyPartsTheme.tvLiftShadow : 0), radius: 6, y: 2)
+                            .transition(.identity)
+                    }
+                }
+                #endif
             }
             .overlay {
                 if spec.loading {
@@ -416,10 +451,6 @@ struct SwiftlyButtonBody: View {
                                    diameter: isIcon ? SwiftlyPartsTheme.spinnerSmall : SwiftlyPartsTheme.spinner)
                 }
             }
-            #if os(tvOS)
-            // The one faint shadow of a focused thing (no ring on the TV: the surface and the growth carry the focus).
-            .shadow(color: .black.opacity(focused ? SwiftlyPartsTheme.tvLiftShadow : 0), radius: 6, y: 2)
-            #endif
             .opacity(SwiftlyButtonStyle.wholeOpacity(mode, enabled: enabled, pressed: configuration.isPressed))
             .scaleEffect(SwiftlyMotion.pressScale(SwiftlyButtonStyle.scale(mode, pressed: pressed), pressed: pressed, reduceMotion: reduceMotion) * focusScale)
             .contentShape(shape)
@@ -441,24 +472,23 @@ struct SwiftlyButtonBody: View {
     }
 }
 
-struct SwiftlyPlayTriangle: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        p.closeSubpath()
-        return p
-    }
-}
-
-/// The play triangle with softened corners, in the label colour.
+/// The app's play icon in the label colour, `height` points tall as drawn (not as a font size) and framed by its drawn
+/// edges, so the gap to the label is the gap one sees. There is no stand-in: a target that builds the button must carry
+/// the app's icons (`Werkzeuge/lint-project-targets.py` checks it).
 struct SwiftlyPlayGlyph: View {
+    static let asset = "icon.play.fill"
+    /// The drawn shape per point of font size, from the symbol's own path: height, width, and how far its middle sits
+    /// right of the middle between the symbol's margins.
+    private static let drawn = (height: 0.923, width: 0.835, shift: 0.0467)
+    let height: CGFloat
+
     var body: some View {
-        SwiftlyPlayTriangle()
-            .fill(.foreground)
-            .overlay { SwiftlyPlayTriangle().stroke(.foreground, style: StrokeStyle(lineWidth: SwiftlyTokens.Size.playGlyphStroke, lineJoin: .round)) }
-            .padding(SwiftlyTokens.Size.playGlyphInset)
+        let size = height / Self.drawn.height
+        Image(Self.asset)
+            .font(.system(size: size))
+            .imageScale(.medium)
+            .offset(x: -size * Self.drawn.shift)
+            .frame(width: size * Self.drawn.width, height: height)
     }
 }
 
@@ -600,9 +630,11 @@ public struct SwiftlyTitleActionRow: View {
 
     private let fields: [Field]
     private let style: (Bool, Bool) -> SwiftlyButtonStyle
-    /// `style(selected, open)` gives the app's look for one field.
-    public init(_ fields: [Field], style: @escaping (Bool, Bool) -> SwiftlyButtonStyle) {
+    private let across: Int
+    /// `style(selected, open)` gives the app's look for one field; `across`: how many stand side by side at accessibility sizes.
+    public init(_ fields: [Field], across: Int = 2, style: @escaping (Bool, Bool) -> SwiftlyButtonStyle) {
         self.fields = fields
+        self.across = max(1, across)
         self.style = style
     }
 
@@ -618,12 +650,12 @@ public struct SwiftlyTitleActionRow: View {
 
     public var body: some View {
         if typeSize.isAccessibilitySize {
-            // Four captions do not fit side by side at accessibility sizes: two by two, every field the same width.
+            // Four captions do not fit side by side at accessibility sizes: `across` by `across`, every field the same width.
             let gap = SwiftlyPartsTheme.columnGap
             Grid(horizontalSpacing: gap, verticalSpacing: gap) {
-                ForEach(Array(stride(from: 0, to: fields.count, by: 2)), id: \.self) { start in
+                ForEach(Array(stride(from: 0, to: fields.count, by: across)), id: \.self) { start in
                     GridRow {
-                        ForEach(start..<min(start + 2, fields.count), id: \.self) { index in
+                        ForEach(start..<min(start + across, fields.count), id: \.self) { index in
                             button(fields[index]).frame(maxWidth: .infinity)
                         }
                     }
@@ -660,7 +692,7 @@ public struct SwiftlyDimPressStyle: ButtonStyle {
             content
                 .opacity(pressed ? SwiftlyPartsTheme.dimPressed : 1)
                 .background(SwiftlyTokens.Colors.surfaceHover.color.opacity(focused ? 1 : 0),
-                            in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.control, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: SwiftlyCorner.control, style: .continuous))
                 .animation(SwiftlyMotion.resolve(pressed ? SwiftlyMotion.instant : SwiftlyMotion.press, reduceMotion: reduceMotion),
                            value: pressed)
         }
@@ -712,7 +744,7 @@ public struct SwiftlyWashPressStyle: ButtonStyle {
             content
                 // Rounded like every other surface: a hover or press wash was a hard rectangle with sharp corners (Pruefer Mac, episode rows).
                 .background(SwiftlyTokens.Colors.textPrimary.color.opacity(wash),
-                            in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.control, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: SwiftlyCorner.control, style: .continuous))
                 .opacity(kind == .dim && shown ? SwiftlyPartsTheme.dimPressed : 1)
                 .animation(shown ? nil : SwiftlyMotion.resolve(SwiftlyMotion.press, reduceMotion: reduceMotion), value: shown)
                 .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: reduceMotion), value: hovering)

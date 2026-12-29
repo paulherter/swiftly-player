@@ -160,7 +160,12 @@ extension AppModel {
     /// `String(localized:)` with the app catalog and was unreachable for the Linux
     /// version, where every failed sign-in showed the raw `error.localizedDescription`,
     /// which violates D3.
-    func readable(_ error: any Error) -> String { readableError(error) }
+    ///
+    /// A server that says it is starting gets the sentence the core has for it; the package has no text of its own.
+    func readable(_ error: any Error) -> String {
+        if (error as? JellyfinError)?.saysStarting == true { return String(localized: "Der Server startet gerade") }
+        return readableError(error)
+    }
 }
 
 /// A row in "Advanced": name and value of a custom header.

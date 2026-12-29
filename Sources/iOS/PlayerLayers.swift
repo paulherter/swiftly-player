@@ -20,7 +20,7 @@ struct PlayerMetric {
     /// Margin left and right, inside the safe area. The same as in
     /// `EpisodesRow` (`Theme.rand(wide:)`), so the title and thumbnails of the
     /// episode list line up.
-    var page: CGFloat { Theme.margin(wide: pad) }
+    var page: CGFloat { pad ? Theme.playerSideWide : Theme.margin(wide: false) }
     /// Spacing at the top; in a window, the iPadOS traffic lights sit above.
     var top: CGFloat { (pad ? 24 : SwiftlyPending.playerTop) + (inWindow ? WindowButtons.height : 0) }
     /// Above the bottom safe area. On iPhone **directly on it**: the bar sits
@@ -829,10 +829,10 @@ struct EpisodesLayer: View {
                             panelTabs
                         }
                         if tab == .episodes, seasonButton == nil, !seasons.isEmpty {
-                            ExpandList(label: selectedSeason?.name
+                            ExpandList(label: selectedSeason?.shownSeasonName
                                               ?? String(localized: "Staffel"),
                                           entries: seasons,
-                                          text: { $0.name },
+                                          text: { $0.shownSeasonName },
                                           isSelected: { $0.id == selectedSeason?.id },
                                           select: { season in
                                               selectedSeason = season
@@ -952,7 +952,7 @@ struct EpisodesLayer: View {
                     Text(verbatim: tabLabel(tab)).partFont(SwiftlyPending.playerSheetTitle).lineLimit(1)
                 }
                 if tab == .episodes, seasons.count > 1 {
-                    SwiftlyPlayerSheetDrop(label: seasonButton?.value.text ?? selectedSeason?.name ?? String(localized: "Staffel"), action: openSeasons)
+                    SwiftlyPlayerSheetDrop(label: seasonButton?.value.text ?? selectedSeason?.shownSeasonName ?? String(localized: "Staffel"), action: openSeasons)
                         .background { Color.clear.menuAnchor(.seasons, into: $anchors) }
                         .transition(.opacity)
                 }
@@ -1137,7 +1137,7 @@ struct EpisodesLayer: View {
                 Spacer(minLength: 0)
             }
             .padding(SwiftlyTokens.Spacing.sm)
-            .background(now ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.control, style: .continuous))
+            .background(now ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: SwiftlyCorner.control, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(Theme.PressButton())

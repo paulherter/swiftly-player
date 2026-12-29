@@ -165,13 +165,19 @@ enum DetailWarm {
 // `Trouble` (why a page could not be shown, and what its error page offers) lives in the SwiftlyCore package
 // (`Trouble.swift`) so a test can pin the state-to-icon-and-buttons mapping; the wording stays here.
 extension Trouble {
-    /// The heading and sentence of the whole-page error for this kind; `server` is the address or "Der Server".
-    func copy(server: String) -> (title: LocalizedStringKey, text: LocalizedStringKey) {
+    /// The heading and sentence of the whole-page error for this kind; `server` is the name or "Der Server". `address`: the whole
+    /// address of that server, as the account has it; `nil` for a page of another one (Seerr).
+    func copy(server: String, at address: URL? = nil) -> (title: LocalizedStringKey, text: LocalizedStringKey) {
         // Unreachable and server error keep the shipping wording; refused sign-in and unreadable answers get
         // their own, because "does it still run?" is the wrong question for them.
         switch self {
+        // A server that says it is starting: the core's words, already in the language of the app.
         case .unreachable, .server:
-            ("Server ist abgetaucht", "\(server) antwortet nicht. Läuft er noch, oder hängt das WLAN?")
+            if let address, let start = serverStartWords(server: address.absoluteString) {
+                ("\(start.title)", "\(start.text)")
+            } else {
+                ("Server ist abgetaucht", "\(server) antwortet nicht. Läuft er noch, oder hängt das WLAN?")
+            }
         case .denied:
             ("Anmeldung abgelehnt", "\(server) hat die Anmeldung abgelehnt. Wechsel den Server oder melde dich neu an.")
         case .forbidden(let sentence):

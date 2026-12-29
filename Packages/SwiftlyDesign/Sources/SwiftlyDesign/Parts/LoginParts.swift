@@ -138,7 +138,7 @@ public struct SwiftlyServerCard<Mark: View>: View {
         .padding(.top, SwiftlyTokens.Size.serverCardPadX * k)
         .padding(.bottom, SwiftlyTokens.Size.serverCardPadY * k)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(look.card, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous))
+        .background(look.card, in: RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous))
         .modifier(LoginTypeface(look: look))
         .accessibilityElement(children: .combine)
     }
@@ -259,7 +259,7 @@ public struct SwiftlyLoginAvatar: View {
                 .partDrawnText(size * SwiftlyPartsTheme.loginLetterShare, weight: .semibold)
                 .foregroundStyle(look.quiet)
             if let image, let url = URL(string: image) {
-                LoginFace(url: url).clipShape(Circle())
+                SwiftlyFace(url: url).clipShape(Circle())
             }
         }
         .frame(width: size, height: size)
@@ -270,33 +270,50 @@ public struct SwiftlyLoginAvatar: View {
 /// A person's picture from the server, kept in hand once it has arrived: when the avatar is built again (the greeting is
 /// drawn anew during the hand-over to Start) the picture stands in the first frame. `AsyncImage` fetched it again each
 /// time and showed the grey circle with the letter meanwhile.
-private struct LoginFace: View {
+struct SwiftlyFace: View {
     let url: URL
-    @State private var picture: Image?
+    /// How a picture that arrives later comes in, for the account lists: they also ask again each time, a person may have a new
+    /// picture. `nil` (the sign-in): it simply stands there, and once is enough.
+    let arrival: AnyTransition?
+    @State private var shown: (url: URL, picture: Image)?
 
-    init(url: URL) {
-        self.url = url
-        _picture = State(initialValue: LoginFaces.kept(url))
+    init(url: URL, arrival: AnyTransition? = nil) {
+        self.url = url; self.arrival = arrival
+        _shown = State(initialValue: SwiftlyFaces.kept(url).map { (url, $0) })
     }
 
     var body: some View {
-        ZStack { if let picture { picture.resizable().scaledToFill() } }
-            .task(id: url) {
-                if let kept = LoginFaces.kept(url) { picture = kept; return }
-                picture = await LoginFaces.fetch(url)
+        ZStack {
+            // Never another person's picture while the own one is on its way.
+            if let shown, shown.url == url { shown.picture.resizable().scaledToFill().transition(arrival ?? AnyTransition.identity) }
+        }
+        .task(id: url) {
+            if let kept = SwiftlyFaces.kept(url) {
+                shown = (url, kept)
+                if arrival == nil { return }
             }
+            if let picture = await SwiftlyFaces.fetch(url), !Task.isCancelled { shown = (url, picture) }
+        }
     }
 }
 
+/// The people's pictures. This package knows no server: the app says how one is fetched (`load`), so a server that wants the
+/// user's own headers gets them here too.
 @MainActor
-private enum LoginFaces {
+public enum SwiftlyFaces {
+    /// The bytes of a picture, `nil` when there is none. Without an app that sets it: a plain fetch.
+    public static var load: @Sendable (URL) async -> Data? = { url in
+        guard let (data, answer) = try? await URLSession.shared.data(from: url),
+              (answer as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true else { return nil }
+        return data
+    }
+
     private static var pictures: [URL: Image] = [:]
 
     static func kept(_ url: URL) -> Image? { pictures[url] }
 
     static func fetch(_ url: URL) async -> Image? {
-        guard let (data, answer) = try? await URLSession.shared.data(from: url),
-              (answer as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true else { return nil }
+        guard let data = await load(url) else { return nil }
         #if canImport(UIKit)
         guard let decoded = UIImage(data: data) else { return nil }
         let picture = Image(uiImage: decoded)
@@ -407,18 +424,22 @@ public struct SwiftlyKindGrid: View {
     private let choices: [SwiftlyKindChoice]
     private let title: Text?
     private let margin: CGFloat
+    private let centersLast: Bool
+    private let columns: Int
     private let look: SwiftlyLoginLook
 
     /// `margin` is the page margin the groups above use (`SwiftlySettingGroup`'s default for the size).
+    /// `centersLast`: an odd last choice stands in the middle under the others (Swiftly Music's three services).
+    /// `columns`: tiles a line; two on the phone, all three of Music's side by side in a wide window.
     public init(_ choices: [SwiftlyKindChoice], title: Text? = nil, margin: CGFloat = SwiftlyTokens.Spacing.page,
-                look: SwiftlyLoginLook = .tokens) {
-        self.choices = choices; self.title = title; self.margin = margin; self.look = look
+                centersLast: Bool = false, columns: Int = 2, look: SwiftlyLoginLook = .tokens) {
+        self.choices = choices; self.title = title; self.margin = margin; self.centersLast = centersLast; self.columns = max(columns, 1); self.look = look
     }
 
-    /// Two per line; an odd last choice keeps its half width.
-    private var lines: [[SwiftlyKindChoice]] { stride(from: 0, to: choices.count, by: 2).map { Array(choices[$0..<min($0 + 2, choices.count)]) } }
+    /// `columns` per line; a last line with fewer keeps the width of its tiles.
+    private var lines: [[SwiftlyKindChoice]] { stride(from: 0, to: choices.count, by: columns).map { Array(choices[$0..<min($0 + columns, choices.count)]) } }
 
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.group, style: .continuous) }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: SwiftlyCorner.group, style: .continuous) }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -433,9 +454,22 @@ public struct SwiftlyKindGrid: View {
             }
             VStack(spacing: SwiftlyTokens.Spacing.tileGap) {
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    HStack(spacing: SwiftlyTokens.Spacing.tileGap) {
-                        ForEach(line) { tile($0) }
-                        if line.count < 2 { Color.clear.frame(maxWidth: .infinity) }
+                    if centersLast, columns == 2, line.count == 1 {
+                        // The hidden pair gives the line its size, so the tile is exactly as wide as the ones above.
+                        HStack(spacing: SwiftlyTokens.Spacing.tileGap) { tile(line[0]); tile(line[0]) }
+                            .hidden()
+                            .overlay {
+                                GeometryReader { room in
+                                    tile(line[0])
+                                        .frame(width: max((room.size.width - SwiftlyTokens.Spacing.tileGap) / 2, 0))
+                                        .frame(maxWidth: .infinity)
+                                }
+                            }
+                    } else {
+                        HStack(spacing: SwiftlyTokens.Spacing.tileGap) {
+                            ForEach(line) { tile($0) }
+                            ForEach(line.count..<max(columns, line.count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
+                        }
                     }
                 }
             }
@@ -592,7 +626,7 @@ public struct SwiftlyAskDialog: View {
             }
             .padding(SwiftlyTokens.Spacing.xl - SwiftlyTokens.Size.insetFine)
             .frame(maxWidth: SwiftlyTokens.Size.httpDialog)
-            .background(look.card, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous))
+            .background(look.card, in: RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous))
             .padding(.horizontal, SwiftlyTokens.Spacing.xl)
         }
         .modifier(LoginTypeface(look: look))

@@ -8,7 +8,7 @@ import SwiftUI
 // Only the content recedes: the header (title, profile, search), the look's glow and the tab bar
 // stand still; only the page's tiles and rows step back (scale + dim) under the player's fade, and come back as it leaves.
 //
-// One part for every app (Swiftly, Swiftly Music):
+// The player's own part (Swiftly):
 // 1. The player's presenter calls `SwiftlyPlayerPresentation.shared.setOpen(true/false)` when the player starts to open /
 //    starts to close.
 // 2. The app root calls `.swiftlyPlayerPresentationRoot()` once; it hands the animated progress down as the environment

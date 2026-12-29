@@ -13,6 +13,7 @@
 pub mod a11y;
 mod anim;
 pub mod components;
+pub mod corner;
 pub mod cx;
 pub mod drive;
 pub mod env;
@@ -26,17 +27,21 @@ mod icon_data_lucide;
 pub mod icons;
 pub mod interact;
 pub mod kept;
+pub mod lines;
 pub mod nav;
 pub mod popover;
 pub mod probe;
+pub mod profile_menu;
 mod recolour;
 pub mod reorder;
 pub mod scrollbar;
 pub mod shortcuts;
+pub mod support;
 mod tree;
 pub mod tuning;
 mod ui;
 pub mod view;
+pub mod window_rows;
 
 pub use anim::{Animated, Ease, Motion};
 pub use cx::{

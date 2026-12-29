@@ -39,9 +39,8 @@ pub enum Problem {
     UnknownCode,
     CodeExpired,
     CodeUsed,
-    /// Another device of this kind has the place. `move_after`: when moving is allowed; `None` = now.
+    /// Two devices of this kind have the places. `move_after`: when one may be replaced again; `None` = now.
     PlaceTaken {
-        since: i64,
         move_after: Option<i64>,
     },
     /// This kind of device changed too often; possible again at `after`.
@@ -162,7 +161,6 @@ enum ErrorWord {
 struct ErrorBody {
     error: ErrorWord,
     now: Option<i64>,
-    since: Option<i64>,
     move_after: Option<i64>,
     after: Option<i64>,
     retry_after: Option<i64>,
@@ -183,7 +181,6 @@ pub fn refusal(status: u16, body: &[u8]) -> Refusal {
         ErrorWord::Expired => Problem::CodeExpired,
         ErrorWord::Used => Problem::CodeUsed,
         ErrorWord::SeatTaken => Problem::PlaceTaken {
-            since: e.since.unwrap_or(0),
             move_after: e.move_after,
         },
         ErrorWord::SeatWait => Problem::PlaceWait {
@@ -228,6 +225,19 @@ pub struct Done {
 }
 
 // MARK: The device that has the support
+
+/// Someone scanned a code and is about to buy: it waits for them. Needs no purchase.
+#[cfg(feature = "give")]
+pub fn hold(code: &str) -> Request {
+    request("/transfer/hold", &json!({ "code": code }))
+}
+
+#[cfg(feature = "give")]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Waits {
+    #[serde(deserialize_with = "class")]
+    pub platform: DeviceClass,
+}
 
 /// What shows that this device has the support. It is sent and forgotten, on both sides.
 #[cfg(feature = "give")]
@@ -357,13 +367,14 @@ pub fn peek(code: &str, proof: &[Proof]) -> Request {
     )
 }
 
-/// Connect it. `replace` takes the place from another device of the same kind.
+/// Connect it. `replace`: the device that leaves for it, when every place of its kind is taken.
 #[cfg(feature = "give")]
-pub fn approve(code: &str, proof: &[Proof], replace: bool) -> Request {
-    request(
-        "/transfer/approve",
-        &json!({ "code": code, "proof": proofs(proof), "move": replace }),
-    )
+pub fn approve(code: &str, proof: &[Proof], replace: Option<&str>) -> Request {
+    let mut body = json!({ "code": code, "proof": proofs(proof) });
+    if let Some(device) = replace {
+        body["replace"] = device.into();
+    }
+    request("/transfer/approve", &body)
 }
 
 #[cfg(feature = "give")]
@@ -405,14 +416,20 @@ fn name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Err
     Ok(value.as_str().and_then(crate::device::shown_name))
 }
 
-/// Whether the kind of the new device is still free.
+/// Whether a place for the kind of the new device is still free.
 #[cfg(feature = "give")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum Place {
     Free,
-    Taken { since: i64, move_after: Option<i64> },
-    Wait { after: i64 },
+    /// Every place has a device; the owner chooses which of `devices` leaves, from `move_after` on (`None` = now).
+    Taken {
+        devices: Vec<Connected>,
+        move_after: Option<i64>,
+    },
+    Wait {
+        after: i64,
+    },
     Reserved,
 }
 
@@ -426,6 +443,27 @@ pub struct Peeked {
     pub seat: Place,
 }
 
+/// The app on a device that gets the support. Player and Music on one computer are two devices to the service.
+#[cfg(any(feature = "give", feature = "receive"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskingApp {
+    Player,
+    Music,
+    Engine,
+}
+
+/// A word nobody knows here is no reason to lose the list.
+#[cfg(feature = "give")]
+fn app<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AskingApp>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(match value.as_str() {
+        Some("player") => Some(AskingApp::Player),
+        Some("music") => Some(AskingApp::Music),
+        Some("engine") => Some(AskingApp::Engine),
+        _ => None,
+    })
+}
+
 /// One connected device.
 #[cfg(feature = "give")]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -435,6 +473,8 @@ pub struct Connected {
     pub platform: DeviceClass,
     #[serde(default, deserialize_with = "name")]
     pub name: Option<String>,
+    #[serde(default, deserialize_with = "app")]
+    pub app: Option<AskingApp>,
     pub added: i64,
 }
 
@@ -446,15 +486,43 @@ pub struct DeviceList {
 
 // MARK: The device that gets the support
 
+/// Which app asks, and whether its store would bring it a purchase by itself.
+#[cfg(feature = "receive")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asker {
+    pub app: AskingApp,
+    /// `false` for an app from the website on a device whose store sells Swiftly.
+    pub from_store: bool,
+}
+
+#[cfg(feature = "receive")]
+impl Default for Asker {
+    fn default() -> Self {
+        Self {
+            app: AskingApp::Player,
+            from_store: true,
+        }
+    }
+}
+
 /// `name`: what this device calls itself ([`crate::device::shown_name`]); left out when there is none.
 #[cfg(feature = "receive")]
 pub fn open(
     device: &DeviceId,
     class: DeviceClass,
+    asker: Asker,
     accepts_web: bool,
     name: Option<&str>,
 ) -> Request {
     let mut body = json!({ "device_id": device.to_hex(), "platform": class.word() });
+    match asker.app {
+        AskingApp::Player => {}
+        AskingApp::Music => body["app"] = "music".into(),
+        AskingApp::Engine => body["app"] = "engine".into(),
+    }
+    if !asker.from_store {
+        body["store"] = false.into();
+    }
     // Said only by a version that cannot use such a purchase, so that no place is taken for nothing.
     if !accepts_web {
         body["accepts_web"] = false.into();
@@ -486,8 +554,16 @@ pub fn poll(code: &str, device: &DeviceId) -> Request {
 #[derive(Deserialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum Polled {
-    Waiting,
-    Done { key: String },
+    /// `held`: someone has scanned the code and is buying. It then lives from `now` until `expires`.
+    Waiting {
+        #[serde(default)]
+        held: bool,
+        expires: Option<i64>,
+        now: Option<i64>,
+    },
+    Done {
+        key: String,
+    },
 }
 
 #[cfg(feature = "receive")]

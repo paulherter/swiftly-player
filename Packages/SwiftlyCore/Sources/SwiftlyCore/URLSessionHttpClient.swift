@@ -346,7 +346,9 @@ final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable
             let handshake = ["connection", "upgrade", "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions"]
             let kept = ["accept", "user-agent", "range"] + handshake + (hasBody ? ["content-type"] : [])
             // One by one: setting `allHTTPHeaderFields` only adds, what is missing in it stays.
-            for name in (next.allHTTPHeaderFields ?? [:]).keys where !kept.contains(name.lowercased()) {
+            // An own header under one of these names stays behind, too: the system then says what it says for the app.
+            for (name, value) in next.allHTTPHeaderFields ?? [:]
+            where !kept.contains(name.lowercased()) || AddressAccess.isOwnHeader(name, value) {
                 next.setValue(nil, forHTTPHeaderField: name)
             }
             next.url = AddressAccess.without(to, sentBy: task.originalRequest)

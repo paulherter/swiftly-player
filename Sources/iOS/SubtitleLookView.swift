@@ -27,12 +27,14 @@ struct SubtitleLookView: View {
     @State private var openMenu: MenuKind?
     @State private var shownMenu: MenuKind? = .style
     private enum MenuKind { case style, fileStyle }
+    @Environment(\.settingsWindow) private var settingsWindow
+    private var ground: Color { settingsWindow ? SwiftlyWindowMetric.ground.color : Theme.reason }
 
     private var look: SubtitleLook { model.subtitleLook }
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             VStack(spacing: 0) {
                 SubpageHeader(title: String(localized: "Untertitel"), back: { back() }, bottom: wide ? 18 : 8) { EmptyView() }
                 // Beside the profile list the page is only as wide as its column: two columns ran over both of its edges.
@@ -94,7 +96,7 @@ struct SubtitleLookView: View {
                 appearance
                 if notesBelow {
                     Footer("Gilt für Untertitel aus Text. Die von Blu-rays sind Bilder und bleiben, wie sie sind.")
-                        .padding(.horizontal, Theme.margin(wide: wide))
+                        .footerSides()
                         .padding(.top, SwiftlyTokens.Spacing.sm)
                 }
                 fancy
@@ -105,7 +107,7 @@ struct SubtitleLookView: View {
         .scrollIndicators(.hidden)
         // The ground runs out under the picture: no line, no glass (spec section 2).
         .overlay(alignment: .top) {
-            LinearGradient(colors: [Theme.reason, Theme.reason.opacity(0)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [ground, ground.opacity(0)], startPoint: .top, endPoint: .bottom)
                 .frame(height: SwiftlyPending.lookFadeHeight)
                 .allowsHitTesting(false)
         }
@@ -177,19 +179,20 @@ struct SubtitleLookView: View {
             shownMenu = kind
             Task { @MainActor in openMenu = kind }
         })
+        .inWindow(.menu(choiceEntries(kind).map(\.choice)))
     }
 
     private var choiceSheet: some View {
         SwiftlySheet(opened: Binding(get: { openMenu != nil }, set: { if !$0 { openMenu = nil } }),
                      title: shownMenu == .fileStyle ? "Gestaltung" : "Stil",
-                     entries: choiceEntries,
+                     entries: choiceEntries(shownMenu),
                      label: { $0.text },
                      isSelected: { $0.selected },
                      select: { $0.perform() })
     }
 
-    private var choiceEntries: [SelectionEntry] {
-        switch shownMenu {
+    private func choiceEntries(_ kind: MenuKind?) -> [SelectionEntry] {
+        switch kind {
         case .fileStyle:
             let file = look.keepFileStyle || !model.fileStyleAdjustable
             return [(true, String(localized: "Aus der Datei")), (false, String(localized: "Immer mein Stil"))].map { keep, text in

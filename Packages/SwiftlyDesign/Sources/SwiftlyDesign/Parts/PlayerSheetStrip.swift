@@ -77,7 +77,7 @@ public struct SwiftlyPlayerSheetDrop: View {
 
     public var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: SwiftlyTokens.Spacing.xs) {
                 Text(verbatim: label).partFont(SwiftlyPending.playerSheetSegmentText).lineLimit(1)
                 look.icon("chevron.down", 16).font(.system(size: SwiftlyTokens.Size.sheetChevronFont, weight: .bold)).accessibilityHidden(true)
             }

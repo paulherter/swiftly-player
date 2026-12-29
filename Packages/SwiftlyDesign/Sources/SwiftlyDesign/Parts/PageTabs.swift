@@ -124,7 +124,7 @@ public struct SwiftlyPageTabs: View {
 
 
 #if os(tvOS)
-/// Apple TV: the focused tab sits on a soft light capsule and lifts a little; at rest it is the plain label.
+/// Apple TV: the focused tab sits on a soft light capsule and does not grow; at rest it is the plain label.
 public struct SwiftlyTVTabStyle: ButtonStyle {
     public init() {}
     public func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration) }

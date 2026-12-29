@@ -306,6 +306,7 @@ impl Run {
                     account: user.clone(),
                     ticks: ticks_from_seconds(seconds),
                     moment,
+                    taken_over: false,
                 })
                 .unwrap_or_default()
             }
@@ -742,16 +743,8 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             return;
         }
         let Ok(url) = address.parse() else { return };
-        let request = HttpRequest {
-            method: Method::Get,
-            url,
-            headers: vec![("Range".to_owned(), prebuffer::range_header())],
-            body: None,
-            timeout: None,
-            keep_method: false,
-            no_redirects: false,
-            no_stored_cookies: false,
-        };
+        let mut request = HttpRequest::new(Method::Get, url);
+        request.set_header("Range", &prebuffer::range_header());
         match self.transport.send(request).await {
             Ok(answer) => self.run.row(format!(
                 "Vorpuffer: start preloaded, {} KB after {} ms",
@@ -1111,9 +1104,12 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         if let Some(stop) = deferred {
             stop().await;
         }
+        // The stop may answer slowly; a title opened meanwhile has its own switch and stays open.
         self.locked(|s| {
-            s.ready = None;
-            s.display = None;
+            if Arc::ptr_eq(&change, &self.run.switch()) {
+                s.ready = None;
+                s.display = None;
+            }
         });
         out.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }

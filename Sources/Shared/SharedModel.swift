@@ -331,7 +331,9 @@ final class SharedModel {
     }
 
     /// The player closes. **That is leaving**.
-    func detach() {
+    /// `own`: only if it is still this one; another player may have plugged in meanwhile.
+    func detach(_ own: SharedPlayer? = nil) {
+        if let own, player !== own { return }
         player = nil
         controller?.playerDetached()
         together = TogetherState.reduce(together, .playerDetached)

@@ -169,7 +169,7 @@ struct LoadSelection: View {
         VStack(spacing: 0) {
             ForEach(Array(sheet.seasons.enumerated()), id: \.element.id) { nr, season in
                 let own = sheet.row(season.id)
-                row(box: own?.check ?? .empty, title: season.name,
+                row(box: own?.check ?? .empty, title: season.shownSeasonName,
                       right: sheet.seasonRight(season.id),
                       expanded: openSeason == season.id) {
                     withAnimation(Theme.toggle) { sheet.toggleSeason(season.id) }

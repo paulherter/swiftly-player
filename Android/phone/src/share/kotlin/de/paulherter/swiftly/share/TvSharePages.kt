@@ -130,14 +130,29 @@ internal fun TvConnectPage(app: SwiftlyApplication, back: () -> Unit) {
     TvSharePage(translated("Gerät verbinden"), back) {
         when (val step = run.step) {
             is ShareStep.Confirm -> {
-                TvQuestion(step.device, step.name, step.replaces)
+                TvQuestion(step.device, step.name, step.replaces.isNotEmpty())
+                // The id of the device that leaves for the new one. Nobody is chosen beforehand.
+                var leaves by remember(step) { mutableStateOf<String?>(null) }
+                val first = firstFocus()
+                val yes = remember { FocusRequester() }
+                if (step.replaces.isNotEmpty()) CompositionLocalProvider(LocalSettingsLook provides true) {
+                    TvGroup(null) {
+                        step.replaces.forEachIndexed { i, device ->
+                            TvAction(device.name, if (leaves == device.id) Glyph.Checkmark else device.device.glyph, value = translated("Verbunden am %@", day(device.since)),
+                                     arrow = false, modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) { leaves = device.id }
+                        }
+                    }
+                    // The button takes the focus once there is a choice to confirm.
+                    LaunchedEffect(leaves) { if (leaves != null) runCatching { yes.requestFocus() } }
+                }
                 Row(Modifier.align(Alignment.CenterHorizontally), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvButton(translated("Verbinden"), modifier = Modifier.focusRequester(firstFocus())) { run.confirm() }
+                    TvButton(translated("Verbinden"), modifier = Modifier.focusRequester(if (step.replaces.isEmpty()) first else yes),
+                             released = step.replaces.isEmpty() || leaves != null) { run.confirm(leaves) }
                     TvButton(translated("Abbrechen"), perform = back)
                 }
             }
             is ShareStep.Connecting -> {
-                TvQuestion(step.device, step.name, null)
+                TvQuestion(step.device, step.name, false)
                 Box(Modifier.align(Alignment.CenterHorizontally)) { Spinner(26.dp) }
             }
             is ShareStep.Done -> TvEmpty(translated("Verbunden"), translated("%@ hat jetzt deine Looks und Icons.", step.name),
@@ -167,7 +182,7 @@ internal fun TvConnectPage(app: SwiftlyApplication, back: () -> Unit) {
 }
 
 @Composable
-private fun TvQuestion(device: ShareDevice, name: String, replaces: Double?) =
+private fun TvQuestion(device: ShareDevice, name: String, replaces: Boolean) =
     TvEmpty(translated("Dieses Gerät verbinden?"), question(name, replaces), device.glyph, top = 20.dp)
 
 /** The support page [ask], or the code that takes its place. */

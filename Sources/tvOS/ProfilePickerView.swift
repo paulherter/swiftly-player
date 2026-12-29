@@ -69,6 +69,10 @@ struct ProfilePicker: View {
         self.vanished = vanished
     }
 
+    /// From the screen's top edge: the title and the pictures under it.
+    private static let titleTop: CGFloat = 300
+    private static let picturesTop: CGFloat = 418
+
     private var waits: Bool { AccountSwitchTransition.shared.waits }
 
     /// Title, then the avatars left to right, then the switch row.
@@ -78,12 +82,14 @@ struct ProfilePicker: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            VStack(alignment: .center, spacing: SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.sm) {
+            VStack(alignment: .center, spacing: 0) {
                 Text("Wer schaut?")
                     .font(Theme.titleLarge)
                     .tracking(Theme.lockTitle)
                     .foregroundStyle(Theme.font)
                     .accessibilityAddTraits(.isHeader)
+                    // The pictures start on their own line, whatever height the title's type sets.
+                    .frame(height: Self.picturesTop - Self.titleTop, alignment: .top)
                     .modifier(entrance(0))
                 // Full width: the switch sits bottom-left, and with the avatars centered
                 // nothing lay above it, so "up" from the switch found no target.
@@ -93,7 +99,7 @@ struct ProfilePicker: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, Theme.edgePage)
-            .padding(.top, Theme.contentTop)
+            .padding(.top, Self.titleTop)
 
             VStack {
                 Spacer(minLength: 0)

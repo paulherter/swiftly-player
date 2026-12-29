@@ -1240,7 +1240,7 @@ fn running(account: &str) -> Option<DownloadsVm<Dyn>> {
 }
 
 /// What a series page shows of this device (`SeriesView.episodeRow`): no network at all, and the titles that lie here.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Device {
     pub offline: bool,
     pub done: HashSet<String>,
@@ -1306,6 +1306,14 @@ fn engine_for(core: &Core, account: &AccountRef, may_load: bool) -> Option<Downl
 /// The download of title `id` in whatever state it is (`DownloadManager.entries(for:)`), for the "Laden" field of its page.
 pub(crate) fn entry(core: &Core, account: &AccountRef, id: &str) -> Option<DownloadItem> {
     engine_for(core, account, false)?.item(id)
+}
+
+/// Deletes the finished download `id` of `account` from this device, as the Downloads page does: no server is asked, and the
+/// list, the size and every page that shows it hear of it from the engine.
+pub(crate) fn remove(core: &Core, account: &AccountRef, id: &str) {
+    if let Some(vm) = engine_for(core, account, false) {
+        let _ = vm.send(DownloadsIntent::Delete(vec![id.to_owned()]));
+    }
 }
 
 /// What a press on a download's ring does (`ringTap`): loading pauses; waiting, paused and failed go on; a finished one stays.
@@ -1549,29 +1557,19 @@ fn catch_up_states(core: &Core, account: &AccountRef, vm: &DownloadsVm<Dyn>) {
     let (vm, settings) = (vm.clone(), Arc::clone(&core.settings));
     core.spawn(async move {
         crate::live_play::submit_pending(&server, &settings, &key).await;
-        let mut available = std::collections::HashSet::new();
-        let mut states = HashMap::new();
-        for piece in ids.chunks(100) {
-            let query = swiftly_jellyfin::ItemsQuery {
-                limit: i64::try_from(piece.len()).unwrap_or(100),
-                ids: piece.to_vec(),
-                ..swiftly_jellyfin::ItemsQuery::default()
-            };
-            let answer = match &server {
+        let asked = &server;
+        let found = swiftly_vm::follow_fetch(&ids, |query| async move {
+            let answer = match asked {
                 ServerClient::Jellyfin(c) => c.items(&query).await,
                 ServerClient::Plex(c) => MediaServer::items(&**c, &query).await,
             };
-            let Ok(answer) = answer else { return };
-            for title in answer.items {
-                if let Some(data) = title.user_data {
-                    states.insert(title.id.clone(), data);
-                }
-                available.insert(title.id);
-            }
-        }
+            Some(answer.ok()?.items)
+        });
+        let Some(found) = found.await else { return };
+        let states: HashMap<_, _> = found.states.into_iter().collect();
         let unsent = vm.unreported_progress(&key, &states);
         let _ = vm.send(DownloadsIntent::Engine(Box::new(Intent::ServerFollow {
-            available,
+            available: found.available.into_iter().collect(),
             watch_state: states,
         })));
         for report in unsent {

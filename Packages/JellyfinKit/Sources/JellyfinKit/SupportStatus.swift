@@ -170,8 +170,12 @@ public enum SupportStorageKey {
 /// The raw values are stored.
 public enum SupportPlan: String, Codable, Sendable, CaseIterable {
     case monthly = "monthly"
+    case yearly = "yearly"
     case lifetime = "lifetime"
     case tip = "tip"
+
+    /// A subscription: it has an end and may renew.
+    public var renews: Bool { self == .monthly || self == .yearly }
 }
 
 /// Keeps everything in a dictionary. For tests and previews, not thread-safe.

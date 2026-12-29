@@ -27,7 +27,7 @@ final class PartsButtonTests: XCTestCase {
             XCTAssertGreaterThan(SwiftlyButtonStyle.radius(mode, stretches: true), 0, "R3: no square button")
         }
         XCTAssertEqual(SwiftlyButtonStyle.radius(.primary, stretches: true), SwiftlyTokens.Radius.button)
-        XCTAssertEqual(SwiftlyButtonStyle.radius(.secondary, stretches: true), SwiftlyTokens.Radius.control)
+        XCTAssertEqual(SwiftlyButtonStyle.radius(.secondary, stretches: true), SwiftlyCorner.control)
     }
 
     func testHeightsFollowTokens() {

@@ -268,9 +268,11 @@ struct Sidebar: View {
 
     /// **iPad (element-18): the sidebar.** Start, Filme, Serien (Live TV where the server has it), under them the bookmarks
     /// (heading "Merkliste" opens the whole list, then the newest titles as library rows). Search and the profile stand in
-    /// the page's header; Downloads is a row in the profile. The offer "continue watching here" keeps its place at the foot.
+    /// the page's header; Downloads has its row while it is switched on and the account
+    /// may load, as on Windows and Linux; what was loaded before stays in the profile. The offer "continue watching here" keeps its place at the foot.
     private var padBar: some View {
         let rows: [Region] = [.start, .movies, .seriesList] + (liveTvShown ? [.liveTv] : [])
+            + ((model?.downloadButtonShow ?? downloads.an) ? [.downloads] : [])
             + (model?.seerr.connected == true ? [.requests] : [])
         // A bookmark's page is open: only that bookmark is marked, like a tab (one selection).
         let away = inProfile || SidebarMark.shared.itemID != nil
@@ -299,6 +301,13 @@ struct BlurHeader<ContentBody: View>: View {
     @Environment(\.wide) private var wide
     @Environment(\.windowButtons) private var windowButtons
     @Environment(\.screenTopGap) private var screenTopGap
+    #if os(iOS)
+    @Environment(\.pushedTopRow) private var pushedTopRow
+    /// The top row in `content` brings the room above itself (collection, playlist).
+    private var rowBringsTop: Bool { pushedTopRow }
+    #else
+    private var rowBringsTop: Bool { false }
+    #endif
     /// How far the page has scrolled. **Only whoever passes it gets the hairline.**
     /// On the home page tiles run through and an edge is wrong there. In the library
     /// text runs through, and without an edge the transition looks like mush instead
@@ -328,7 +337,7 @@ struct BlurHeader<ContentBody: View>: View {
     var body: some View {
         content()
             .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.top, (wide ? Theme.headerTop : 0) + screenTopGap
+            .padding(.top, rowBringsTop ? 0 : (wide ? Theme.headerTop : 0) + screenTopGap
                      + (windowButtons ? WindowButtons.height : 0))
             .padding(.bottom, SwiftlyTokens.Spacing.md)
             // **No hairline any more.** It was the bottom edge of the bar, and there is no
@@ -372,7 +381,35 @@ struct DetailHeader: View {
         return Double(min(max((offset - since) / SwiftlyPending.detailTitleRamp, 0), 1))
     }
 
+    #if os(iOS)
+    @Environment(\.pushedTopRow) private var pushedTopRow
+    #endif
+
     var body: some View {
+        bar
+            .padding(.bottom, SwiftlyTokens.Spacing.xs)
+            // **The page's one top veil** (`SwiftlyTopVeil`), the same as on every other page: this header is the frame of
+            // the title pages. Strength follows the title, which comes when the hero picture has gone.
+            .background { SwiftlyTopVeil(strength: strength) }
+            // The header stands directly under the system's bar, so its own inset is the bar.
+            .swiftlyTopVeilMeasured()
+    }
+
+    @ViewBuilder private var bar: some View {
+        #if os(iOS)
+        if pushedTopRow {
+            // iPad and Mac: the window's one row (way back, search, share, profile). The search field takes the middle, so no
+            // small title comes there.
+            PageTop(back: back, action: right)
+        } else {
+            ownBar
+        }
+        #else
+        ownBar
+        #endif
+    }
+
+    private var ownBar: some View {
         HStack(spacing: 0) {
             // **44, not 40.** The same arrow existed with two hit areas: `SubpageHeader`
             // with 44, here and in `PagesArrow` with 40. You don't see the difference, you
@@ -417,12 +454,6 @@ struct DetailHeader: View {
                 .allowsHitTesting(false)
         }
         .padding(.top, screenTopGap + (windowButtons ? WindowButtons.height : 0))
-        .padding(.bottom, SwiftlyTokens.Spacing.xs)
-        // **The page's one top veil** (`SwiftlyTopVeil`), the same as on every other page: this header is the frame of
-        // the title pages. Strength follows the title, which comes when the hero picture has gone.
-        .background { SwiftlyTopVeil(strength: strength) }
-        // The header stands directly under the system's bar, so its own inset is the bar.
-        .swiftlyTopVeilMeasured()
     }
 }
 

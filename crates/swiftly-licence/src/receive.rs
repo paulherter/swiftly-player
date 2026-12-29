@@ -15,7 +15,7 @@ use crate::codes;
 use crate::device::{DeviceClass, DeviceId, DeviceKey};
 use crate::key::{self, Licence, Trust};
 use crate::standing::{Answer, Event, Lapse, Standing, honest_now, reduce};
-use crate::wire::{self, Problem};
+use crate::wire::{self, Asker, Problem};
 
 /// The name of the licence in the secure store; never change.
 pub const LICENCE_NAME: &str = "support.licence";
@@ -42,6 +42,8 @@ pub enum ReceiveState {
 pub enum ReceiveEvent {
     Open,
     Opened(Result<String, Problem>),
+    /// The code on screen ran out and this one takes its place.
+    Renewed(String),
     Finished(Result<(), Problem>),
     Close,
 }
@@ -54,6 +56,7 @@ pub fn reduce_receive(state: ReceiveState, event: ReceiveEvent) -> ReceiveState 
         (_, ReceiveEvent::Close) => S::Idle,
         (S::Opening, ReceiveEvent::Opened(Ok(code))) => S::Showing { code },
         (S::Opening, ReceiveEvent::Opened(Err(p))) => S::Failed(p),
+        (S::Showing { .. }, ReceiveEvent::Renewed(code)) => S::Showing { code },
         (S::Showing { .. }, ReceiveEvent::Finished(Ok(()))) => S::Done,
         (S::Showing { .. }, ReceiveEvent::Finished(Err(p))) => S::Failed(p),
         (state, _) => state,
@@ -90,6 +93,7 @@ pub struct Receiver<T> {
     service: Service<T>,
     store: Arc<dyn SecretStore>,
     class: DeviceClass,
+    asker: Asker,
     /// What this device calls itself. It can be personal: sent when a code is asked for, never logged.
     name: Option<String>,
     trust: Trust,
@@ -117,6 +121,7 @@ impl<T: HttpTransport> Receiver<T> {
             service,
             store,
             class,
+            asker: Asker::default(),
             name: name.and_then(crate::device::shown_name),
             trust,
             clock,
@@ -125,6 +130,12 @@ impl<T: HttpTransport> Receiver<T> {
             turn: AtomicU64::new(0),
             record: Mutex::new(()),
         }
+    }
+
+    /// Another app than the Player, or one that its store does not know.
+    pub fn asking(mut self, asker: Asker) -> Self {
+        self.asker = asker;
+        self
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -258,6 +269,7 @@ impl<T: HttpTransport> Receiver<T> {
                 &wire::open(
                     &device.id(),
                     self.class,
+                    self.asker,
                     cfg!(feature = "web-purchase"),
                     self.name.as_deref(),
                 ),
@@ -271,8 +283,18 @@ impl<T: HttpTransport> Receiver<T> {
 
     /// Waits until the code on screen is confirmed, runs out or is closed.
     pub async fn wait(&self) -> ReceiveState {
+        self.wait_for(false).await
+    }
+
+    /// The same for a page that stays open: a code that ran out is replaced by a new one, which this answers with
+    /// ([`ReceiveState::Showing`]). Call it again for as long as it does.
+    pub async fn wait_or_renew(&self) -> ReceiveState {
+        self.wait_for(true).await
+    }
+
+    async fn wait_for(&self, renew: bool) -> ReceiveState {
         let turn = self.turn.load(Ordering::SeqCst);
-        let Some((code, ends)) = self
+        let Some((code, mut ends)) = self
             .held()
             .open
             .as_ref()
@@ -297,18 +319,51 @@ impl<T: HttpTransport> Receiver<T> {
                 .await
             {
                 Ok(wire::Polled::Done { key }) => break self.accept(&key, &device),
-                Ok(wire::Polled::Waiting) if over => break Err(Problem::CodeExpired),
+                Ok(wire::Polled::Waiting {
+                    held: true,
+                    expires: Some(expires),
+                    now: Some(now),
+                }) if expires > now => {
+                    // Someone is buying: the code lives on, by the times of the service.
+                    let left = u64::try_from(expires - now).unwrap_or(0);
+                    ends = self.clock.now().saturating_add(Duration::from_secs(left));
+                    if let Some(open) = self.held().open.as_mut().filter(|o| o.code == code) {
+                        open.life = ends.saturating_sub(open.started);
+                    }
+                }
+                Ok(wire::Polled::Waiting { .. }) if over => break Err(Problem::CodeExpired),
                 Err(Problem::Unreachable | Problem::TooManyTries { .. }) if over => {
                     break Err(Problem::CodeExpired);
                 }
                 // A lost answer does not end the wait.
-                Ok(wire::Polled::Waiting)
+                Ok(wire::Polled::Waiting { .. })
                 | Err(Problem::Unreachable | Problem::TooManyTries { .. }) => {}
                 Err(p) => break Err(p),
             }
         };
         if self.turn.load(Ordering::SeqCst) != turn {
             return self.state();
+        }
+        if renew && end == Err(Problem::CodeExpired) {
+            // The old code stays on screen until the new one is there.
+            let next = self.ask_code().await;
+            if self.turn.load(Ordering::SeqCst) != turn {
+                return self.state();
+            }
+            return match next {
+                Ok((code, life)) => {
+                    self.held().open = Some(Open {
+                        code: code.clone(),
+                        started: self.clock.now(),
+                        life,
+                    });
+                    self.step(ReceiveEvent::Renewed(code))
+                }
+                Err(p) => {
+                    self.held().open = None;
+                    self.step(ReceiveEvent::Finished(Err(p)))
+                }
+            };
         }
         self.held().open = None;
         self.step(ReceiveEvent::Finished(end))

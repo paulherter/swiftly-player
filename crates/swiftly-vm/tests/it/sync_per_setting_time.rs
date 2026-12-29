@@ -111,6 +111,32 @@ fn an_old_value_does_not_overwrite_a_setting_another_device_changed_later() {
     assert_eq!(other.get_int("zurueckSek"), Some(30));
 }
 
+/// The phone follows its default for automatic subtitles and has no value; the other device chooses one.
+#[test]
+fn a_setting_without_a_value_here_takes_the_later_choice_of_another_device() {
+    let server = Arc::new(Server::default());
+    let a = common::account("A");
+    let (phone, other) = desktop_phone_setup(&server, &a);
+    other.set("utAuto", Value::Bool(true)).unwrap();
+    stamp_change(&*other, 200.0);
+    assert_eq!(run(&server, &other, &a, 201.0), SyncRan::Pushed);
+
+    // The phone changes something else before it saw that.
+    phone.set("zurueckSek", Value::Int(30)).unwrap();
+    stamp_change(&*phone, 300.0);
+    run(&server, &phone, &a, 301.0);
+    assert_eq!(phone.get("utAuto"), Some(Value::Bool(true)));
+    assert_eq!(phone.get_int("zurueckSek"), Some(30));
+    // What the phone wrote then is its own: its next change stays.
+    phone.set("zurueckSek", Value::Int(45)).unwrap();
+    stamp_change(&*phone, 310.0);
+    run(&server, &phone, &a, 311.0);
+    assert_eq!(phone.get_int("zurueckSek"), Some(45));
+    run(&server, &other, &a, 400.0);
+    assert_eq!(other.get("utAuto"), Some(Value::Bool(true)));
+    assert_eq!(other.get_int("zurueckSek"), Some(45));
+}
+
 #[test]
 fn the_reverse_order_keeps_the_audio_language_the_phone_set() {
     // The audio language is set on the device that pushes: its own change wins as always.

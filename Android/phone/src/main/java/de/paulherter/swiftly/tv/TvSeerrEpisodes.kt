@@ -4,9 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -23,10 +25,12 @@ import de.paulherter.swiftly.design.smoothRoundedShape
  * season it is a plain heading. The rows below are in the caller (one focus section each, so the page scrolls per row).
  */
 @Composable
-fun TvSeerrEpisodesHeading(episodes: SeerrEpisodeSeasons, pick: (Long) -> Unit, modifier: Modifier = Modifier) {
+fun TvSeerrEpisodesHeading(episodes: SeerrEpisodeSeasons, pick: (Long) -> Unit, modifier: Modifier = Modifier,
+                           /** The season button's requester, when the page opens on it. */
+                           button: FocusRequester = remember { FocusRequester() }) {
     Row(modifier.padding(start = TvTheme.edgePage, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (episodes.seasons.size > 1) TvCapsuleWithPanel(episodes.current.title, null, episodes.seasons.map { Choice(it.number.toString(), it.title) },
-                                                         episodes.current.number.toString(), seasonTitle = true, circles = true) { w ->
+                                                         episodes.current.number.toString(), seasonTitle = true, circles = true, capsule = button) { w ->
             w.toLongOrNull()?.takeIf { it != episodes.current.number }?.let(pick)
         }
         else Text(episodes.current.title, style = TvTheme.rail, color = Theme.fontText)

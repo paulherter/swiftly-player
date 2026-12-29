@@ -667,6 +667,85 @@ fn a_pointer_wake_leaves_the_next_episode_card_up_and_a_deliberate_one_cancels_i
     );
 }
 
+/// The desktop asks for it (`set_card_waits_controls`): the card gives way to open controls, however they opened, a button
+/// stands in for it, the countdown waits and goes on where it stood when they fade out.
+/// Red: `perl -pi -e 's/if l\.layer\.card_waits_controls \{/if false {/' crates/swiftly-vm/src/player.rs`.
+#[test]
+fn a_waiting_card_gives_way_to_the_controls_and_comes_back() {
+    let left = |r: &Rig| match r.vm.offer().view {
+        OfferView::Card { seconds_left, .. } => seconds_left,
+        other => panic!("{other:?}"),
+    };
+    let started = |r: &Rig| {
+        r.vm.take_effects()
+            .iter()
+            .any(|e| matches!(e, PlayerEffect::StartEpisode { .. }))
+    };
+    let card_up = || {
+        let r = rig_with(0.0, true, PlayerPrefs::default());
+        r.vm.set_card_waits_controls(true);
+        r.vm.set_sections(vec![Segment::new(Art::Credits, 3500.0, 3600.0)]);
+        r.picture(101.0, 3499.0, 3600.0);
+        r.run(101.0, 103.0, 3499.0);
+        r.run(103.0, 106.0, 3501.0);
+        r
+    };
+    for wake in [
+        PlayerIntent::WakeControlsBeside,
+        PlayerIntent::WakeControls,
+        PlayerIntent::ToggleControls,
+    ] {
+        let r = card_up();
+        // The bar of the start is gone by itself; only then a wake is a wake.
+        if r.vm.controls().visible {
+            r.vm.send(PlayerIntent::ToggleControls, 106.0);
+        }
+        let before = left(&r);
+        r.vm.send(wake.clone(), 106.1);
+        assert!(r.vm.controls().visible, "{wake:?}");
+        assert!(r.vm.card_waits(), "{wake:?}");
+        assert!(
+            matches!(
+                r.vm.offer().view,
+                OfferView::Button {
+                    next_episode: true,
+                    countdown: None,
+                    ..
+                }
+            ),
+            "{wake:?}: {:?}",
+            r.vm.offer().view
+        );
+        // Kept open for longer than the whole countdown.
+        let mut at = 106.1;
+        while at < 121.0 {
+            r.run(at, at + 2.0, 3504.0 + (at - 106.1));
+            at += 2.0;
+            r.vm.send(wake_again(&wake), at);
+        }
+        assert!(!started(&r), "{wake:?}: the countdown ran on");
+        // They fade out: the card is back where it stood, runs out and starts the next episode.
+        r.vm.send(PlayerIntent::ToggleControls, at);
+        assert!(!r.vm.controls().visible);
+        assert_eq!(left(&r), before, "{wake:?}");
+        r.run(at, at + 9.0, 3504.0 + (at - 106.1));
+        assert!(started(&r), "{wake:?}: the card came back for good");
+    }
+    // The button starts it at once.
+    let r = card_up();
+    r.vm.send(PlayerIntent::WakeControls, 106.1);
+    r.vm.send(PlayerIntent::PressOffering, 106.2);
+    assert!(started(&r));
+}
+
+/// What keeps the controls open: a toggle would close them.
+fn wake_again(wake: &PlayerIntent) -> PlayerIntent {
+    match wake {
+        PlayerIntent::ToggleControls => PlayerIntent::WakeControls,
+        other => other.clone(),
+    }
+}
+
 #[test]
 fn next_episode_is_prepared_even_without_next_automatic_but_only_on_a_good_network() {
     // The old screen prepared always (when the network is favourable); "next automatic" only gates the advance.

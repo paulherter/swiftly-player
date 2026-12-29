@@ -46,6 +46,25 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     private let headers: [String: String]
     /// The way asked for while the engine is made, for the first opening; every later one asks anew.
     private var firstWay: Task<StreamWay, Never>?
+    /// For a server with own headers: the engine opens an address on 127.0.0.1 and never gets the headers; the forwarder
+    /// fetches the stream with them. Ends with this engine. Made with the first address that needs it (``playerWay(_:_:)``).
+    private var forwarder: JellyfinKit.StreamForwarder?
+    /// **Off until it is measured on devices** (start, seeking, Live TV, HDR, AirPlay). Off, the engine gets address and
+    /// headers as ever; so it does without own headers, unless ``forwardsSignIns`` says otherwise.
+    private static let forwardsStreams: Bool = {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-SwiftlyStreamForwarder") { return true }
+        #endif
+        return forwardsSignIns
+    }()
+    /// The same for every address that carries a sign-in, on a server without own headers too: a redirect while the title
+    /// plays is then followed by the app's rule. **Off, and a decision of its own:** a local service for everybody.
+    private static let forwardsSignIns: Bool = {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-SwiftlyStreamForwarderSignIns") { return true }
+        #endif
+        return false
+    }()
     private let runtime: Double
     /// A built download (one audio track picked) has no duration in its header: the second try declares the stored runtime.
     private var declaresRuntime = false
@@ -101,6 +120,10 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     private var lastBeat = -1
     private var ended = false
     private(set) var pictureShown = false
+    /// Picture in Picture shows the title.
+    var inSmallWindow: Bool { engine.pictureInPictureActive }
+    /// The core gave the stream up and its error page stands: only a new load brings the film back.
+    var givenUp: (@MainActor () -> Bool)?
     /// The engine's session stands: `load` returned or the first picture is there. Until then a subtitle track inside the file
     /// is not handed over (`checkTracks`).
     private var sessionReady = false
@@ -286,6 +309,9 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     /// position, and the title comes back paused unless the press asked for play.
     func restoreAfterBackground(thenPlay: Bool, force: Bool = false) {
         guard !stopped else { return }
+        // A stream the core gave up: its clock may have run on without a picture, a rebuild would stand paused at that place
+        // and take the place of the new load.
+        if !thenPlay, givenUp?() == true { return }
         // Picture in Picture keeps the picture; it is not rebuilt under the window (a rebuild there showed grey). A stale or
         // failed pipeline waits for the Play press (which rebuilds first) or the end of the window.
         #if os(iOS)
@@ -305,6 +331,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         let position = lastPosition
         AppLog.writeOut("[Lebenslage] Bild zurück: Pipeline neu aufbauen ab \(Int(position)) s (Engine \(engine.needsForegroundVideoRestore) · veraltet \(health.stale) · Fehler \(engineFailed || failureReported))")
         health.rebuilt(at: position)
+        let mine = opening
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -313,8 +340,9 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
                 // transport it comes back in, so it is asked for as soon as the rebuild has begun.
                 let rebuild = Task { @MainActor in try await self.engine.reloadAtCurrentPosition() }
                 await Task.yield()
-                if !self.restore.playsAfter { self.engine.pause() }
+                if self.opening == mine, !self.restore.playsAfter { self.engine.pause() }
                 try await rebuild.value
+                guard self.opening == mine else { return }
                 // The engine's reload returns quietly when it has nothing to reopen (a torn-down session): that is not a rebuild.
                 if case .error = self.engine.state { throw RebuildError.stillFailed }
                 if case .idle = self.engine.state { throw RebuildError.stillFailed }
@@ -323,8 +351,9 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
                 if self.restore.finished() { self.engine.play() } else { self.engine.pause() }
                 AppLog.writeOut("[Lebenslage] Bild zurück nach \(Int(Date().timeIntervalSince(began) * 1000)) ms · Zustand \(self.engine.state)")
             } catch is CancellationError {
-                self.restore.finished()
+                if self.opening == mine { self.restore.finished() }
             } catch {
+                guard self.opening == mine else { return }
                 // The engine's reload could not bring it back: load the title anew at the same position (our own full load).
                 self.restore.finished()
                 AppLog.writeOut("[Lebenslage] Bild zurück gescheitert: \(error) · lade neu ab \(Int(position)) s")
@@ -387,6 +416,19 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         Dictionary(OwnHeaders.of(url).map { ($0.name, $0.value) }, uniquingKeysWith: { _, last in last })
     }
 
+    /// What the engine opens for `url`, and the headers it sends: with ``forwardsStreams`` an address of the forwarder and no
+    /// headers where the server has own ones (with ``forwardsSignIns`` also where the address carries a sign-in), else `url`
+    /// and `headers` as they are.
+    private func playerWay(_ url: URL, _ headers: [String: String]) -> (address: URL, headers: [String: String]) {
+        guard Self.forwardsStreams, !OwnHeaders.of(url).isEmpty || (Self.forwardsSignIns && AddressAccess.isIn(url))
+        else { return (url, headers) }
+        let forwarder = self.forwarder ?? JellyfinKit.StreamForwarder(signIns: Self.forwardsSignIns)
+        self.forwarder = forwarder
+        let address = forwarder.address(for: url)
+        // It could not listen: as without it.
+        return address == url ? (url, headers) : (address, [:])
+    }
+
     private static func way(_ url: URL, _ headers: [String: String], converted: Bool, live: Bool) -> Task<StreamWay, Never> {
         Task.detached(priority: .userInitiated) { await StreamWay.find(url, headers: headers, converted: converted, live: live) }
     }
@@ -394,6 +436,12 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     private func open(start: Double) {
         opening += 1
         let mine = opening, reported = attempt
+        #if canImport(UIKit)
+        // A rebuild still under way is this opening's now: it must not pause the title when it ends.
+        restore = ForegroundRestore()
+        // Whatever a long rest left behind goes with the old pipeline.
+        health.rebuilt(at: start)
+        #endif
         let forSound = soundSwapPlays != nil
         soundWaits = false
         ended = false
@@ -425,7 +473,8 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             guard let self, !Task.isCancelled, !self.stopped, self.opening == mine else { return }
             if !self.url.isFileURL { AppLog.writeOut("[Aether] Weg \(way.elsewhere ? "anderer Server" : "eigener Server") · gewartet \(Int(Date().timeIntervalSince(began) * 1000)) ms") }
             var options = LoadOptions()
-            options.httpHeaders = way.headers
+            let opens = self.playerWay(way.address, way.headers)
+            options.httpHeaders = opens.headers
             options.applySwiftlyAudioPolicy()
             if let live = self.liveProfile {
                 options.isLive = true
@@ -463,10 +512,11 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             })
             let tracks = external.map { file in
                 let stream = (self.request.source.mediaStreams ?? []).first { $0.index == file.index }
-                return ExternalSubtitleTrack(url: file.address, name: stream?.displayTitle,
+                // The files stay with the own server also when the film does not.
+                let opens = self.playerWay(file.address, way.elsewhere ? Self.ownHeaders(file.address) : [:])
+                return ExternalSubtitleTrack(url: opens.address, name: stream?.displayTitle,
                                              language: stream?.language, isForced: stream?.isForced ?? false,
-                                             // The files stay with the own server also when the film does not.
-                                             httpHeaders: way.elsewhere ? Self.ownHeaders(file.address) : nil,
+                                             httpHeaders: way.elsewhere ? opens.headers : nil,
                                              formatHint: file.address.pathExtension.isEmpty ? "srt" : nil)
             }
             // A file declared at load on a server transcode (HLS) becomes a WebVTT rendition of the server's stream, which
@@ -495,7 +545,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             options.displayCriteriaOwner = FrameTick.allowedInSwiftly ? .engine : .host
             #endif
             do {
-                _ = try await self.engine.load(url: way.address, startPosition: start > 0.5 ? start : nil,
+                _ = try await self.engine.load(url: opens.address, startPosition: start > 0.5 ? start : nil,
                                                options: options,
                                                audioSourceStreamIndex: firstAudio.map(Int32.init))
                 guard !Task.isCancelled, !self.stopped, self.opening == mine else { return }
@@ -635,6 +685,51 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         engine.$softwarePiPSource.sink { [weak self] _ in self?.rebuildPiP() }.store(in: &bag)
         engine.$currentAVPlayer.sink { [weak self] _ in self?.rebuildPiP() }.store(in: &bag)
         #endif
+        engine.$currentAVPlayer.map { player in
+            player.map { NotificationCenter.default.publisher(for: AVPlayer.rateDidChangeNotification, object: $0).eraseToAnyPublisher() }
+                ?? Empty().eraseToAnyPublisher()
+        }
+        .switchToLatest()
+        .sink { [weak self] note in
+            let reason = (note.userInfo?[AVPlayer.rateDidChangeReasonKey] as? String).map(AVPlayer.RateDidChangeReason.init(rawValue:))
+            // On the main thread at once: the engine plays again in the very next step.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.rateChanged(reason) }
+            } else {
+                Task { @MainActor in self?.rateChanged(reason) }
+            }
+        }.store(in: &bag)
+    }
+
+    #if DEBUG
+    /// Tests only: the player the small window drives.
+    var testPlayer: AVPlayer? { engine.currentAVPlayer }
+    #endif
+
+    private var handingPause = false
+
+    /// Pause in the small window or on an AirPlay receiver: handed to the engine as a pause (`OutsidePause`).
+    private func rateChanged(_ reason: AVPlayer.RateDidChangeReason?) {
+        guard !stopped, !handingPause, let player = engine.currentAVPlayer else { return }
+        #if canImport(UIKit)
+        let rebuilding = restore.isRestoring || soundSwapPlays != nil
+        #else
+        let rebuilding = soundSwapPlays != nil
+        #endif
+        guard OutsidePause.isPress(reason: reason, rate: player.rate, enginePlays: engine.state == .playing,
+                                   controlledOutside: engine.pictureInPictureActive || player.isExternalPlaybackActive,
+                                   rebuilding: rebuilding) else { return }
+        AppLog.writeOut("[Aether] Pause von außen übernommen")
+        let item = player.currentItem
+        // The player reports every `pause()`, also one while it rests: the engine's own must not come back here.
+        handingPause = true
+        engine.pause()
+        handingPause = false
+        Task { @MainActor [weak self] in
+            // The item is gone: the engine stopped it for a reload of its own, and the title goes on after it.
+            guard let self, !self.stopped, item != nil, player.currentItem !== item else { return }
+            self.engine.play()
+        }
     }
 
     // MARK: Events
@@ -1486,6 +1581,8 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         #endif
         engine.setSoftwareVideoFrameTimeObserver(nil)
         engine.stop(resetDisplayCriteria: resetDisplay)
+        forwarder?.end()
+        forwarder = nil
         PlaybackWake.shared.hold(false)
         surface.removeFromSuperview()
         overlay.layer.removeFromSuperlayer()

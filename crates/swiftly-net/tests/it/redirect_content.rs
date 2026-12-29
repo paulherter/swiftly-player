@@ -330,28 +330,158 @@ async fn an_unproven_https_address_gets_no_content() {
     assert!(!end.seen()[0].contains("made-up"));
 }
 
-/// A request that wants the 3xx rather than another method still gets it.
+/// A `POST /auth` with content that is to stay one, to `url`.
+async fn keeping(url: &str, tls: &TlsOptions) -> HttpResponse {
+    let t = ReqwestTransport::with_tls(TransportConfig::default(), tls).expect("transport");
+    let mut r = HttpRequest::new(Method::Post, Url::parse(url).expect("url"));
+    r.set_header("Cookie", "made-up-session");
+    r.body = Some(CONTENT.as_bytes().to_vec());
+    r.keep_method = true;
+    t.send(r).await.expect("answer")
+}
+
+fn both_names() -> TlsOptions {
+    TlsOptions {
+        accept_invalid_hosts: vec!["127.0.0.1".into(), "localhost".into()],
+        ..TlsOptions::default()
+    }
+}
+
+/// A request that keeps its method goes along on the own server's way from http to https, whole.
 #[tokio::test]
-async fn a_request_that_keeps_its_method_still_gets_the_redirect() {
+async fn a_request_that_keeps_its_method_arrives_whole_on_https() {
     for status in ["301 Moved Permanently", "302 Found"] {
         let end = secure();
         let own = Service::http(moved_whole(
             status,
             format!("https://127.0.0.1:{}", end.port),
         ));
-        let tls = TlsOptions {
-            accept_invalid_hosts: vec!["127.0.0.1".into()],
-            ..TlsOptions::default()
-        };
-        let t = ReqwestTransport::with_tls(TransportConfig::default(), &tls).expect("transport");
         let url = format!("http://127.0.0.1:{}/auth", own.port);
-        let mut r = HttpRequest::new(Method::Post, Url::parse(&url).expect("url"));
-        r.body = Some(CONTENT.as_bytes().to_vec());
-        r.keep_method = true;
-        assert_eq!(
-            t.send(r).await.expect("answer").status.to_string(),
-            status[..3]
-        );
-        assert_eq!(end.seen(), Vec::<String>::new());
+        assert_eq!(keeping(&url, &both_names()).await.status, 200, "{status}");
+        let seen = end.seen();
+        assert_eq!(seen.len(), 1, "{status}");
+        assert!(seen[0].starts_with("POST /auth "), "{status}");
+        assert!(seen[0].ends_with(CONTENT), "{status}");
+        assert!(seen[0].contains("made-up-session"), "{status}");
     }
+}
+
+/// Everywhere else it gets the 3xx rather than another method, and nobody else is asked.
+#[tokio::test]
+async fn a_request_that_keeps_its_method_gets_every_other_redirect() {
+    let (http, https) = (plain(), secure());
+    let own_https = format!("https://127.0.0.1:{}", https.port);
+    let own_http = format!("http://127.0.0.1:{}", http.port);
+    let names = [
+        format!("http://localhost:{}", http.port),
+        format!("https://localhost:{}", https.port),
+    ];
+    let mut ways = vec![("http", "303 See Other", own_https.clone())];
+    for status in ["301 Moved Permanently", "302 Found"] {
+        // Another name; another port of the same scheme; from https to http.
+        for name in &names {
+            ways.push(("http", status, name.clone()));
+        }
+        ways.push(("http", status, own_http.clone()));
+        ways.push(("https", status, own_https.clone()));
+        ways.push(("https", status, own_http.clone()));
+    }
+    for (scheme, status, to) in ways {
+        let answers = moved_whole(status, to.clone());
+        let own = if scheme == "http" {
+            Service::http(answers)
+        } else {
+            Service::https(answers)
+        };
+        let url = format!("{scheme}://127.0.0.1:{}/auth", own.port);
+        let answer = keeping(&url, &both_names()).await;
+        assert_eq!(answer.status.to_string(), status[..3], "{scheme} to {to}");
+    }
+    // An https address whose certificate says nothing about the server is not known to be the own one.
+    let own = Service::http(moved_whole("301 Moved Permanently", own_https));
+    let every = TlsOptions {
+        accept_invalid_certs: true,
+        ..TlsOptions::default()
+    };
+    let url = format!("http://127.0.0.1:{}/auth", own.port);
+    assert_eq!(keeping(&url, &every).await.status, 301);
+    assert_eq!(http.seen(), Vec::<String>::new());
+    assert_eq!(https.seen(), Vec::<String>::new());
+}
+
+/// Whose answer it is: only the server asked can refuse the sign-in, over any way of its own.
+#[tokio::test]
+async fn an_answer_says_whether_the_way_left_the_server() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU16, Ordering};
+    let refuses = || reply("401 Unauthorized", "", "");
+    for status in STATUSES {
+        // Another name answers.
+        let other = Service::http(move |_| refuses());
+        let own = Service::http(moved(status, format!("http://localhost:{}/in", other.port)));
+        let url = |port: u16| format!("http://127.0.0.1:{port}/Users/u1");
+        let answer = call(Method::Get, &url(own.port), false).await;
+        assert_eq!((answer.status, answer.elsewhere), (401, true), "{status}");
+        assert!(!answer.refuses_sign_in(), "{status}");
+
+        // own -> another -> own: the sign-in stayed behind on the way.
+        let back = Arc::new(AtomicU16::new(0));
+        let to = Arc::clone(&back);
+        let between = Service::http(move |_| {
+            let to = to.load(Ordering::SeqCst);
+            reply(
+                status,
+                &format!("Location: http://127.0.0.1:{to}/back\r\n"),
+                "",
+            )
+        });
+        let away = format!("Location: http://localhost:{}/in\r\n", between.port);
+        let own = Service::http(move |request| {
+            if request.starts_with("GET /back ") {
+                refuses()
+            } else {
+                reply(status, &away, "")
+            }
+        });
+        back.store(own.port, Ordering::SeqCst);
+        let answer = call(Method::Get, &url(own.port), false).await;
+        assert_eq!(own.seen().len(), 2, "{status}");
+        assert_eq!((answer.status, answer.elsewhere), (401, true), "{status}");
+        assert!(!answer.refuses_sign_in(), "{status}");
+
+        // The own server itself, now on https.
+        let end = Service::https(move |_| refuses());
+        let own = Service::http(moved(status, format!("https://127.0.0.1:{}/in", end.port)));
+        let answer = call(Method::Get, &url(own.port), false).await;
+        assert_eq!((answer.status, answer.elsewhere), (401, false), "{status}");
+        assert!(answer.refuses_sign_in(), "{status}");
+    }
+}
+
+/// A change another server answers is neither done nor refused; a redirect that is not followed is the own server's answer.
+#[tokio::test]
+async fn another_servers_answer_to_a_change_does_not_count() {
+    for says in ["200 OK", "401 Unauthorized", "404 Not Found"] {
+        for status in STATUSES {
+            let other = Service::http(move |_| reply(says, "", "{}"));
+            let own = Service::http(moved_whole(
+                status,
+                format!("http://localhost:{}", other.port),
+            ));
+            let url = format!("http://127.0.0.1:{}/UserFavoriteItems/f1", own.port);
+            for method in [Method::Post, Method::Delete] {
+                let answer = call(method, &url, false).await;
+                assert!(answer.elsewhere, "{status} {says} {method:?}");
+                assert!(answer.of_server(method, &[]).is_err(), "{status} {says}");
+            }
+        }
+    }
+    let other = plain();
+    let own = Service::http(moved_whole(
+        "307 Temporary Redirect",
+        format!("http://localhost:{}", other.port),
+    ));
+    let url = format!("http://127.0.0.1:{}/Sessions/Playing", own.port);
+    let answer = call(Method::Post, &url, true).await;
+    assert_eq!((answer.status, answer.elsewhere), (307, false));
 }

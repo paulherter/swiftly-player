@@ -436,6 +436,43 @@ fn a_dismissed_card_lets_the_screen_rest_after_the_end() {
     );
 }
 
+/// The pointer moves just before the end: the card gives way to the controls, which fade out after the end too; then it comes
+/// back, counts on and the next episode starts. Esc under the controls does not take the waiting card away.
+#[test]
+fn a_card_behind_the_controls_comes_back_after_the_end() {
+    let mut r = AtEnd::new(4.0);
+    assert!(matches!(r.screen.vm().offer().view, OfferView::Card { .. }));
+    r.screen.pointer_move(300.0, 300.0, r.now);
+    assert!(r.screen.vm().controls().visible);
+    assert!(
+        matches!(
+            r.screen.vm().offer().view,
+            OfferView::Button {
+                next_episode: true,
+                ..
+            }
+        ),
+        "{:?}",
+        r.screen.vm().offer()
+    );
+    r.end();
+    let took = r.rest(20_000.0);
+    assert!(
+        r.asked(),
+        "after {took} ms the card stands at {:?} and no frame is wanted",
+        r.screen.vm().offer()
+    );
+    assert!(took > 3_000.0, "{took} ms: the countdown waited");
+
+    let mut r = AtEnd::new(4.0);
+    r.screen.pointer_move(300.0, 300.0, r.now);
+    r.screen.back(r.now);
+    assert!(
+        r.screen.is_closed(),
+        "Esc leaves the player as without a card"
+    );
+}
+
 /// "Sleep at the end of this episode": the card runs out without a switch, then the screen rests.
 #[test]
 fn the_end_the_user_wants_to_sleep_on_lets_the_screen_rest() {

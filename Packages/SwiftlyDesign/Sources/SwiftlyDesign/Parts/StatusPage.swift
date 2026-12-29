@@ -178,6 +178,7 @@ public struct SwiftlyStatusPage: View {
     @Environment(\.verticalSizeClass) private var vertical
     #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.swiftlyStatusButtonsBeside) private var beside
     #if os(tvOS)
     @Namespace private var actions
     @Environment(\.swiftlyStatusTakesFocus) private var takesFocus
@@ -258,7 +259,8 @@ public struct SwiftlyStatusPage: View {
 
     @ViewBuilder private var buttons: some View {
         if hasButtons {
-            VStack(spacing: m.quietGap) {
+            let row = beside ? AnyLayout(HStackLayout(spacing: SwiftlyTokens.Spacing.md)) : AnyLayout(VStackLayout(spacing: m.quietGap))
+            row {
                 if let primary { button(primary, mode: .primary) }
                 if let secondary { button(secondary, mode: .secondary) }
                 if let quiet { button(quiet, mode: .quiet) }
@@ -382,7 +384,7 @@ public struct SwiftlyStatusPage: View {
                 if let symbol {
                     symbol.font(.system(size: SwiftlyPartsTheme.statusPlateSymbol)).foregroundStyle(look.symbolQuiet)
                         .frame(width: SwiftlyPartsTheme.statusPlate, height: SwiftlyPartsTheme.statusPlate)
-                        .background(look.plate, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous))
+                        .background(look.plate, in: RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous))
                         .accessibilityHidden(true)
                 }
                 if let title {
@@ -397,9 +399,14 @@ public struct SwiftlyStatusPage: View {
         }
         .padding(SwiftlyTokens.Spacing.lg)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(look.card, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous))
+        .background(look.card, in: RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous))
         .accessibilityElement(children: .combine)
     }
+}
+
+extension EnvironmentValues {
+    /// A wide page has room for two buttons next to each other. Off by default: they stand under each other.
+    @Entry public var swiftlyStatusButtonsBeside: Bool = false
 }
 
 #if os(tvOS)

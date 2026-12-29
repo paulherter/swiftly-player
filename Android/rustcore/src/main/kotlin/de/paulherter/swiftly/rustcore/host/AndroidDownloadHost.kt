@@ -18,7 +18,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * What the app supplies to the download host: the server-side questions and the sentence for a failure. Everything
@@ -33,8 +32,8 @@ interface DownloadHooks {
     suspend fun sections(id: String): List<PlayerSection>?
     /** The series' episodes as the server's `Items` JSON plus the next episode's landscape image. */
     suspend fun successor(id: String, seriesId: String): Pair<ByteArray, String?>?
-    /** The server's own headers (`ownHeadersFields`), set on every request of this host. */
-    fun prepare(connection: HttpURLConnection)
+    /** The server's own headers for this address (`ownHeadersFields`), on every request of this host. */
+    fun headers(address: String): Map<String, String>
     /** The sentence for the screen: a status (`Kern.downloadErrorText`) or an error. */
     fun failureText(status: Int?, error: Throwable?): String
 }
@@ -125,15 +124,15 @@ class AndroidDownloadHost(
     /** The partial file could not be opened or written (full disk, no permission): a network error is not this. */
     private class DiskError(cause: IOException) : IOException(cause.message, cause)
 
+    private fun open(address: String, more: Map<String, String> = emptyMap()): HttpURLConnection =
+        RedirectWay.open(address, more, own = hooks.headers(address)) { it.connectTimeout = 15000; it.readTimeout = 30000 }
+
     /** Returns the size of the finished file, or `null` if it could not be put in place. */
     private suspend fun transfer(id: String, generation: Long, file: String, address: String): Long? {
         val part = part(file)
         val already = if (part.exists()) part.length() else 0L
-        val c = URL(address).openConnection() as HttpURLConnection
+        val c = open(address, if (already > 0) mapOf("Range" to "bytes=$already-") else emptyMap())
         try {
-            c.connectTimeout = 15000; c.readTimeout = 30000
-            hooks.prepare(c)
-            if (already > 0) c.setRequestProperty("Range", "bytes=$already-")
             val code = c.responseCode
             // An error page is not a finished file.
             if (code !in 200..299) throw HttpStatus(code)
@@ -244,10 +243,8 @@ class AndroidDownloadHost(
             runCatching {
                 // A Plex address may still wait for the server to prove itself.
                 val real = de.paulherter.swiftly.rustcore.settledPicture(url) ?: return@runCatching
-                val c = URL(real).openConnection() as HttpURLConnection
+                val c = open(real)
                 try {
-                    c.connectTimeout = 15000; c.readTimeout = 30000
-                    hooks.prepare(c)
                     val new = File(target.path + ".neu")
                     val ok = c.responseCode in 200..299 && c.inputStream.use { i -> new.outputStream().use { i.copyTo(it) } } > 0
                     if (!ok) new.delete() else if (new.renameTo(target)) onImage?.invoke(name)

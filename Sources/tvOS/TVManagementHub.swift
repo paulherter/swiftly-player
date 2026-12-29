@@ -129,20 +129,21 @@ struct HubTabStyle: ButtonStyle {  // lint-components: allow tv focus style, pac
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            // **White means the focus, and only the focus**: the open tab rests on the grey of a chosen choice, so two white
+            // **White means the focus, and only the focus**: the open tab rests on the lighter surface of a chosen filter, so two white
             // tabs never stand side by side.
             .foregroundStyle(focused ? Theme.reason : Theme.font)
-            .background(Capsule().fill(focused ? SwiftlyTokens.Colors.stateFocusFill.color
-                                               : (selected ? SwiftlyTokens.Colors.glassPlayerOpen.color : Theme.area)))
-            .shadow(color: .black.opacity(focused ? 0.35 : 0), radius: focused ? 18 : 0, y: focused ? 8 : 0)
-            .scaleEffect(focused ? Theme.focusMagnifier : 1)
+            // A plain surface, not the chips' glass: these buttons also stand in lists that fade under a mask, and glass in a
+            // masked group has nothing behind it to work on. The page's ground is one flat colour, so it looks the same.
+            .background(Capsule().fill(focused ? Theme.focusWhite
+                                               : (selected ? SwiftlyTokens.Colors.baseWhite.color.opacity(SwiftlyTVLook.chipChosen) : Theme.area)))
+            .scaleEffect(focused ? Theme.focusPillMagnifier : 1)
             .animation(Theme.focusAnimation, value: focused)
     }
 }
 
 /// The poster of a hub row. Its stand-in symbol turns dark with the row, which is white in focus.
 @MainActor func hubPoster(_ address: String?) -> some View {
-    Picture(url: address.flatMap { URL(string: $0) }, width: 80, height: 120) {
+    Picture(url: address.flatMap { URL(string: $0) }, width: 80, height: 120, corner: SwiftlyTVLook.rowCover) {
         Image(icon: "film", size: 44).tvRowInk(Theme.font)
     }
     .accessibilityHidden(true)
@@ -217,7 +218,7 @@ struct TVAskLayer: View {
             }
             .frame(width: ActionPanel.width, alignment: .leading)
         }
-        .transition(.opacity)
+        .transition(.tvPanel)
     }
 }
 

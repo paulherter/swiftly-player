@@ -244,6 +244,12 @@ struct SeriesOut {
     button_text: String,
     #[serde(rename = "staffeln")]
     seasons: Vec<SeasonOut>,
+    /// The seasons the player offers, the empty ones too; missing in a seed and when the server gave no seasons.
+    #[serde(rename = "staffelnPlayer", skip_serializing_if = "Option::is_none")]
+    player_seasons: Option<Vec<SeasonOut>>,
+    /// The server gave no season list this time: `staffeln` is empty because of that, not because there is none.
+    #[serde(rename = "staffelnFehlen", skip_serializing_if = "std::ops::Not::not")]
+    seasons_refused: bool,
     #[serde(rename = "gewaehlt", skip_serializing_if = "Option::is_none")]
     selected: Option<String>,
     #[serde(rename = "darsteller")]
@@ -261,6 +267,17 @@ struct SeriesOut {
     /// The series' TMDB id: what the Seerr screens (season states, season chooser) ask for.
     #[serde(skip_serializing_if = "Option::is_none")]
     tmdb: Option<i64>,
+}
+
+fn seasons_out(seasons: &[Item]) -> Vec<SeasonOut> {
+    seasons
+        .iter()
+        .map(|s| SeasonOut {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            number: s.index_number,
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -473,6 +490,17 @@ pub trait DetailServer: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Vec<Item>, ErrorKind>> + Send {
         self.seasons(series)
     }
+    /// The seasons a page lists and the ones the player offers, from one answer. The player offers every season with a
+    /// place on the server, also one without an episode.
+    fn seasons_of_page(
+        &self,
+        series: &str,
+    ) -> impl Future<Output = Result<(Vec<Item>, Vec<Item>), ErrorKind>> + Send {
+        async {
+            let seasons = self.seasons_listing(series).await?;
+            Ok((seasons.clone(), seasons))
+        }
+    }
     /// The episodes a page lists, as [`DetailServer::seasons_listing`].
     fn episodes_listing(
         &self,
@@ -576,6 +604,16 @@ impl<T: HttpTransport + 'static> DetailServer for Client<T> {
     }
     async fn seasons_listing(&self, series: &str) -> Result<Vec<Item>, ErrorKind> {
         Client::<T>::seasons_listing(self, series).await
+    }
+    async fn seasons_of_page(&self, series: &str) -> Result<(Vec<Item>, Vec<Item>), ErrorKind> {
+        let with_missing = swiftly_model::switches::shows_missing_episodes();
+        let all = self.seasons_answered(series, with_missing).await?;
+        let listed = swiftly_model::switches::without_hollow_seasons(all.clone());
+        let offered = all
+            .into_iter()
+            .filter(|s| !(with_missing && s.is_missing_placeholder()))
+            .collect();
+        Ok((listed, offered))
     }
     async fn episodes_listing(
         &self,
@@ -1091,9 +1129,11 @@ impl<S: DetailServer> DetailOf<S> {
         };
         let (checked, seasons) =
             futures_util::future::join(c.state_in_series_checked(&series.id), async {
-                c.seasons_listing(&series.id).await.ok()
+                c.seasons_of_page(&series.id).await.ok()
             })
             .await;
+        let seasons_refused = seasons.is_none();
+        let (seasons, offered) = seasons.unzip();
         // A failed state answer is shown as before (the lenient lookup) but never stored.
         let (state, state_known) = match checked {
             Ok(state) => (state, true),
@@ -1112,7 +1152,10 @@ impl<S: DetailServer> DetailOf<S> {
         let selected =
             SeasonSelectionRule::choose(&seasons, hint_id.as_deref(), hint_number, state.as_ref())
                 .map(|s| s.id.clone());
-        json(&self.series_out(&series, state.as_ref(), &seasons, selected, false))
+        let mut out = self.series_out(&series, state.as_ref(), &seasons, selected, false);
+        out.player_seasons = offered.as_deref().map(seasons_out);
+        out.seasons_refused = seasons_refused;
+        json(&out)
     }
 
     /// Changes the account's stored shape of series `id` (the one [`Self::series_seed`] and the series view model read).
@@ -1199,14 +1242,9 @@ impl<S: DetailServer> DetailOf<S> {
                 play_head: Some(self.play_head(f)),
             }),
             button_text: self.text.series_button(state, false),
-            seasons: seasons
-                .iter()
-                .map(|s| SeasonOut {
-                    id: s.id.clone(),
-                    name: s.name.clone(),
-                    number: s.index_number,
-                })
-                .collect(),
+            seasons: seasons_out(seasons),
+            player_seasons: None,
+            seasons_refused: false,
             selected,
             actors: self.people_out(&folks),
             backdrop: self.backdrop(series, state, seed),
@@ -1546,7 +1584,11 @@ impl<S: DetailServer> DetailOf<S> {
     }
 
     pub async fn remember(&self, id: &str, on: bool) -> String {
-        self.request(self.client.set_watchlist(id, on).await).await
+        let done = self.client.set_watchlist(id, on).await;
+        if let (Ok(()), Some((cache, scope))) = (&done, self.cache.as_ref()) {
+            cache.note_remembered(scope, id, on);
+        }
+        self.request(done).await
     }
 
     pub async fn watched(&self, id: &str, on: bool) -> String {

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use swiftly_library::KeyValue;
+use swiftly_playback::track_rule::{Choice, write_choice};
 
 /// What the start-failed screen says (`EmptyState` in `startScrim`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +125,13 @@ pub trait TrackMemoryStore: Send + Sync {
     fn load(&self, key: &str) -> HashMap<String, String>;
     /// Stores it again.
     fn save(&self, key: &str, all: &HashMap<String, String>);
+    /// Keeps a pick made by hand. A host whose [`load`](Self::load) also gives picks that are not the person's own here
+    /// leaves those out of what it stores.
+    fn remember(&self, key: &str, title: &str, choice: &Choice) {
+        let mut all = self.load(key);
+        write_choice(&mut all, title, choice);
+        self.save(key, &all);
+    }
 }
 
 /// What comes up after a finished title (`Community.Trigger`).

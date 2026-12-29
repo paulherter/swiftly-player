@@ -3,8 +3,10 @@
 
 use std::sync::Arc;
 
+use swiftly_accounts::{SecretRead, SecretStore, ServerBundles};
 use swiftly_library::Store;
 use swiftly_seerr::{PasswordOwner, PasswordVault, STRAY_PASSWORDS_CLEARED};
+use swiftly_vm::{SeerrStash, ViewCache};
 
 /// The names in the host's secure store.
 #[uniffi::export(with_foreign)]
@@ -45,6 +47,34 @@ pub(crate) fn clear(
     own: impl FnOnce() -> Option<Vec<PasswordOwner>>,
 ) -> bool {
     swiftly_seerr::clear_stray_passwords(&Vault(names, store), own)
+}
+
+/// Keeps the Seerr answers of everybody who is here (`SeerrStash::keep_only`). `false`: something could not be read, so nobody
+/// knows whose they are, and all of them stay.
+pub(crate) fn keep_answers(
+    cache: Option<&ViewCache>,
+    names: &dyn SeerrPasswordNames,
+    secrets: &dyn SecretStore,
+    accounts: impl FnOnce() -> Option<ServerBundles>,
+) -> bool {
+    let Some(cache) = cache else { return true };
+    SeerrStash::keep_only(cache, || {
+        let names = names.names()?;
+        let all = accounts().filter(|all| !all.any_unreadable())?;
+        let mut stored = Vec::new();
+        for name in names {
+            if !name.starts_with("seerr|") || name.ends_with("|passwort") {
+                continue;
+            }
+            match secrets.read(&name) {
+                SecretRead::Value(text) => stored.push(text),
+                SecretRead::Missing => {}
+                SecretRead::Unreadable => return None,
+            }
+        }
+        Some(SeerrStash::sessions_of(&all, &stored))
+    })
+    .is_some()
 }
 
 /// Replicas for the tests of both ways in.

@@ -44,6 +44,8 @@ for abi in "${abis[@]}"; do
     ./configure --prefix="$src/install" --arch=$arch --cpu=$cpu --cc="$TC/$triple-clang" --cross-prefix="$TC/llvm-" \
       --nm="$TC/llvm-nm" --ar="$TC/llvm-ar" --ranlib="$TC/llvm-ranlib" --strip="$TC/llvm-strip" \
       ${extra[@]+"${extra[@]}"} "${opts[@]}" >configure.log 2>&1 || { tail -30 configure.log; exit 1; }
+    # The libraries carry the configure line: it names no folder of the build machine.
+    sed -i.bak -e "s|$src|/src|g" -e "s|$NDK|/ndk|g" config.h && rm config.h.bak
     # License gate: the build must be LGPL, never GPL or non-free.
     grep -q "define CONFIG_GPL 0" config.h && grep -q "define CONFIG_NONFREE 0" config.h && grep -q "define CONFIG_VERSION3 0" config.h || { echo "NOT LGPL-2.1 ONLY"; exit 1; }
     make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" >make.log 2>&1 || { tail -30 make.log; exit 1; }

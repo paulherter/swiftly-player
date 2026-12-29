@@ -406,9 +406,47 @@ pub fn list_write(
     list_map(text, &mut bend)
 }
 
+/// How much of a body [`starts_list`] looks at before it says no.
+const LIST_START: usize = 64;
+
+/// Whether a body that begins with `head` is a playlist, whatever its type and its name say; `None` while more of it is needed.
+pub fn starts_list(head: &[u8]) -> Option<bool> {
+    const BOM: &[u8] = b"\xef\xbb\xbf";
+    const TAG: &[u8] = b"#EXTM3U";
+    if head.len() < BOM.len() && BOM.starts_with(head) {
+        return None;
+    }
+    let text = head.strip_prefix(BOM).unwrap_or(head).trim_ascii_start();
+    if text.starts_with(TAG) {
+        return Some(true);
+    }
+    if TAG.starts_with(text) && head.len() < LIST_START {
+        return None;
+    }
+    Some(false)
+}
+
+/// Whether the type leaves open what a body is, so that its beginning has to tell. Picture and sound are named clearly: their
+/// head goes on at once, as a slow tuner may send the first bytes long after it and the player waits only for so long. The types
+/// of playlists (`audio/mpegurl`) are known before this is asked.
+pub fn type_is_open(kind: Option<&str>) -> bool {
+    let kind = kind.unwrap_or_default().trim().to_ascii_lowercase();
+    !["video/", "audio/", "image/"]
+        .iter()
+        .any(|clear| kind.starts_with(clear))
+}
+
+/// Whether an answer with this `Content-Range` is only a part of its file.
+pub fn is_part(content_range: Option<&str>) -> bool {
+    content_section_read(content_range)
+        .is_some_and(|(from, until, total)| from > 0 || until + 1 < total)
+}
+
 /// The playlist `text` with every address in it, as written there, replaced by `bend`.
 pub fn list_map(text: &str, bend: &mut dyn FnMut(&str) -> String) -> String {
-    text.split('\n')
+    // A byte order mark would make the first row an address.
+    text.trim_start_matches('\u{feff}')
+        .split('\n')
         .map(|raw| {
             let (row, cr) = match raw.strip_suffix('\r') {
                 Some(r) => (r, true),
@@ -737,6 +775,43 @@ mod tests {
         assert!(f.contains_key("ETag"));
         let plain = passed_fields(|n| (n == "Content-Length").then(|| "99".to_owned()));
         assert_eq!(plain["Content-Length"], "99");
+    }
+
+    #[test]
+    fn a_playlist_is_known_by_its_beginning() {
+        for yes in [
+            "#EXTM3U",
+            "#EXTM3U\n#EXTINF:4,",
+            "\r\n #EXTM3U\n",
+            "\u{feff}#EXTM3U\n",
+        ] {
+            assert_eq!(starts_list(yes.as_bytes()), Some(true), "{yes:?}");
+            // However the pieces of the body fall.
+            let whole = yes.find("U").unwrap() + 1;
+            for n in 0..whole {
+                assert_eq!(starts_list(&yes.as_bytes()[..n]), None, "{yes:?} {n}");
+            }
+        }
+        for no in [
+            "#EXTINF:4,",
+            "the film",
+            "\u{1a}E\u{df}",
+            "1\n00:00:01,000",
+            "\u{feff}1",
+        ] {
+            assert_eq!(starts_list(no.as_bytes()), Some(false), "{no:?}");
+        }
+        assert_eq!(starts_list(&[b' '; 64]), Some(false), "not without end");
+        for open in [None, Some("application/octet-stream"), Some("text/plain")] {
+            assert!(type_is_open(open), "{open:?}");
+        }
+        for clear in ["video/mp2t", "Video/MP4; codecs=x", "audio/mpeg"] {
+            assert!(!type_is_open(Some(clear)), "{clear}");
+        }
+        assert!(!is_part(None));
+        assert!(!is_part(Some("bytes 0-99/100")));
+        assert!(is_part(Some("bytes 0-98/100")));
+        assert!(is_part(Some("bytes 1-99/100")));
     }
 
     /// StreamNextLeaderTests.list

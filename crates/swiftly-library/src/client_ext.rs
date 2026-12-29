@@ -160,10 +160,10 @@ pub async fn remembered_items<T: HttpTransport>(
             ..ItemsQuery::default()
         })
         .await?;
-    Ok(ItemsResponse::new(
-        ListRules::in_rails_episode(&full.items, &page),
-        total,
-    ))
+    Ok(
+        ItemsResponse::new(ListRules::in_rails_episode(&full.items, &page), total)
+            .of_delivered(page.len()),
+    )
 }
 
 /// The whole list in "By name" order: one slim request, sorted here (`naturalList`,
@@ -234,7 +234,7 @@ pub async fn natural_page<T: HttpTransport>(
         .iter()
         .filter_map(|s| by_id.get(&s.id).cloned())
         .collect();
-    Ok(ItemsResponse::new(items, total))
+    Ok(ItemsResponse::new(items, total).of_delivered(slice.len()))
 }
 
 /// New titles of a genre, `None` if the server did not answer (`title(genre:limit:)`,
@@ -290,25 +290,38 @@ pub async fn title_person_page<T: HttpTransport>(
 
 /// A page of a genre, newest first, with the server's total; otherwise like
 /// [`title_person_page`] (`titleWithNumber(genre:limit:startIndex:)`, `People.swift:83-94`).
+///
+/// A page whose entries are all hidden (series without episodes) is passed over for the next one that has a title
+/// (F-598): an empty page has no tile that could ask for more. The caller still counts on from its own `start_index`;
+/// what it then gets twice, it drops by id.
 pub async fn title_genre_page<T: HttpTransport>(
     client: &JellyfinClient<T>,
     genre: &str,
     limit: i64,
     start_index: i64,
 ) -> Option<(Vec<Item>, i64)> {
-    let answer = client
-        .items(&ItemsQuery {
-            limit,
-            start_index,
-            sort_by: "DateCreated".into(),
-            sort_order: "Descending".into(),
-            recursive: true,
-            include_item_types: vec!["Movie".into(), "Series".into()],
-            genres: vec![genre.into()],
-            ..ItemsQuery::default()
-        })
-        .await
-        .ok()?;
+    let mut query = ItemsQuery {
+        limit,
+        start_index,
+        sort_by: "DateCreated".into(),
+        sort_order: "Descending".into(),
+        recursive: true,
+        include_item_types: vec!["Movie".into(), "Series".into()],
+        genres: vec![genre.into()],
+        ..ItemsQuery::default()
+    };
+    let mut answer = client.items(&query).await.ok()?;
+    for _ in 0..HIDDEN_PAGES {
+        query.start_index += i64::try_from(answer.delivered).unwrap_or(0);
+        if !answer.items.is_empty()
+            || answer.delivered == 0
+            || query.start_index >= answer.total_record_count
+        {
+            break;
+        }
+        query.limit = limit.max(300);
+        answer = client.items(&query).await.ok()?;
+    }
     let total = answer
         .total_record_count
         .max(i64::try_from(answer.items.len()).unwrap_or(i64::MAX));
@@ -548,6 +561,8 @@ pub async fn year_options<T: HttpTransport>(
     Ok(years)
 }
 
+/// At most this many wholly hidden pages of a genre are passed over at once.
+const HIDDEN_PAGES: usize = 40;
 /// Titles per request of the audio scan.
 const SCAN_PAGE: usize = 500;
 /// At most this many requests per library (a cap, so an enormous library cannot run for ever).

@@ -26,6 +26,22 @@ enum TurnReport {
         }
     }
 
+    /// Does the window stay locked against turning after a title opened or closed? Once at the moment itself and once when every
+    /// movement is over: "true" in the second line is the leftover that keeps each later player upright. Reading only.
+    static func lockLine(_ what: String) {
+        func line(_ when: String) {
+            for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                guard let window = scene.keyWindow else { continue }
+                AppLog.writeOut("[Sperre] \(what) · \(when) · Szene \(scene.activationState.rawValue) · \(held(window))")
+            }
+        }
+        line("gerade")
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            line("2 s danach")
+        }
+    }
+
     private static var entry = "unbekannt"
     private static var tapped: CFTimeInterval = 0
     private static var device: String { "Gerät \(UIDevice.current.orientation.rawValue)" }

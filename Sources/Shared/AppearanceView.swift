@@ -18,6 +18,8 @@ struct PresentationView: View {
 
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
+    /// The Mac's settings window: one column.
+    @Environment(\.settingsWindow) private var settingsWindow
     /// "Winter jetzt" (test builds): mirrors `LookClock.winterOverride`, so the row redraws.
     @State private var winterNow = LookClock.winterOverride
     @State private var genreSelection = false
@@ -36,12 +38,12 @@ struct PresentationView: View {
             // The same ground as every other page. It was briefly its own (`gruppengrund`)
             // because pure black under a card was the whole distance at once; since the ground
             // is #101010 the jump is a fifth of that and needs no exception.
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             // **Two columns when wide**, like Settings and Playback: on the left what the page
             // shows at all, on the right the genres. A narrow list in a wide window was the
             // only page that did not.
             Group {
-                if wide {
+                if wide, !settingsWindow {
                     if page == .start {
                         // Two columns only where each one has room for its rows: in the iPad's profile split this page
                         // stands in a column of about 580 pt, and there "Weiterschauen" broke as "Weiterschaue / n" next to
@@ -81,9 +83,8 @@ struct PresentationView: View {
         List { content() }
             .listStyle(.grouped)
             .scrollContentBackground(.hidden)
-            .listSectionSpacing(Theme.groupTop)
-            .contentMargins(.horizontal, Theme.margin(wide: wide), for: .scrollContent)
-            .contentMargins(.top, Theme.groupTop - Theme.firstGroupTrim, for: .scrollContent)
+            // A list takes its margins in place of the safe area, so in the Mac's settings they carry the room at the sides too.
+            .modifier(CardListMargins())
             #if os(iOS)
             .environment(\.editMode, .constant(.active))
             #endif
@@ -95,7 +96,7 @@ struct PresentationView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) { content() }
                 .environment(\.kitCards, true)
-                .padding(.top, -Theme.firstGroupTrim)
+                .modifier(FirstGroupTrim())
                 .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.hidden)
@@ -181,7 +182,17 @@ struct PresentationView: View {
 
     /// **The look being worn, with "Change"**: the choice itself happens in the one looks
     /// panel on the home page, where the change is visible at once, like from the profile.
-    private func currentLookRow(_ look: Look) -> some View {
+    @ViewBuilder private func currentLookRow(_ look: Look) -> some View {
+        if settingsWindow {
+            SwiftlyRow(.action, title: Text(verbatim: look.name), action: { GiftFlow.shared.openLooksOnHome() })
+                .inWindow(.button(Text("Ändern")))
+                .accessibilityLabel(Text("Dein Look: \(look.name)"))
+        } else {
+            currentLookCard(look)
+        }
+    }
+
+    private func currentLookCard(_ look: Look) -> some View {
         PlaceButton {
             #if os(iOS)
             SwiftlyHaptics.select()
@@ -232,17 +243,8 @@ struct PresentationView: View {
             let shownRows = model.rowOrder.filter(rowShown)
             ForEach(shownRows, id: \.self) { id in
                 if let library = HomeRowOrder.library(of: id) {
-                    // lint-components: allow same gap as the settings rows; the general scale has no 14
-                    HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
-                        Image(icon: "rectangle.stack", size: Theme.rowSymbolSize)
-                            .font(.app(size: Theme.rowSymbolSize))
-                            .frame(width: Theme.rowIconWidth)
-                        // From the server, so not translated.
-                        Text(verbatim: model.startLibraries.first { $0.id == library }?.name ?? "")
-                            .growing(Theme.rowTitleSize, .medium)
-                    }
-                    .foregroundStyle(Theme.font)
-                    .plainRow()
+                    // From the server, so not translated.
+                    named(model.startLibraries.first { $0.id == library }?.name ?? "", symbol: "rectangle.stack")
                     .row(handle: true, ends: ends(of: id))
                     .deleteDisabled(false)
                 } else if id == HomeRowOrder.seerrArrival {
@@ -285,20 +287,7 @@ struct PresentationView: View {
                     .row(handleSpace: true)
             }
             // "Reihe hinzufügen" belongs to the rows it adds to.
-            PlaceButton { librarySelection = true } label: {
-                // lint-components: allow same gap as the settings rows; the general scale has no 14
-                HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
-                    Image(icon: "plus", size: Theme.rowSymbolSize)
-                        .font(.app(size: Theme.rowSymbolSize))
-                        .frame(width: Theme.rowIconWidth)
-                    Text("Reihe hinzufügen")
-                        .growing(Theme.rowTitleSize, .medium)
-                }
-                    .foregroundStyle(Theme.accent)
-                    .plainRow()
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(Theme.PressRow())
+            adding("Reihe hinzufügen") { librarySelection = true }
             .row(handleSpace: true, ends: CardEnds(last: true))
             .deleteDisabled(true)
         } header: {
@@ -320,6 +309,7 @@ struct PresentationView: View {
             if let row = feed.row("naechsteMaxTage") {
                 SwiftlyRow(.navigation, symbol: SettingsRowsFeed.symbol("naechsteMaxTage"), title: row.titleText,
                          value: feed.shown("naechsteMaxTage"), action: { openDays() })
+                    .inWindow(.slider(SwiftlyRowSteps(days.map(\.choice))))
                     .row()
             }
         } header: {
@@ -335,15 +325,18 @@ struct PresentationView: View {
         Task { @MainActor in daysOpen = true }
     }
 
+    private var days: [SelectionEntry] {
+        feed.options("naechsteMaxTage").map { option in
+            SelectionEntry(id: "naechsteMaxTage" + option.value, text: option.label, selected: option.selected) {
+                feed.choose("naechsteMaxTage", option.value)
+            }
+        }
+    }
+
     private var daysSheet: some View {
         SwiftlySheet(opened: $daysOpen,
                        title: LocalizedStringKey(feed.row("naechsteMaxTage")?.title ?? ""),
-                       entries: daysShown ? feed.options("naechsteMaxTage").map { option in
-                           SelectionEntry(id: "naechsteMaxTage" + option.value, text: option.label,
-                                          selected: option.selected) {
-                               feed.choose("naechsteMaxTage", option.value)
-                           }
-                       } : [],
+                       entries: daysShown ? days : [],
                        label: { $0.text },
                        isSelected: { $0.selected },
                        select: { $0.perform() })
@@ -361,45 +354,78 @@ struct PresentationView: View {
     /// switch, and nobody understood why.
     private var genres: some View {
         KitSection {
-            form("Als eigene Reihen", symbol: "rectangle.grid.1x2", an: !model.genreChips, ends: CardEnds(first: true)) { model.genreChips = false }
-            form("Als Chips über den Reihen", symbol: "capsule", an: model.genreChips) { model.genreChips = true }
+            if settingsWindow {
+                SwiftlyRow(.choice, title: Text("Genres"))
+                    .inWindow(.menu([
+                        SwiftlyRowChoice(id: "rails", text: String(localized: "Als eigene Reihen"), selected: !model.genreChips) { model.genreChips = false },
+                        SwiftlyRowChoice(id: "chips", text: String(localized: "Als Chips über den Reihen"), selected: model.genreChips) { model.genreChips = true },
+                    ]))
+                    .row(ends: CardEnds(first: true))
+                    .deleteDisabled(true)
+            } else {
+                form("Als eigene Reihen", symbol: "rectangle.grid.1x2", an: !model.genreChips, ends: CardEnds(first: true)) { model.genreChips = false }
+                form("Als Chips über den Reihen", symbol: "capsule", an: model.genreChips) { model.genreChips = true }
+            }
 
             ForEach(model.startGenres, id: \.self) { name in
                 // From the server, so not translated.
-                Text(verbatim: name)
-                    // Body text from the ladder instead of its own number: the same size, just
-                    // without the number in the caller. Before: `.app(size: 15)`.
-                    // **Growing with the text, not fixed**. Size and weight are
-                    // the tokens', they just follow the system font. The checkmarks and angles stay
-                    // fixed: those are symbols, not text.
-                    .growing(Theme.rowTitleSize, .medium)
-                    .foregroundStyle(Theme.font)
-                    .plainRow()
+                named(name)
                     .row()
             }
             .onMove { model.startGenres.move(fromOffsets: $0, toOffset: $1) }
             .onDelete { model.startGenres.remove(atOffsets: $0) }
 
             // A button, not a link: in edit mode a link in a list leads nowhere.
-            PlaceButton { genreSelection = true } label: {
+            adding("Genre hinzufügen") { genreSelection = true }
+            .row(ends: CardEnds(last: true))
+            .deleteDisabled(true)
+        } header: {
+            Category(text: "Genres")
+        }
+    }
+
+    /// A row that only names something (a library, a genre) and is dragged by its handle. The name grows with the system's text size.
+    @ViewBuilder private func named(_ name: String, symbol: String? = nil) -> some View {
+        if settingsWindow {
+            SwiftlyRow(.value, title: Text(verbatim: name))
+        } else {
+            // lint-components: allow same gap as the settings rows; the general scale has no 14
+            HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
+                if let symbol {
+                    Image(icon: symbol, size: Theme.rowSymbolSize)
+                        .font(.app(size: Theme.rowSymbolSize))
+                        .frame(width: Theme.rowIconWidth)
+                }
+                Text(verbatim: name)
+                    .growing(Theme.rowTitleSize, .medium)
+            }
+            .foregroundStyle(Theme.font)
+            .frame(maxWidth: .infinity, minHeight: Theme.rowHeight, alignment: .leading)
+            .padding(.horizontal, Theme.edgeSpacing)
+        }
+    }
+
+    /// An action that adds something ("Reihe hinzufügen"): the accent row with a plus; in the Mac's settings window a small button.
+    @ViewBuilder private func adding(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        if settingsWindow {
+            SwiftlyRowButtons { AddButton(title: title, action: action) }
+        } else {
+            PlaceButton(action: action) {
                 // lint-components: allow same gap as the settings rows; the general scale has no 14
                 HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                     Image(icon: "plus", size: Theme.rowSymbolSize)
                         .font(.app(size: Theme.rowSymbolSize))
                         .frame(width: Theme.rowIconWidth)
-                    Text("Genre hinzufügen")
+                    Text(title)
                         .growing(Theme.rowTitleSize, .medium)
                 }
-                    .foregroundStyle(Theme.accent)
-                    .plainRow()
-                    .contentShape(Rectangle())
+                .foregroundStyle(Theme.accent)
+                .frame(maxWidth: .infinity, minHeight: Theme.rowHeight, alignment: .leading)
+                .padding(.horizontal, Theme.edgeSpacing)
+                .contentShape(Rectangle())
             }
             // **This row also responds to the press.** It was the one button on the page without any feedback.
             .buttonStyle(Theme.PressRow())
-            .row(ends: CardEnds(last: true))
-            .deleteDisabled(true)
-        } header: {
-            Category(text: "Genres")
         }
     }
 
@@ -436,6 +462,18 @@ struct PresentationView: View {
 /// There is a reason for a copy at all: `Gruppentitel` brings its page margin, and
 /// in a list the list sets it. The size still belongs in one place, so this reads
 /// it from there instead of writing it again.
+/// The margins of a settings page that is Apple's list (rows to drag). A list takes its margins in place of the safe area.
+private struct CardListMargins: ViewModifier {
+    @Environment(\.wide) private var wide
+    @Environment(\.settingsWindow) private var settingsWindow
+    func body(content: Content) -> some View {
+        content
+            .listSectionSpacing(settingsWindow ? SwiftlyWindowMetric.groupTop : Theme.groupTop)
+            .contentMargins(.horizontal, settingsWindow ? SwiftlyWindowMetric.page : Theme.margin(wide: wide), for: .scrollContent)
+            .contentMargins(.top, settingsWindow ? SwiftlyWindowMetric.pageTop : Theme.groupTop - Theme.firstGroupTrim, for: .scrollContent)
+    }
+}
+
 private struct KitCardsKey: EnvironmentKey { static let defaultValue = false }
 private extension EnvironmentValues {
     /// True on a page of our cards (no Apple list around the sections).
@@ -444,6 +482,7 @@ private extension EnvironmentValues {
 
 private struct KitSection<Body0: View, Head: View, Foot: View>: View {
     @Environment(\.kitCards) private var cards
+    @Environment(\.settingsWindow) private var settingsWindow
     var title: LocalizedStringKey?
     @ViewBuilder var content: () -> Body0
     @ViewBuilder var header: () -> Head
@@ -462,7 +501,9 @@ private struct KitSection<Body0: View, Head: View, Foot: View>: View {
             header()
                 .textCase(nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, SwiftlyTokens.Spacing.md)
+                // In the Mac's settings on the line of the other pages' headings (`SwiftlySettingGroup`).
+                .padding(.leading, settingsWindow ? SwiftlyWindowMetric.groupTitleInset : 0)
+                .padding(.bottom, settingsWindow ? SwiftlyWindowMetric.groupTitleGap : SwiftlyTokens.Spacing.md)
                 .listRowInsets(EdgeInsets())
         } footer: {
             footer()
@@ -483,11 +524,12 @@ private extension KitSection where Foot == EmptyView {
 
 private struct Category: View {
     let text: LocalizedStringKey
+    @Environment(\.settingsWindow) private var settingsWindow
     var body: some View {
         Text(text)
             // The same quiet small heading as every other settings page (`SwiftlySettingGroup`): Prüfer X2 found "Filme und Serien"
             // large and white next to "Bild und Ton" small and grey.
-            .swiftlyText(SwiftlyTokens.TypeScale.labelTile)
+            .swiftlyText(settingsWindow ? SwiftlyWindowMetric.groupTitle : SwiftlyTokens.TypeScale.labelTile)
             .foregroundStyle(AppRow.look.value)
     }
 }
@@ -498,27 +540,34 @@ struct CardEnds: Equatable {
     var first = false
     var last = false
 
-    var shape: UnevenRoundedRectangle {
-        let top = first ? Theme.cornerCard : 0, bottom = last ? Theme.cornerCard : 0
+    var shape: UnevenRoundedRectangle { shape(corner: Theme.cornerCard) }
+
+    /// The Mac's settings window rounds its groups less.
+    func shape(corner: CGFloat) -> UnevenRoundedRectangle {
+        let top = first ? corner : 0, bottom = last ? corner : 0
         return UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
                                       bottomTrailingRadius: bottom, topTrailingRadius: top, style: .continuous)
     }
 }
 
-/// The width the system's drag handle takes from a row of the grouped list: 40 on iPhone, 32 on iPad and the Mac. The lines
+/// The width the system's drag handle takes from a row of the grouped list: 40 on iPhone, 32 on iPad, 43.5 on the Mac. The lines
 /// under the rows end at the card's edge and the switches stand in one column only with the platform's own width.
 #if targetEnvironment(macCatalyst)
-private let handleColumn: CGFloat = 32
+private let handleColumn: CGFloat = 43.5
+/// Where the line between two rows starts: in the Mac's settings window under the titles, as in every other group there.
+private let lineStart: CGFloat = SwiftlyWindowMetric.rowInset
 #else
+private let lineStart: CGFloat = 0
 @MainActor private let handleColumn: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 32 : 40
 #endif
 
 /// The row's own press wash keeps to the card's corners. On a page of our cards the card itself clips.
 private struct CardEndsClip: ViewModifier {
     @Environment(\.kitCards) private var cards
+    @Environment(\.settingsWindow) private var settingsWindow
     let ends: @MainActor () -> CardEnds
     func body(content: Content) -> some View {
-        if cards { content } else { content.clipShape(ends().shape) }
+        if cards { content } else { content.clipShape(ends().shape(corner: settingsWindow ? SwiftlyWindowMetric.groupRadius : Theme.cornerCard)) }
     }
 }
 
@@ -527,15 +576,19 @@ private struct CardEndsClip: ViewModifier {
 private struct CardEndsGround: View {
     let ends: @MainActor () -> CardEnds
     let selected: Bool
-    var body: some View { ends().shape.fill(selected ? Theme.raised : Theme.groupsArea) }
+    @Environment(\.settingsWindow) private var settingsWindow
+    var body: some View {
+        if settingsWindow {
+            // Opaque: a dragged row must not show the rows under it.
+            let shape = ends().shape(corner: SwiftlyWindowMetric.groupRadius)
+            shape.fill(SwiftlyWindowMetric.ground.color).overlay { shape.fill(SwiftlyWindowMetric.group.color) }
+        } else {
+            ends().shape.fill(selected ? Theme.raised : Theme.groupsArea)
+        }
+    }
 }
 
 private extension View {
-    func plainRow() -> some View {
-        frame(maxWidth: .infinity, minHeight: Theme.rowHeight, alignment: .leading)
-            .padding(.horizontal, Theme.edgeSpacing)
-    }
-
     /// A row from our components inside Apple's list: its inner margin removed, since the row brings its own,
     /// the line across the full width like every other card. `handleSpace` keeps a row without a handle
     /// in line with the switches of the rows that have one (`handleColumn`).
@@ -544,7 +597,7 @@ private extension View {
         let lineEnd = handle ? handleColumn : 0
         return padding(.trailing, handleSpace ? handleColumn : 0)
             .modifier(CardEndsClip(ends: ends))
-            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+            .alignmentGuide(.listRowSeparatorLeading) { _ in lineStart }
             .alignmentGuide(.listRowSeparatorTrailing) { d in d.width + lineEnd }
             .listRowInsets(EdgeInsets())
             // **Selected means one step higher.** As long as the checkmark was teal, the
@@ -574,7 +627,7 @@ struct GenreSelectionView: View {
             // The same ground as every other page. It was briefly its own (`gruppengrund`)
             // because pure black under a card was the whole distance at once; since the ground
             // is #101010 the jump is a fifth of that and needs no exception.
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -637,7 +690,7 @@ struct LibrarySelectionView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -691,6 +744,7 @@ struct LibraryTogglesView: View {
     let model: AppModel
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
+    @Environment(\.settingsWindow) private var settingsWindow
     private let feed = SettingsRowsFeed.shared
 
     /// What the page shows: one state, derived in one place.
@@ -712,7 +766,7 @@ struct LibraryTogglesView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             switch page {
             case .ready(let groups):
                 list(groups)
@@ -771,9 +825,7 @@ struct LibraryTogglesView: View {
         }
         .listStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .listSectionSpacing(Theme.groupTop)
-        .contentMargins(.horizontal, Theme.margin(wide: wide), for: .scrollContent)
-        .contentMargins(.top, Theme.groupTop - Theme.firstGroupTrim, for: .scrollContent)
+        .modifier(CardListMargins())
         .fadingUnderSubpageHeader(title: String(localized: "Bibliotheken")) { back() }
     }
 

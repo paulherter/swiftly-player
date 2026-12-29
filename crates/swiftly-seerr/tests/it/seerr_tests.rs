@@ -25,6 +25,36 @@ fn hit(id: i64) -> swiftly_seerr::SeerrHit {
         .unwrap()
 }
 
+/// After a redirect to another server its answer says nothing about this Seerr: the session stays, a request was not made.
+#[test]
+fn another_servers_answer_ends_no_session_and_makes_no_request() {
+    let access = || SeerrAccess::new("https://s.test", "connect.sid=made-up", &[]);
+    for (status, elsewhere, state) in [
+        (401, true, SeerrSessionState::Unreachable),
+        (403, true, SeerrSessionState::Unreachable),
+        (401, false, SeerrSessionState::Invalid),
+        (403, false, SeerrSessionState::Invalid),
+    ] {
+        let mut answer = HttpResponse::new(status, "");
+        answer.elsewhere = elsewhere;
+        let client = SeerrClient::new(access(), MockTransport::new().fallback(answer));
+        assert_eq!(block_on(client.applies()), state, "{status} {elsewhere}");
+    }
+    for status in [200, 201, 202, 401, 403, 409] {
+        let mut answer = HttpResponse::new(status, "{}");
+        answer.elsewhere = true;
+        let client = SeerrClient::new(access(), MockTransport::new().fallback(answer));
+        assert_eq!(
+            block_on(client.ask_for("movie", 1, None)),
+            Err(ErrorKind::Transport(TransportReason::NoHttpResponse)),
+            "{status}"
+        );
+    }
+    let own = MockTransport::new().fallback(HttpResponse::new(201, "{}"));
+    let client = SeerrClient::new(access(), own);
+    assert_eq!(block_on(client.ask_for("movie", 1, None)), Ok(()));
+}
+
 #[test]
 fn people_drop_out() {
     let t = Seerr::hit_from_search(ANSWER.as_bytes());
@@ -968,6 +998,16 @@ mod auto {
         assert_ne!(
             session_time_slot("https://j.test", "jane"),
             session_time_slot("https://j.test", "joe")
+        );
+    }
+
+    #[test]
+    fn the_own_account_slot_is_per_server_and_user() {
+        use swiftly_seerr::own_account_slot;
+        // Swift and Kotlin write the same name: it must never change.
+        assert_eq!(
+            own_account_slot("https://j.test", " Jane "),
+            "seerrOwnAccount|https://j.test|jane"
         );
     }
 

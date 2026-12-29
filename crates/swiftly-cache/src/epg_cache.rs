@@ -157,6 +157,7 @@ impl EpgCache {
             t::put_channels(&tx, &ticket.scope.0, list, now)?;
             tx.commit()
         })?;
+        self.cache.still(&ticket.entity)?;
         Ok(PutOutcome::Stored)
     }
 
@@ -201,6 +202,7 @@ impl EpgCache {
             t::evict(&tx, scope, budget, from, to)?;
             tx.commit()
         })?;
+        self.cache.still(&ticket.entity)?;
         Ok(PutOutcome::Stored)
     }
 

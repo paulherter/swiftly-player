@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import de.paulherter.swiftly.rustcore.SeerrMode
 import de.paulherter.swiftly.rustcore.SeerrLinkStart
 import de.paulherter.swiftly.rustcore.SeerrPasswordSource
+import de.paulherter.swiftly.rustcore.seerrIsAccountName
 import de.paulherter.swiftly.rustcore.seerrModeFromSetting
 import de.paulherter.swiftly.rustcore.seerrPasswordSlot
 import de.paulherter.swiftly.shared.PrimaryButton
@@ -60,6 +61,9 @@ fun BlockTitle(title: String, count: Int, modifier: Modifier = Modifier) {
     }
 }
 
+/** The [password] typed for the sign-in that gave [session]. No data class: nothing may print it. */
+internal class TypedPassword(val session: String, val user: String, val password: String)
+
 /**
  * The Jellyfin account's password for the automatic Seerr sign-in, in the same Keystore-sealed vault as the session
  * (`Store.vaultRead/vaultWrite`). One slot per server and user (`seerrPasswordSlot`, the core's name); written at the
@@ -91,20 +95,25 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
     fun methodsOf(i: SeerrSetupInfo) = i.methods.filter { it.method != SignInMethod.PLEX || app.plexAccountToken() != null }
     val connected: Boolean get() = info?.phase == SetupPhase.CONNECTED
     private var signing: kotlinx.coroutines.Job? = null
+    /** "Adresse ändern" next to what the Swiftly Engine answers itself: the form shows, and the Engine goes on until a sign-in there worked. */
+    private var besideEngine = false
     private val configKey: String get() = "seerrServer|" + app.seerrServer()
 
-    /** What the core now says; a connection it hands back is stored (and the server's address config with it). */
-    private fun settle(s: SeerrSetupScreen) {
+    /** What the core now says; a connection it hands back is stored (and the server's address config with it). [byHand]: a person signed in. */
+    private fun settle(s: SeerrSetupScreen, byHand: Boolean = false) {
         val now = s.info()
         info = now
         link = s.link()
-        app.seerrCarries.value = now.phase == SetupPhase.CONNECTED
+        if (now.phase == SetupPhase.CONNECTED) besideEngine = false
+        app.seerrCarries.value = now.phase == SetupPhase.CONNECTED || besideEngine
         if (now.phase == SetupPhase.CONNECTED) {
             val connection = s.connection()
             if (connection != null) {
                 val access = SeerrScreens.accessOf(connection)
-                if (access == app.seerrStored()) app.seerrConnected.value = true
-                else if (!app.seerrMoveState.takeMoved(s)) app.seerrRemember(access)
+                // The Engine's own session is the account's: neither it nor its address is kept.
+                if (app.seerrIsEngineSession(access)) return app.seerrState()
+                if (access == app.seerrStored()) app.seerrState()
+                else if (!app.seerrMoveState.takeMoved(s)) app.seerrRemember(access, byApp = !byHand)
             }
             now.serverConfig?.let { if (app.store.rememberValue(configKey) != it) app.store.remember(configKey, it) }
         }
@@ -112,13 +121,28 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
 
     /**
      * Is the signed-in media server account an administrator? Only an admin types the Seerr address (the core's
-     * `NotSetUp` rule). As on Apple (`isMediaServerAdmin`): Plex, no answer or no policy count as yes, so nobody is left
-     * with no way in.
+     * `NotSetUp` rule). As on Apple (`isMediaServerAdmin`): Plex counts as yes, no policy as no. No answer is not "no": what the
+     * server said last stands ([ManagementEntry.administrator]), and [askAgain] asks once more.
      */
     private suspend fun mediaServerAdmin(): Boolean {
         val account = app.rk.account() ?: return true
         if (account.serverKind != ServerKind.JELLYFIN) return true
-        return try { app.rk.core().isAdministrator(account) } catch (e: CancellationException) { throw e } catch (_: Exception) { true }
+        return ManagementEntry.administrator(app) ?: false
+    }
+
+    /** Whether the form was last opened for an administrator. */
+    private var openedForAdmin = true
+
+    /**
+     * After [open] or [openLinked], as long as the page is there: a server that did not say whether the account administers it is asked
+     * again, and the form opens once more when it was opened for somebody who does not.
+     */
+    suspend fun askAgain(mode: SeerrMode = this.mode) {
+        val s = screen ?: return
+        ManagementEntry.askAgain(app, app.accountId()) {
+            val admin = ManagementEntry.administrator(app)
+            if (screen === s && seerrOpensAgain(admin, openedForAdmin, connected || besideEngine || signing?.isActive == true)) startLinked(s, mode)
+        }
     }
 
     /** The profile's mode for this server (`seerrModus`, synced; automatic until a person chose), as on Apple. */
@@ -171,26 +195,38 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
      */
     private suspend fun startLinked(s: SeerrSetupScreen, mode: SeerrMode, alone: Boolean = false) {
         looking = mode == SeerrMode.AUTO
+        besideEngine = false
+        val admin = mediaServerAdmin()
+        openedForAdmin = admin
+        // A disconnect is on record: the page asks, the stored password is not used.
+        val disconnected = app.seerrDisconnected()
+        val password = if (alone || disconnected) null else app.seerrPasswordSource()
+        var stored: String? = null
         val now = try {
-            forStoredSession({ app.seerrKey() to app.seerrStored() }) { stored ->
+            forStoredSession({ app.seerrKey() to app.seerrAccess() }) { access ->
+                stored = access
                 withContext(Dispatchers.IO) {
                     try {
-                        s.startLinked(SeerrLinkStart(mode, app.seerrServer().ifEmpty { null }, mediaServerAdmin(), app.store.rememberValue(configKey),
+                        s.startLinked(SeerrLinkStart(mode, app.seerrServer().ifEmpty { null }, admin, app.store.rememberValue(configKey),
                                                      stored?.let { SeerrScreens.connectionOf(it) }, if (alone) null else app.seerrUserName(),
-                                                     app.plexAccountToken()), if (alone) null else app.seerrPasswordSource())
+                                                     if (disconnected) null else app.plexAccountToken(), app.seerrMoveState.engine, app.seerrAsksFirst()), password)
                     } catch (e: CancellationException) { throw e } catch (_: Exception) {}
                 }
                 s.info()
             }
         } finally { looking = false }
+        // Disconnected on another device while Seerr was answering: nobody asked for this connection any more.
+        if (!disconnected && app.seerrDisconnected()) return startLinked(s, mode, alone)
         working = false
         opened = true
         if (now == null) { info = s.info(); link = s.link(); return }
         // The automatic mode did not trust what was stored (no origin, or an address of this device, e.g. left by a test run and carried
         // here by the settings sync): delete it, also for the sync, and the session that belongs to it.
         if (now.forgetServerConfig) app.store.forgetSynced(configKey)
-        if (now.forgetSession) app.seerrDrop()
+        // Opened with the Engine's own session: a refusal there says nothing about the stored one.
+        if (now.forgetSession && stored?.let(app::seerrIsEngineSession) != true) app.seerrDrop()
         settle(s)
+        app.seerrOpened(connected, silent = link?.state == LinkState.UNREACHABLE)
     }
 
     /** The automatic mode's one field or button: the media server account signs in (name from the account, password stored or typed). */
@@ -207,8 +243,8 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
             working = false
             // Another profile is active by now: the answer is not for it.
             if (app.seerrKey() != account) { info = s.info(); link = s.link(); return@launch }
-            settle(s)
-            if (connected) { app.seerrPasswordRemember(name, word); done() }
+            settle(s, byHand = true)
+            if (connected) { app.seerrPasswordRemember(name, word); app.seerrOwnAccount = false; done() }
         }
     }
 
@@ -222,9 +258,10 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
         val account = app.seerrKey()
         signing = run.launch {
             this@SeerrSetupHost.working = true
+            val way = method
             val working = launch(Dispatchers.IO) {
                 try {
-                    when (method) {
+                    when (way) {
                         SignInMethod.LOCAL -> s.signInLocal(typed, own, email, password)
                         SignInMethod.PLEX -> s.signInPlex(typed, own, app.plexAccountToken().orEmpty())
                         else -> s.signInJellyfin(typed, own, user, password)
@@ -235,36 +272,53 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
             this@SeerrSetupHost.working = false
             // Another profile is active by now: the answer is not for it.
             if (app.seerrKey() == account) {
-                settle(s)
+                settle(s, byHand = true)
                 // As on Apple: the password is kept only once Seerr took it (the automatic sign-in needs it later).
-                if (seerrKeepsPassword(connected, method, app.seerrUserName(), user)) app.seerrPasswordRemember(user, password)
+                // Another name's Jellyfin account is not this one's either.
+                val others = way != SignInMethod.PLEX && !seerrIsAccountName(app.seerrUserName().orEmpty(), user)
+                if (connected) app.seerrOwnAccount = way == SignInMethod.LOCAL || others
+                if (seerrKeepsPassword(connected, way, app.seerrUserName(), user)) app.seerrPasswordRemember(user, password)
             } else { info = s.info(); link = s.link() }
             done()
         }
     }
 
-    fun editAddress() { screen?.let { s -> s.editAddress(); settle(s) } }
+    /** "Adresse ändern": the form asks for the address. A session in use stays until a sign-in elsewhere worked. */
+    fun editAddress() {
+        val s = screen ?: return
+        val beside = connected && app.seerrAnsweredByEngine
+        if (s.editAddress()) besideEngine = beside
+        settle(s)
+    }
 
     /** "Verbindung trennen" on the settings page: the core's status moves, the stored session and the password go (as `SeerrSetupFlow.disconnect`). */
     fun disconnectLinked(done: () -> Unit) {
         val s = screen ?: return
         s.disconnect(); app.seerrDisconnect(); app.seerrPasswordSource()?.forget(); done()
         info = s.info(); link = s.link()
+        // The Engine answers again: the page opens on that.
+        if (app.seerrAnsweredByEngine) { working = true; run.launch { startLinked(s, mode) } }
     }
 
-    /** Forgets the connection (core, vault, platform cookies) and shows the form again. */
+    private var leaving: kotlinx.coroutines.Job? = null
+
+    /** Forgets the connection (core, vault, platform cookies) and shows the form again. One at a time: a second start on the same screen would drop the first one's answer. */
     fun disconnect(done: () -> Unit) {
         val s = screen ?: return
+        if (leaving?.isActive == true) return
         s.disconnect(); app.seerrDisconnect(); app.seerrPasswordSource()?.forget(); done()
-        run.launch { startLinked(s, mode, alone = true) }
+        leaving = run.launch { startLinked(s, mode, alone = true) }
     }
 }
+
+/** Whether the Seerr form opens once more: the server now says [admin], it was not opened for one, and nobody is [busy] or signed in. */
+internal fun seerrOpensAgain(admin: Boolean?, openedForAdmin: Boolean, busy: Boolean): Boolean = admin == true && !openedForAdmin && !busy
 
 @Composable
 fun rememberSeerrSetup(app: SwiftlyApplication): SeerrSetupHost {
     val run = rememberCoroutineScope()
     val host = remember { SeerrSetupHost(app, run) }
-    LaunchedEffect(app.seerrServer()) { host.open() }
+    LaunchedEffect(app.seerrServer()) { host.open(); host.askAgain() }
     return host
 }
 
@@ -302,7 +356,7 @@ fun SeerrSettingsPage(app: SwiftlyApplication, back: () -> Unit) {
     /** "Advanced": custom headers for a service in front of Seerr. They end up in the credentials, i.e. the vault. */
     val headers = rememberHeaderRow()
     val mode = seerrModeFromSetting(modeRaw)
-    LaunchedEffect(modeRaw, retry, app.seerrServer()) { host.openLinked(mode) }
+    LaunchedEffect(modeRaw, retry, app.seerrServer()) { host.openLinked(mode); host.askAgain(mode) }
     val link = host.link
     val wide = LocalWide.current
     val edge = Theme.edgeSpacing
@@ -336,6 +390,8 @@ fun SeerrSettingsPage(app: SwiftlyApplication, back: () -> Unit) {
                     Column(Modifier.padding(horizontal = edge).padding(top = SwiftlyTokens.Spacing.md.dp),
                            verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
                         if (link.asksAddress) LoginField(address, { address = it }, Glyph.Chain, translated("seerr.example.de"), address = true)
+                        // Nobody types a password for an address the page does not show.
+                        if (link.asksPassword) link.address?.let { Text(it, style = Theme.body, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) }
                         if (link.asksPassword) LoginField(password, { password = it }, Glyph.Padlock, translated("Passwort"), secret = true)
                         host.info?.error?.let { Text(it, style = Theme.footnote, color = Theme.error) }
                         if ((!link.asksAddress || address.isNotEmpty()) && (!link.asksPassword || password.isNotEmpty())) {
@@ -358,19 +414,26 @@ fun SeerrSettingsPage(app: SwiftlyApplication, back: () -> Unit) {
                 }
             }
 
-            // Automatic mode is one status line (plus the one field or button it needs): no address, no "disconnect". Those belong to the manual mode.
-            if (mode == SeerrMode.MANUAL) {
-                if (host.connected) {
+            // Automatic mode is one status line, plus the one field or button it needs, and what is connected can be disconnected there too
+            // (F-589). Not where the Engine answers itself: another address belongs to the manual mode.
+            // Also while Seerr does not answer: what is stored can be disconnected all the same.
+            val own = app.seerrConnected.value && !app.seerrAnsweredByEngine
+            if (mode == SeerrMode.MANUAL || link != null && host.opened && !app.seerrAnsweredByEngine && (host.connected || own)) {
+                if (host.connected || own) {
                     Spacer(Modifier.height(xl))
                     SettingGroup(translated("Verbunden")) {
                         ValueRow(Glyph.Chain, app.seerrAddress().orEmpty())
                         // Not "Sign out" but "Disconnect": on Seerr's side everything stays as it is.
-                        ValueRow(Glyph.CrossCircle, translated("Verbindung trennen")) {
-                            host.disconnectLinked { address = ""; password = "" }
+                        if (app.seerrAnsweredByEngine) {
+                            ValueRow(Glyph.Chain, translated("Adresse ändern")) { host.editAddress() }
+                        } else {
+                            ValueRow(Glyph.CrossCircle, translated("Verbindung trennen")) {
+                                host.disconnectLinked { address = ""; password = "" }
+                            }
                         }
                     }
-                    Spacer(Modifier.height(xl))
-                    SettingGroup(translated("Home")) {
+                    if (mode == SeerrMode.MANUAL) Spacer(Modifier.height(xl))
+                    if (mode == SeerrMode.MANUAL) SettingGroup(translated("Home")) {
                         ChoiceRow(Glyph.BellDot, translated("Ankunft-Hinweise anzeigen"), null, seerrArrivalOn(app)) {
                             seerrArrivalSet(app, it)
                         }

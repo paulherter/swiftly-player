@@ -297,6 +297,7 @@ impl From<&DiscordDisplayInfo> for DiscordDisplay {
             subline: d.subline.clone(),
             from: d.from_unix,
             until: d.until_unix,
+            cover: None,
         }
     }
 }

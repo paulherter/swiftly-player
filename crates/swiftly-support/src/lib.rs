@@ -8,6 +8,7 @@
 //! - [`support`], [`copy`]: status, usage, prompt rules, watch-time feed, German/English copy,
 //!   tips, product ids.
 //! - [`subtitle`]: `SubtitleLook`, its VLC options and the mpv mapping.
+//! - [`passed_on`]: the support of the Player as Swiftly Music follows it on the same device.
 //! - [`licenses`]: the typed `LICENSES/components.json`.
 
 pub mod base32;
@@ -22,6 +23,7 @@ pub mod log_ring;
 pub mod look;
 pub mod look_store;
 pub mod marks;
+pub mod passed_on;
 pub mod season;
 pub mod subtitle;
 pub mod subtitle_box;

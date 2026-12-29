@@ -13,7 +13,6 @@ use swiftly_seerr::CookieJar;
 use swiftly_seerr::issues::IssueKind;
 
 use crate::seerr_admin_io::SeerrAdminScreen;
-use crate::seerr_delete::delete_offered;
 use crate::seerr_io::SeerrHub;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -405,7 +404,7 @@ pub struct TitleMenuEntry {
 
 impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
     /// What Seerr adds to the More menu of a title the own server has: "Problem melden" for an account that may
-    /// report, "Vom Server löschen" for one that manages requests (unless this device locked the delete). Empty
+    /// report, "Vom Server löschen" by the rule of [`SeerrHub::may_delete`]. Empty
     /// without a working connection. Every platform asks here, so the rule and the words live once.
     pub fn title_menu(&self) -> Vec<TitleMenuEntry> {
         if !self.available() {
@@ -420,7 +419,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
                 text: t.t("Problem melden"),
             });
         }
-        if delete_offered(perms.can_manage_requests()) {
+        if self.may_delete() {
             out.push(TitleMenuEntry {
                 kind: TitleMenuKind::DeleteFromServer,
                 text: t.t("Vom Server löschen"),

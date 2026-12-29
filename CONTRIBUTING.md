@@ -8,6 +8,47 @@ transcode will not be merged.
 Code, comments, file names and documentation are English. The user interface is
 translated; all texts live in `translations/` (see "Translations" below).
 
+## Your first contribution
+
+A wrong text needs no build: see [Translations](#translations). For code:
+
+1. **Fork the repository and make a branch from `main`.**
+
+   ```bash
+   git clone https://github.com/<your-name>/swiftly-player.git
+   cd swiftly-player
+   git switch -c fix-short-name
+   ```
+
+2. **Build the app you want to change.** You only need the tools of that one system;
+   [Building](Documentation/Building.md) lists them.
+
+   | System | Build |
+   |---|---|
+   | Windows, Linux | `cargo build -p swiftly-desktop --features mpv` |
+   | iPhone, iPad, Apple TV, Mac (on a Mac) | `Werkzeuge/rust-kern.sh`, then open `Swiftly.xcodeproj` and run the scheme of your device |
+   | Android, Android TV | `Werkzeuge/rust-kern-android.sh`, then `cd Android && ./gradlew :phone:assembleDirectDebug` |
+
+   No media server at hand? `cargo xtask fixture-server --port 8096 --real-shapes`
+   starts a small one (user `demo`, password `demo`).
+
+3. **Make one change and run the tests that cover it.**
+
+   | You changed | Run |
+   |---|---|
+   | `crates/`, `xtask/` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` |
+   | `Packages/JellyfinKit` | `cd Packages/JellyfinKit && swift test` |
+   | `translations/` | the `l10n` command under [Translations](#translations) |
+   | screens in `Sources/` or `Android/` | build the app and try the change on a device, simulator or emulator |
+
+4. **Open a pull request against `main`** and fill in the form: what, why, and where you
+   tested it. "I could not test it on X" is a fine answer.
+
+After that, GitHub runs the same checks on your branch; for a first pull request a
+maintainer has to start them. If one is red and you do not see why, just ask in the
+pull request. We review it, merge it under your name, and it ships with the next
+beta: [How pull requests are merged](#how-pull-requests-are-merged) has the details.
+
 ## Layout
 
 | Path | What lives there |
@@ -39,8 +80,8 @@ cargo xtask fixture-server --port 8096 --real-shapes        # a fake Jellyfin se
 
 Apple platforms (Xcode 26 or newer): `Werkzeuge/rust-kern.sh` builds the core
 framework and runs `xcodegen`; then open `Swiftly.xcodeproj` and build the scheme
-for your platform. `scripts/check.sh` runs the fast checks; the Apple build
-commands are in `Documentation/Building.md`.
+for your platform. The build commands for the terminal are in
+`Documentation/Building.md`.
 
 Android: `Werkzeuge/rust-kern-android.sh`, then
 `cd Android && ./gradlew :phone:assembleDirectDebug` (JDK, Android SDK and NDK;
@@ -124,7 +165,7 @@ force one. A text that is missing in a language is shown in English.
 maintainers fill in the other languages afterwards.
 
 **Add a language.** Copy `translations/en/` to `translations/<code>/` (a BCP 47
-code such as `fr` or `pt-BR`), translate the values in all three files, give
+code such as `fr` or `pt-BR`), translate the values in all files, give
 plural texts the forms your language needs, and open a pull request. The
 maintainer decides whether a new language is added.
 
@@ -160,7 +201,7 @@ translation). The last two only fail with `--strict`.
 to `translations/`. A pull request that only touches `translations/` is also
 fine; the maintainers regenerate the rest.
 
-The CI check (`.github/workflows/check.yml`, also `Werkzeuge/l10n-check.sh`)
+The CI check (`.github/workflows/check.yml`)
 runs `check --strict` on every pull request that touches `translations/` or
 `crates/swiftly-l10n/`.
 

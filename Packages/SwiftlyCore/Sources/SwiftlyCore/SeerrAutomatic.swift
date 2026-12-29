@@ -5,17 +5,34 @@ import Foundation
 /// server's address (`SeerrSetupScreen.start`, `seerrAutoSignIn`). Same rule, change both together.
 public enum SeerrAutomatic {
     /// Always over https. Over http only when the media server itself is on http, or when a person typed exactly this
-    /// address. `config` is the per-server setting `seerrServer` (the core's JSON).
-    public static func mayUsePassword(mediaAddress: String?, config: String?, address: String) -> Bool {
-        if scheme(address) == "https" || scheme(mediaAddress) == "http" { return true }
+    /// address. `config` is the per-server setting `seerrServer` (the core's JSON). With `engine` the media server is a Swiftly
+    /// Engine (the core's `may_sign_in_at_engine`): only to the Engine itself or to a typed address.
+    public static func mayUsePassword(mediaAddress: String?, config: String?, address: String, engine: Bool = false) -> Bool {
+        if engine {
+            if let mediaAddress, same(mediaAddress, address) { return true }
+        } else if scheme(address) == "https" || scheme(mediaAddress) == "http" { return true }
         guard let stored = stored(config), stored.source == "typed" else { return false }
         return same(stored.address, address)
     }
 
     /// The same for the address inside `config`; true without one (nothing is signed in to then).
-    public static func mayUsePassword(mediaAddress: String?, config: String?) -> Bool {
+    public static func mayUsePassword(mediaAddress: String?, config: String?, engine: Bool = false) -> Bool {
         guard let stored = stored(config) else { return true }
-        return mayUsePassword(mediaAddress: mediaAddress, config: config, address: stored.address)
+        return mayUsePassword(mediaAddress: mediaAddress, config: config, address: stored.address, engine: engine)
+    }
+
+    /// The setting `seerrServer` next to a Swiftly Engine at `engine` (the core's `config_at_engine`): an address the search
+    /// stored becomes the Engine's own, everything else stays.
+    public static func configAtEngine(_ engine: String, config: String?) -> String? {
+        guard let stored = stored(config), stored.source == "found", !same(stored.address, engine),
+              let own = try? JSONEncoder().encode(["address": engine, "source": "found"]) else { return config }
+        return String(decoding: own, as: UTF8.self)
+    }
+
+    /// Whether the session at `address` belongs to a Seerr the search found next to a Swiftly Engine at `engine` (the core's
+    /// `is_found_next_to_engine`): the Engine answers requests itself, so the session gives way.
+    public static func isFoundNextToEngine(_ engine: String, config: String?, address: String) -> Bool {
+        !same(engine, address) && stored(config)?.source == "found"
     }
 
     /// Whether the session at `address` is left over from a search that still accepted http, next to a media server on

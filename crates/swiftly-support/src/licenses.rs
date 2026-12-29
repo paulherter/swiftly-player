@@ -16,6 +16,9 @@ pub struct LicenseComponent {
     pub version: String,
     /// SPDX identifier.
     pub spdx: String,
+    /// The licence in words, where the identifier is not one a person knows.
+    #[serde(rename = "lizenz", default)]
+    pub license: Option<String>,
     /// Copyright holder.
     #[serde(rename = "urheber")]
     pub author: String,
@@ -34,6 +37,13 @@ pub struct LicenseComponent {
     /// An optional note.
     #[serde(rename = "notiz", default)]
     pub note: Option<String>,
+}
+
+impl LicenseComponent {
+    /// The licence as the pages show it: its words, else the identifier.
+    pub fn shown_license(&self) -> &str {
+        self.license.as_deref().unwrap_or(&self.spdx)
+    }
 }
 
 /// A titled section of the written offer.

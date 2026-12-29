@@ -71,6 +71,10 @@ pub struct ItemsResponse {
     pub items: Vec<Item>,
     /// Server total; the item count where the server omits it.
     pub total_record_count: i64,
+    /// How many entries the server delivered, with those that are not in `items` (hidden or unreadable). The next page
+    /// starts behind these, never behind `items` (F-598).
+    #[serde(skip)]
+    pub delivered: usize,
 }
 
 #[derive(Deserialize)]
@@ -84,14 +88,17 @@ struct RawItemsResponse {
 /// The entries of `Items`. Fast path: the whole array reads as `Item`s straight from the text
 /// (no intermediate DOM, about 2.4x faster); only when one entry cannot be read the lenient path
 /// runs, which skips exactly the unreadable entries. Both give the same list when every entry
-/// is readable.
-fn read_items<E: serde::de::Error>(raw: &serde_json::value::RawValue) -> Result<Vec<Item>, E> {
-    match serde_json::from_str::<Vec<Item>>(raw.get()) {
-        Ok(items) => Ok(items),
-        Err(_) => serde_json::from_str::<Lenient<Item>>(raw.get())
-            .map(|l| l.0)
-            .map_err(E::custom),
+/// is readable. The number is how many entries the array has, readable or not.
+fn read_items<E: serde::de::Error>(
+    raw: &serde_json::value::RawValue,
+) -> Result<(Vec<Item>, usize), E> {
+    if let Ok(items) = serde_json::from_str::<Vec<Item>>(raw.get()) {
+        let delivered = items.len();
+        return Ok((items, delivered));
     }
+    let items = serde_json::from_str::<Lenient<Item>>(raw.get()).map_err(E::custom)?;
+    let all = serde_json::from_str::<Vec<serde::de::IgnoredAny>>(raw.get()).map_err(E::custom)?;
+    Ok((items.0, all.len()))
 }
 
 /// Decodes leniently (Models.swift:76-88): entries that cannot be read are
@@ -100,9 +107,9 @@ fn read_items<E: serde::de::Error>(raw: &serde_json::value::RawValue) -> Result<
 impl<'de> Deserialize<'de> for ItemsResponse {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = RawItemsResponse::deserialize(deserializer)?;
-        let items = match &raw.items {
+        let (items, delivered) = match &raw.items {
             Some(r) => read_items::<D::Error>(r)?,
-            None => Vec::new(),
+            None => (Vec::new(), 0),
         };
         // The total stays the server's: paging offsets count its entries, not ours.
         let total = raw.total_record_count.unwrap_or(items.len() as i64);
@@ -112,17 +119,25 @@ impl<'de> Deserialize<'de> for ItemsResponse {
         Ok(Self {
             items,
             total_record_count: total,
+            delivered,
         })
     }
 }
 
 impl ItemsResponse {
-    /// Memberwise initializer (Models.swift:71).
+    /// Memberwise initializer (Models.swift:71): a page of which nothing was left out.
     pub fn new(items: Vec<Item>, total_record_count: i64) -> Self {
         Self {
+            delivered: items.len(),
             items,
             total_record_count,
         }
+    }
+
+    /// The same page, of which the server delivered `delivered` entries.
+    pub fn of_delivered(mut self, delivered: usize) -> Self {
+        self.delivered = delivered;
+        self
     }
 }
 
@@ -151,6 +166,7 @@ mod tests {
             ["a", "c"]
         );
         assert_eq!(r.total_record_count, 2);
+        assert_eq!(r.delivered, 3, "the unreadable entry counts for paging");
         let none: ItemsResponse = serde_json::from_str(r#"{"Items":null}"#).unwrap();
         assert_eq!((none.items.len(), none.total_record_count), (0, 0));
         assert!(serde_json::from_str::<ItemsResponse>(r#"{"Items":5}"#).is_err());
@@ -169,6 +185,34 @@ mod tests {
             ["live", "unknown", "movie"]
         );
         assert_eq!(r.total_record_count, 4);
+        assert_eq!(r.delivered, 4, "the next page starts behind all four");
+    }
+
+    /// F-598: a wrong 0 next to any sign of an episode does not hide the series, nor does a field that is not there.
+    #[test]
+    fn a_series_with_any_sign_of_episodes_stays() {
+        let page = r#"{"Items":[
+            {"Id":"counted","Name":"A","Type":"Series","ChildCount":0,"RecursiveItemCount":12},
+            {"Id":"unwatched","Name":"B","Type":"Series","ChildCount":0,"RecursiveItemCount":0,"UserData":{"UnplayedItemCount":3}},
+            {"Id":"begun","Name":"C","Type":"Series","RecursiveItemCount":0,"UserData":{"PlayedPercentage":40.0}},
+            {"Id":"position","Name":"D","Type":"Series","ChildCount":0,"UserData":{"PlaybackPositionTicks":9}},
+            {"Id":"no fields","Name":"E","Type":"Series"},
+            {"Id":"no counts","Name":"F","Type":"Series","UserData":{"Played":true,"UnplayedItemCount":0}},
+            {"Id":"empty","Name":"G","Type":"Series","ChildCount":0,"RecursiveItemCount":0,
+             "UserData":{"Played":true,"UnplayedItemCount":0,"PlaybackPositionTicks":0}}],"TotalRecordCount":7}"#;
+        let r: ItemsResponse = serde_json::from_str(page).unwrap();
+        assert_eq!(
+            r.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            [
+                "counted",
+                "unwatched",
+                "begun",
+                "position",
+                "no fields",
+                "no counts"
+            ]
+        );
+        assert_eq!(r.delivered, 7);
     }
 
     #[test]

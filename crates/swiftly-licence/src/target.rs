@@ -1,11 +1,18 @@
 //! Which service this build talks to and which keys it believes. A released app knows exactly one service and only its
-//! real key; as long as that key does not exist, a release build that contains sharing does not compile.
+//! real key; without one, a release build that contains sharing does not compile.
 
 use crate::SERVICE;
 
 /// The public keys licences are signed with in the real service, by id. Id 0 signs the older keys (`SS1`, `SS2`) and
-/// never a licence. Id 1 is made when the service goes live.
-pub const PRODUCTION_KEYS: &[(u8, [u8; 32])] = &[];
+/// never a licence. Id 1 is the key the service went live with.
+pub const PRODUCTION_KEYS: &[(u8, [u8; 32])] = &[(
+    1,
+    [
+        0x10, 0x58, 0x99, 0x94, 0xc1, 0x41, 0x50, 0xc5, 0x5d, 0x18, 0x8b, 0xdb, 0x77, 0xd9, 0x8f,
+        0x7b, 0x9d, 0x61, 0x27, 0x22, 0xa7, 0x07, 0xab, 0x9a, 0xbb, 0x85, 0xf5, 0xfa, 0x54, 0xc1,
+        0x34, 0x8d,
+    ],
+)];
 
 /// Public key 1 of the local test service (`Gemeinsam/plan-2212/teilen-testschluessel.txt`). Only a debug build that
 /// talks to a service on this device believes it.
@@ -41,12 +48,17 @@ const _: () = assert!(
     "a release build with sharing needs the real public key in PRODUCTION_KEYS (never the test key)"
 );
 
-// Apple devices only give (they buy in the App Store); the side that shows a code never gets into an Apple app. On the Mac itself
-// only a debug build may contain it: the tests run there.
+// Apple devices only give (they buy in the App Store); the side that shows a code never gets into an app of the App Store. On the
+// Mac itself a debug build may contain it (the tests run there), and the Mac app from the website (`outside-store`), to which
+// Apple sells nothing.
 #[cfg(all(
     feature = "receive",
     target_vendor = "apple",
-    any(not(target_os = "macos"), not(debug_assertions))
+    any(not(target_os = "macos"), not(debug_assertions)),
+    not(all(
+        feature = "outside-store",
+        any(target_os = "macos", target_abi = "macabi")
+    ))
 ))]
 compile_error!(
     "the feature `receive` is not for Apple devices: build the core for them with `give` only"
@@ -98,7 +110,7 @@ mod tests {
     }
 
     /// The rule behind the compile-time lock. The lock itself shows with
-    /// `cargo check --release -p swiftly-licence --features give`, which must fail while there is no real key.
+    /// `cargo check --release -p swiftly-licence --features give`, which must fail with an empty list or the test key.
     #[test]
     fn a_release_needs_a_real_key_and_never_takes_the_test_key() {
         let real = [9u8; 32];

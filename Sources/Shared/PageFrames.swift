@@ -91,6 +91,14 @@ struct TabPage<Title: View, Trailing: View, Below: View, Content: View>: View {
     @Environment(\.openProfile) private var profileOpener
     /// iPad root page (not the search page, not a pushed page): the search field and the profile stand on top.
     private var padTop: Bool { wide && search == nil && pushedNow == nil && !padColumnRoot }
+    /// Way back, field and profile in one row (iPad, Mac); a root page's way back rests.
+    private var topRow: Bool {
+        #if os(iOS)
+        Theme.topRow(wide: wide)
+        #else
+        false
+        #endif
+    }
     /// iPad search page (element-18 „Suche“): no title of its own; its live field takes the place of the root pages' search
     /// button in the same top row, beside the profile picture, so Start and Suche share one top row.
     private var padSearchTop: Bool {
@@ -156,6 +164,7 @@ struct TabPage<Title: View, Trailing: View, Below: View, Content: View>: View {
                 if scrollsAway { travelled.setDown(new, until: .greatestFiniteMagnitude) }
                 else if pushedNow?.stacked == true { travelled.setDown(new, until: SwiftlyHeaderTheme.stackedTravel) }
             }
+            .pointerCalm()
             .contentMargins(.bottom, bottom ?? (wide ? 24 : barRoom), for: .scrollContent)
             // The look's glow, the same on every root page; it goes up with the content (A3).
             // Not in an iPad two-column page (profile): each column glowed on its own, two glows side by side; element-18 shows the profile
@@ -183,9 +192,10 @@ struct TabPage<Title: View, Trailing: View, Below: View, Content: View>: View {
                         // In the row the title pages' back button stands in (`DetailHeader`: 44 at the top of the safe area,
                         // on the page margin), so the field, the picture and the way back share one line.
                         PadTopSearch(model: model, field: padSearchTop ? search?.field : nil,
+                                  lead: topRow ? .rest : nil,
                                   openSearch: { sectionChoice?.wrappedValue = .search }, openProfile: { profileOpener?() })
                             .padding(.horizontal, Theme.margin(wide: wide))
-                            .padding(.top, Theme.padRowTop(gap: screenTopGap) + (windowButtons ? WindowButtons.height : 0))
+                            .padding(.top, (topRow ? Theme.topRowTop(gap: screenTopGap) : Theme.padRowTop(gap: screenTopGap)) + (windowButtons ? WindowButtons.height : 0))
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barRow = $0 }
                     }
                     TabPageHeader(model: model, distance: distance, search: padSearchTop ? nil : search, inactive: inactive, pushed: pushedNow,
@@ -195,8 +205,9 @@ struct TabPage<Title: View, Trailing: View, Below: View, Content: View>: View {
                 }
                 // One surface: a click between or around the field and the picture lands here, never on the content
                 // scrolled under it. The veil behind the top is the
-                // frame's own (``PageTopVeil``), from the screen's edge down like the phone's.
-                .contentShape(Rectangle())
+                // frame's own (``PageTopVeil``), from the screen's edge down like the phone's. It lies behind and reaches up over the Mac's
+                // title bar, where the row stands: as the header's own shape it would end at the safe area and cut the row.
+                .background { Color.clear.contentShape(Rectangle()).ignoresSafeArea(edges: .top) }
             }
             #if DEBUG
             .task {
@@ -265,6 +276,37 @@ struct PushedTitle {
     /// title stands left in the button row like a tab page's (`PlaceSheet`).
     var opensPlace = false
 }
+
+#if os(iOS)
+/// **The window's top row on a page with a way back** (iPad, Mac): the root pages' row, in the same place, with a working arrow. The
+/// headers of the pushed pages (`DetailHeader`, `SubpageHeader`) put it where their own bar stood.
+struct PageTop: View {
+    let back: () -> Void
+    var action: AnyView? = nil
+    @Environment(\.sectionSelection) private var section
+    @Environment(\.openProfile) private var profile
+    @Environment(\.screenTopGap) private var screenTopGap
+    @Environment(\.windowButtons) private var windowButtons
+    @Environment(\.settingsWindow) private var settingsWindow
+
+    var body: some View {
+        if settingsWindow {
+            // A title opened from the Mac's settings window stands in it: its line holds the way back and the page's own control.
+            SettingsWindowHeader(title: "", back: back) { action }
+        } else {
+            PadTopSearch(model: AppModel.only, lead: .back(back), action: action,
+                         openSearch: { section?.wrappedValue = .search }, openProfile: { profile?() })
+                .padding(.horizontal, Theme.margin(wide: true))
+                .padding(.top, Theme.topRowTop(gap: screenTopGap) + (windowButtons ? WindowButtons.height : 0))
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// A pushed page's header carries the window's top row: set by `MainView` for the pages beside the sidebar, off in covers and sheets.
+    @Entry var pushedTopRow = false
+}
+#endif
 
 // MARK: - Place sheet (PlaceClose and its X live in Style.swift, beside SubpageHeader: every target has that file)
 
@@ -617,6 +659,13 @@ extension View {
     @ViewBuilder func formFirstField(_ first: Bool = true) -> some View {
         if first { modifier(FormFirstField()) } else { self }
     }
+
+    /// The same mark where it moves between two parts of a page: the parts themselves (focus, what is open) stay as they are.
+    func formFirstField(while active: Bool) -> some View {
+        overlay(alignment: .top) {
+            if active { Color.clear.frame(height: 0).modifier(FormFirstField()).allowsHitTesting(false).accessibilityHidden(true) }
+        }
+    }
 }
 
 /// **A page one level deeper.** The app's back button and the title in `SubpageHeader`, no glow, no system bar (its glass
@@ -652,12 +701,15 @@ struct Subpage<Content: View, Right: View, Dock: View>: View {
     /// Form: the height of the block on its own, where its first field stands in it, and how far the end is out of sight.
     @State private var formHeight: CGFloat = 0
     @State private var formFirstField: CGFloat?
+    @State private var formScroll: Task<Void, Never>?
     /// Form, wide: where the fields with their error line stand in the block (``FormFields``).
     @State private var formFields: ClosedRange<CGFloat>?
     /// Where a sign-in flow sits (its settings title, or none on the first start); a form without its own title uses it.
     @Environment(\.loginChrome) private var chrome
     @Environment(\.closeOverColumn) private var closeOverColumn
     @Environment(\.windowButtons) private var windowButtons
+
+    @Environment(\.settingsWindow) private var settingsWindow
 
     @ViewBuilder var body: some View {
         if case .place = layout {
@@ -691,8 +743,9 @@ struct Subpage<Content: View, Right: View, Dock: View>: View {
                 #endif
         case let .form(glow, centered):
             ZStack(alignment: .top) {
-                Theme.reason.ignoresSafeArea()
-                LookGlowLayer(glow: glow).ignoresSafeArea().allowsHitTesting(false)
+                PageGround()
+                // The settings window has its own plain ground: under its header the glow would end in a hard edge.
+                if !settingsWindow { LookGlowLayer(glow: glow).ignoresSafeArea().allowsHitTesting(false) }
                 GeometryReader { geo in
                     ScrollViewReader { reader in
                     ScrollView {
@@ -732,11 +785,19 @@ struct Subpage<Content: View, Right: View, Dock: View>: View {
                     .onChange(of: wide ? FormEnd.travel(fields: formFields, room: geo.size.height)
                                        : FormEnd.travel(block: formHeight, room: geo.size.height, firstField: formFirstField)) { old, travel in
                         guard wide ? FormEnd.moves(from: old, to: travel) : travel != .rest else { return }
-                        Task { @MainActor in
-                            withAnimation(Theme.motionReduced ? nil : SwiftlyMotion.standard) {
-                                if case .firstField = travel { reader.scrollTo(wide ? FormEnd.fieldsTop : FormEnd.firstField, anchor: .top) }
-                                else { reader.scrollTo(wide ? FormEnd.fieldsEnd : FormEnd.end, anchor: .bottom) }
+                        formScroll?.cancel()
+                        formScroll = Task { @MainActor in
+                            func move() {
+                                withAnimation(Theme.motionReduced ? nil : SwiftlyMotion.standard) {
+                                    if case .firstField = travel { reader.scrollTo(wide ? FormEnd.fieldsTop : FormEnd.firstField, anchor: .top) }
+                                    else { reader.scrollTo(wide ? FormEnd.fieldsEnd : FormEnd.end, anchor: .bottom) }
+                                }
                             }
+                            move()
+                            // A part that opens grows frame by frame, and the scroll view goes only as far as it has grown: the scroll
+                            // above stops short, and the new fields stayed behind the button. Once it is open the page goes the rest (F-540).
+                            guard !wide, (try? await Task.sleep(for: .seconds(SwiftlyTokens.Motion.standard.response))) != nil else { return }
+                            move()
                         }
                     }
                     }
@@ -745,6 +806,8 @@ struct Subpage<Content: View, Right: View, Dock: View>: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let title = title ?? chrome.title {
                     SubpageHeader(title: title, back: back, bottom: 0, holdsBackPlace: holdsBackPlace) { EmptyView() }
+                } else if settingsWindow {
+                    SubpageHeader(title: "", back: back, bottom: 0) { EmptyView() }
                 } else {
                     HStack { if let back { SwiftlyBackButton(perform: back) } else { Color.clear.frame(width: 44, height: 44) }; Spacer() }
                         .padding(.horizontal, Theme.backInset == 2 ? Theme.margin(wide: wide) - 12 : Theme.backInset)  // iOS: the detail pages' place
@@ -816,6 +879,68 @@ extension Subpage where Right == EmptyView {
         self.blockCentred = blockCentred
     }
 }
+
+extension EnvironmentValues {
+    /// The page stands in the Mac's settings window (`MacSettingsView`).
+    @Entry var settingsWindow = false
+    /// Leaves the Mac's settings; set on the first page of an area only, which so has no way back.
+    @Entry var settingsHome: (() -> Void)? = nil
+    /// What an area of the Mac's settings shows over and under its page's own groups.
+    @Entry var settingsHead: AnyView? = nil
+    @Entry var settingsFoot: AnyView? = nil
+}
+
+/// The place of `settingsHead` or `settingsFoot` in a settings page; nothing outside the Mac's settings.
+struct SettingsExtra: View {
+    enum Place { case head, foot }
+    let place: Place
+    @Environment(\.settingsHead) private var head
+    @Environment(\.settingsFoot) private var foot
+    var body: some View { place == .head ? head : foot }
+}
+
+/// The ground of a page: the app's, in the Mac's settings window that window's.
+struct PageGround: View {
+    @Environment(\.settingsWindow) private var settingsWindow
+    var body: some View { (settingsWindow ? SwiftlyWindowMetric.ground.color : Theme.reason).ignoresSafeArea() }
+}
+
+/// Pulls a settings page's first group up under the header.
+struct FirstGroupTrim: ViewModifier {
+    @Environment(\.settingsWindow) private var settingsWindow
+    func body(content: Content) -> some View {
+        content.padding(.top, settingsWindow ? SwiftlyWindowMetric.pageTop - SwiftlyWindowMetric.groupTop : -Theme.firstGroupTrim)
+    }
+}
+
+#if os(iOS)
+/// The top of a page in the Mac's settings window: the way back of a page over an area's own, the title, the page's own control. The
+/// window's X stands at the end of this line (`MacSettingsView`).
+struct SettingsWindowHeader<Right: View>: View {
+    let title: String
+    let back: (() -> Void)?
+    @ViewBuilder var right: Right
+    @Environment(\.settingsHome) private var home
+
+    var body: some View {
+        let m = SwiftlyWindowMetric.self
+        HStack(spacing: SwiftlyTokens.Spacing.xs) {
+            if let back, home == nil {
+                // The arrow's ink stands on the title's line: its target reaches past it.
+                SwiftlyBackButton(perform: back).padding(.leading, -SwiftlyTokens.Spacing.md)
+            }
+            Text(verbatim: title).swiftlyText(m.title).foregroundStyle(Theme.font).lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            right
+        }
+        .padding(.leading, m.headerLead)
+        .padding(.trailing, m.headerTrail + m.round + SwiftlyTokens.Spacing.sm)
+        .frame(height: m.header)
+        .background { m.ground.color }
+    }
+}
+#endif
 
 private struct PadColumnRootKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {

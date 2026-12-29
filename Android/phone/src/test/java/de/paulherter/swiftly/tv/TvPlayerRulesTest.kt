@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class TvPlayerRulesTest {
     @Test fun aHoldRightAfterTheFirstPictureDoesNotSeek() {
@@ -22,5 +23,19 @@ class TvPlayerRulesTest {
     @Test fun theTimesAreTheAppleTvs() {
         assertEquals(8000L, TvPlayerRules.CONTROLS_STAY_MS)
         assertEquals(4000L, TvPlayerRules.HINT_MS)
+    }
+
+    /** The player itself needs an engine and a server, so its own lines are read: a media key on "Verbindung unterbrochen" never strands the remote (F-654). */
+    @Test fun aMediaKeyOnThePageOfABrokenStreamTriesAgainOrOnlyPauses() {
+        val player = listOf("src/main/java", "phone/src/main/java").map { File(it, "de/paulherter/swiftly/tv/TvPlayer.kt") }.first { it.isFile }
+        val code = player.readLines().filter { !it.trimStart().startsWith("//") }.joinToString(" ").replace(Regex("\\s+"), " ")
+        assertTrue("Play/Pause tries again there, whatever was wanted before",
+            code.contains("runSet(if (mediaWork.midFailed) true else if (mediaWork.inGroup) !mediaWork.running else !wanted[0], source)"))
+        val keys = code.substringAfter("fun runSet(should: Boolean, source: String) { ", "")
+        assertTrue("the page answers first, before a group", keys.startsWith("if (mediaWork.midFailed) {"))
+        val page = keys.substringBefore("return }")
+        assertTrue("Play is the button, Pause only halts",
+            page.contains("if (should) { runCatching { remoteHandset.requestFocus() }; mediaWork.midAgain() } else mediaWork.halt()"))
+        assertFalse("the button keeps the focus", page.contains("barTake()") || page.contains("showItem()"))
     }
 }

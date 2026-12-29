@@ -4,6 +4,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -44,5 +45,18 @@ class PlayerStillWatchingTest {
 
     @Test fun theHeldChainKeepsTheControlsUpEvenAfterTheyWereHidden() {
         assertTrue(controlsUpFor(visible = false, chainHeld = true))
+    }
+
+    /** The TV's OK resumed as well and played the ended episode from its start instead of going on to the next one. */
+    @Test fun playOnTheQuestionOnlyHandsOverToTheNextEpisode() {
+        val done = mutableListOf<String>()
+        playAnswered(chainHeld = true, handOver = { done += "next" }, goOn = { done += "resume" })
+        assertEquals(listOf("next"), done)
+    }
+
+    @Test fun playWithoutTheQuestionResumes() {
+        val done = mutableListOf<String>()
+        playAnswered(chainHeld = false, handOver = { done += "next" }, goOn = { done += "resume" })
+        assertEquals(listOf("resume"), done)
     }
 }

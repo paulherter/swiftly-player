@@ -4,6 +4,24 @@ use crate::key::{Key, SettingValue, server_key};
 use crate::keys;
 use crate::options::BufferLevel;
 use crate::store::{KeyValueStore, StoreError};
+use crate::value::Value;
+
+/// Whether subtitles come by themselves for the profile in front: what it chose (`utAuto`), else off where it came along from
+/// 1.0.9 ([`keys::UT_AUTO_AUS_FUER`]), else the app's default. Before a profile is noted, the settings are those of the accounts
+/// that came along.
+pub fn automatic_subtitles<S: KeyValueStore + ?Sized>(store: &S) -> bool {
+    if let Some(Value::Bool(on)) = store.get(keys::UT_AUTO.name) {
+        return on;
+    }
+    let Some(Value::StrList(off_for)) = store.get(keys::UT_AUTO_AUS_FUER.name) else {
+        return keys::UT_AUTO.default_value();
+    };
+    let off = match store.get_string(keys::PROFILE_IN_FRONT) {
+        Some(who) if !who.is_empty() => off_for.contains(&who),
+        _ => !off_for.is_empty(),
+    };
+    !off && keys::UT_AUTO.default_value()
+}
 
 /// Typed settings over any [`KeyValueStore`].
 #[derive(Debug)]
@@ -23,9 +41,16 @@ impl<S: KeyValueStore> Settings<S> {
     }
 
     /// Reads a setting: the stored value if it has the right type, else the default
-    /// (`object(forKey:) as? T ?? default`).
+    /// (`object(forKey:) as? T ?? default`). `utAuto` has a default per account, [`automatic_subtitles`].
     pub fn get<T: SettingValue>(&self, key: &Key<T>) -> T {
-        self.read(key.name).unwrap_or_else(|| key.default_value())
+        let of_account = || {
+            (key.name == keys::UT_AUTO.name)
+                .then(|| T::from_value(&Value::Bool(automatic_subtitles(&self.store))))
+                .flatten()
+        };
+        self.read(key.name)
+            .or_else(of_account)
+            .unwrap_or_else(|| key.default_value())
     }
 
     /// Writes a setting; an unset `Option` removes the key.

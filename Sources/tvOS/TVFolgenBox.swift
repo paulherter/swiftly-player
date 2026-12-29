@@ -132,6 +132,8 @@ struct TVFolgenBox: View {
                 } else {
                     EpisodesStrip(model: model, episodes: episodes, nextWith: item.id, atEpisode: $focus,
                                   inPlayer: true, running: item.id) { start($0) }
+                        // The player keeps its own corner; the pages' rows have the larger one.
+                        .environment(\.swiftlyTileCorner, SwiftlyTokens.TV.Radius.tileWide)
                         // Its natural height: the horizontal strip takes all the height it is given and put the tiles at the top.
                         .fixedSize(horizontal: false, vertical: true)
                         // The strip brings the page's side margin as its content margin; the sheet has its own, so the first
@@ -174,7 +176,7 @@ struct TVFolgenBox: View {
             HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                 if seasonText != nil || !seasons.isEmpty {
                     tabButton(on: tab == .episodes, id: "season", action: seasonPressed) { ink in
-                        swiftlyMenuTVText(seasonText ?? selectedSeason?.name ?? String(localized: "Staffel"), ink).layoutPriority(1)
+                        swiftlyMenuTVText(seasonText ?? selectedSeason?.shownSeasonName ?? String(localized: "Staffel"), ink).layoutPriority(1)
                         if choosesSeason {
                             Image(icon: "chevron.down", size: SwiftlyMenuMetric.TV.detail)
                                 .font(.app(size: SwiftlyMenuMetric.TV.detail, weight: .semibold)).foregroundStyle(ink)

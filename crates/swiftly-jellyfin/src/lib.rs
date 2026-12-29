@@ -77,5 +77,5 @@ pub use server_url::{
 pub use session::{ServerKind, Session};
 pub use sessions::{
     ForeignCommand, HINT_HEADER, RemoteCommand, RemoteSession, RemoteSessionPlayState,
-    SUPPORTED_COMMANDS, SocketMessage,
+    SUPPORTED_COMMANDS, SocketMessage, set_swiftly_connect,
 };

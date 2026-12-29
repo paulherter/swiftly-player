@@ -8,7 +8,7 @@ import SwiftlyCore
 @MainActor
 func titleActionRow(watchlistShown: Bool, watchlist: SwiftlyCore.WatchlistState, watched: Bool, downloadShown: Bool, downloadEntries: DownloadItem?,
                     toggleWatchlist: @escaping () -> Void, toggleWatched: @escaping () -> Void,
-                    download: @escaping () -> Void, more: @escaping () -> Void) -> some View {
+                    download: @escaping () -> Void, more: @escaping () -> Void, wide: Bool = false) -> some View {
     func glyph(_ name: String) -> AnyView {
         #if os(tvOS)
         AnyView(Image(icon: name, size: TVSpec.actionGlyph))
@@ -66,7 +66,8 @@ func titleActionRow(watchlistShown: Bool, watchlist: SwiftlyCore.WatchlistState,
     }
     #else
     // Glyph buttons on a fixed height: capped like the play button above them, so the row never wraps.
-    let row = SwiftlyTitleActionRow(fields) { on, open in .iconColumn(on: on, open: open) }.swiftlyFixedHeightType()
+    // Wide pages (iPad) have the room for all of them in one line, also at accessibility sizes.
+    let row = SwiftlyTitleActionRow(fields, across: wide ? fields.count : 2) { on, open in .iconColumn(on: on, open: open) }.swiftlyFixedHeightType()
     let sized = row
     #endif
     return sized

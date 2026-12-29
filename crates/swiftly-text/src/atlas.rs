@@ -290,7 +290,10 @@ impl GlyphAtlas {
             };
             let Some(s) = slot else { continue };
             let left = ix + s.left as f32;
-            let top = baseline_px - s.top as f32;
+            // The font moves a mark up or down against the baseline (the dots of a yeh). Rounded by itself, so a glyph
+            // that sits on the baseline stays where it was.
+            let shift = ((g.y - run.baseline()) * scale).round();
+            let top = baseline_px + shift - s.top as f32;
             let rect = Rect::new(
                 left / scale,
                 top / scale,

@@ -276,6 +276,16 @@ struct LookGiftTests {
 
 @Suite("What's new")
 struct WhatsNewTests {
+    @Test func russianIsReadWhereTheFileHasIt() throws {
+        let entry = try #require(WhatsNewEntry.bundled(for: "1.2.0"))
+        let detail = try #require(entry.items.first { $0.title.en == "Swiftly Connect" }?.detail)
+        #expect(detail.localized("ru-RU") == detail.ru)
+        #expect(detail.localized("de") == detail.de && detail.localized("fr") == detail.en)
+        #expect(entry.items.allSatisfy { $0.title.ru != nil && ($0.detail == nil || $0.detail?.ru != nil) })
+        let older = try #require(WhatsNewEntry.bundled(for: "1.1.1"))
+        #expect(older.title.localized("ru") == older.title.en)
+    }
+
     @Test("Only after an update, never on a fresh install, once per version")
     func decide() {
         #expect(WhatsNew.decide(lastSeen: nil, usedBefore: false, current: "1.0.8", hasEntry: true) == .markSeen)

@@ -29,6 +29,21 @@ struct SwiftlyLoopFrame<Content: View>: View {
     }
 }
 
+/// Lets every placeholder of the app stand still for a moment without telling a single view: the environment switch above
+/// re-runs every page it reaches, which is too much for the frame in which a big motion starts. Nobody sets it but Music.
+@MainActor public enum SwiftlyLoops {
+    /// How many windows hold them right now.
+    private static var holders = 0
+    static var held: Bool { holders > 0 }
+    /// Every `hold(true)` needs its `hold(false)`, also when the holder goes away.
+    public static func hold(_ on: Bool) {
+        holders = max(0, holders + (on ? 1 : -1))
+        #if canImport(UIKit)
+        SwiftlyLoopTicker.shared.rest(held)
+        #endif
+    }
+}
+
 #if canImport(UIKit)
 /// A running placeholder: joins the shared ticker while on screen and redraws on its beat.
 private struct SwiftlyLoopTicking<Content: View>: View {
@@ -58,9 +73,12 @@ private struct SwiftlyLoopTicking<Content: View>: View {
         guard link == nil else { return }
         let link = CADisplayLink(target: Beat(owner: self), selector: #selector(Beat.step))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        link.isPaused = SwiftlyLoops.held
         link.add(to: .main, forMode: .common)
         self.link = link
     }
+
+    fileprivate func rest(_ on: Bool) { link?.isPaused = on }
 
     func leave() {
         users = max(0, users - 1)
@@ -215,7 +233,7 @@ public struct SwiftlySkeletonBar: View {
     }
 
     public var body: some View {
-        SwiftlySkeleton(corner: SwiftlyTokens.Radius.coverMini, fill: fill).frame(width: width, height: height)
+        SwiftlySkeleton(corner: SwiftlyCorner.coverMini, fill: fill).frame(width: width, height: height)
     }
 }
 
@@ -303,7 +321,7 @@ public struct SwiftlySkeletonGrid: View {
 
     public init(rows: [[Int]] = SwiftlySkeletonGrid.guidePattern, perMinute: CGFloat = SwiftlyTokens.Size.guidePointsPerMinute, gap: CGFloat = SwiftlyTokens.Spacing.guideGap,
                 rowHeight: CGFloat = SwiftlyTokens.Size.guideRow, ruler: CGFloat = SwiftlyTokens.Size.guideRuler,
-                column: CGFloat = SwiftlyTokens.Size.guideChannelColumn, tileCorner: CGFloat = SwiftlyTokens.Radius.control,
+                column: CGFloat = SwiftlyTokens.Size.guideChannelColumn, tileCorner: CGFloat = SwiftlyCorner.control,
                 fill: Color = SwiftlyTokens.Colors.surfaceControl.color, label: Text) {
         self.rows = rows
         self.perMinute = perMinute
@@ -423,7 +441,7 @@ public struct SwiftlySkeletonStack: View {
 
     private var barsView: some View {
         let shapes = HStack(spacing: bars.spacing) {
-            RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.coverMini, style: .continuous)
+            RoundedRectangle(cornerRadius: SwiftlyCorner.coverMini, style: .continuous)
                 .frame(width: bars.poster.width, height: bars.poster.height)
             VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                 ForEach(Array(bars.lines.enumerated()), id: \.offset) { _, line in

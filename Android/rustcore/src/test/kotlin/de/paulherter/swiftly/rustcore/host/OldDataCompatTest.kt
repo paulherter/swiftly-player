@@ -12,7 +12,6 @@ import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.net.HttpURLConnection
 import java.nio.file.Files
 import javax.crypto.spec.SecretKeySpec
 
@@ -31,7 +30,7 @@ class OldDataCompatTest {
         override suspend fun subtitles(id: String, source: String?) {}
         override suspend fun sections(id: String): List<PlayerSection>? = null
         override suspend fun successor(id: String, seriesId: String): Pair<ByteArray, String?>? = null
-        override fun prepare(connection: HttpURLConnection) {}
+        override fun headers(address: String) = emptyMap<String, String>()
         override fun failureText(status: Int?, error: Throwable?) = "x"
     }
 

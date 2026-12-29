@@ -93,6 +93,7 @@ struct SeerrEpisodes: View {
         static let stillHeight: CGFloat = 180
         static let gap: CGFloat = 32
         static let rowPadding: CGFloat = 16
+        static let stillCorner: CGFloat = SwiftlyTVLook.cardCover
         static let textWidth: CGFloat = 1100
         static let titleFont = Theme.listTitle
         static let storyLines = 3
@@ -104,6 +105,7 @@ struct SeerrEpisodes: View {
         static let stillHeight: CGFloat = 90
         static let gap: CGFloat = 16
         static let rowPadding: CGFloat = 8
+        static let stillCorner: CGFloat = Theme.cornerTile
         static let textWidth: CGFloat = 560
         static let titleFont = Font.app(size: 15, weight: .medium)
         static let storyLines = 3
@@ -115,6 +117,7 @@ struct SeerrEpisodes: View {
         static let stillHeight: CGFloat = 72
         static let gap: CGFloat = 12
         static let rowPadding: CGFloat = 8
+        static let stillCorner: CGFloat = Theme.cornerTile
         static let textWidth: CGFloat = 560
         static let titleFont = Font.app(size: 15, weight: .medium)
         static let storyLines = 2
@@ -165,7 +168,7 @@ private struct SeerrEpisodeRow: View {
     private var content: some View {
         HStack(alignment: .top, spacing: Look.gap) {
             Picture(url: episode.still.flatMap { URL(string: $0) }, width: Look.stillWidth, height: Look.stillHeight,
-                    corner: Theme.cornerTile)
+                    corner: Look.stillCorner)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                 Text(verbatim: "\(episode.number). \(episode.title)")

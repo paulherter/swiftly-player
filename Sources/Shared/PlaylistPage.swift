@@ -161,6 +161,7 @@ struct PlaylistView: View {
             if clamped != offset { offset = clamped }
             titleTravel.setDown($0, until: SwiftlyHeaderTheme.stackedTravel)
         }
+        .pointerCalm()
         // The top edge is the veil's alone (the header draws it; no system shade under the status bar).
         .swiftlyTopEdgeIsOurs()
         .modifier(SubpageTitleRest())

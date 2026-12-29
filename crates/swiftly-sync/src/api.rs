@@ -2,6 +2,7 @@
 //! requests and executed through an injected transport and clock.
 
 use serde_json::{Value, json};
+use swiftly_jellyfin::OwnHeaders;
 use swiftly_net::{ErrorKind, HttpRequest, HttpTransport, Method, Url};
 
 use crate::syncplay::{Reading, SyncPlay, SyncPlayGroup, SyncPlayRight};
@@ -13,8 +14,8 @@ pub trait Clock: Send + Sync {
     fn now(&self) -> f64;
 }
 
-/// What the calls need to know about the signed-in server. `headers` carries the complete
-/// authorization (and own) headers every raw request of the jellyfin client sends.
+/// What the calls need to know about the signed-in server. `headers` carries the
+/// authorization headers every raw request of the jellyfin client sends; the user's own ones join each request by its address.
 #[derive(Debug, Clone)]
 pub struct ServerCtx {
     /// Server base address.
@@ -160,6 +161,7 @@ impl SyncPlayCall {
         for (n, v) in &ctx.headers {
             req.set_header(n, v);
         }
+        OwnHeaders::apply(&mut req);
         if let Some(body) = self.body() {
             req.set_header("Content-Type", "application/json");
             req.body =
@@ -203,8 +205,10 @@ impl<T: HttpTransport, C: Clock> SyncPlayClient<T, C> {
     /// which swallows every failure into `Right(None)`.
     pub async fn execute(&self, call: &SyncPlayCall) -> Result<CallResult, ErrorKind> {
         let req = call.to_request(&self.ctx)?;
+        let method = req.method;
         let sent = self.clock.now();
-        let answer = match self.transport.send(req).await {
+        let answer = self.transport.send(req).await;
+        let answer = match answer.and_then(|a| a.of_server(method, &[401])) {
             Ok(a) => a,
             Err(_) if matches!(call, SyncPlayCall::Right) => return Ok(CallResult::Right(None)),
             Err(e) => return Err(e),

@@ -328,7 +328,7 @@ struct ItemDetailView: View {
             toggleWatchlist: { page?.model.setWatchlist(actions?.watchlist == .off) },
             toggleWatched: { page?.model.setWatched(!(actions?.watched ?? false)) },
             download: { downloadTap() },
-            more: { moreOpen = true })
+            more: { moreOpen = true }, wide: wide)
     }
 
     #if os(tvOS)
@@ -414,9 +414,10 @@ struct ItemDetailView: View {
             // **Tappable now**, and the arrow is gone: it promised a full list that
             // never existed. A tap opens the person: what exists for them on the
             // server, and with Seerr what can be requested. Reported by a tester.
-            RailSection(title: "Besetzung") {
-                // lint-components: allow gap of the cast tiles; the general scale has no 14
-                HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
+            // lint-components: allow gap of the cast tiles; the general scale has no 14
+            let gap = SwiftlyTokens.Spacing.rowPadV
+            RailSection(title: "Besetzung", paging: .people(gap: gap)) {
+                HStack(spacing: gap) {
                     ForEach(folks, id: \.rowKey) { person in
                         NavigationLink(value: PersonRoute(person: Person(core: person), origin: current.name)) {
                             SwiftlyTile(person: person.image.flatMap { URL(string: $0.address) },
@@ -436,7 +437,8 @@ struct ItemDetailView: View {
     @ViewBuilder
     private var extrasRail: some View {
         if let extras = bottom?.extras, !extras.isEmpty {
-            RailSection(title: "Extras") {
+            RailSection(title: "Extras", paging: RailPaging(tile: SwiftlyTileMetrics.picture(.landscape, AppTile.size, width: ExtraEntry.width),
+                                                           gap: SwiftlyTokens.Spacing.md)) {
                 HStack(spacing: SwiftlyTokens.Spacing.md) {
                     ForEach(extras, id: \.rowKey) { extra in
                         ExtraEntry(model: model, extra: Item(rust: extra), look: RustTileLook(extra), prepares: $prepares,
@@ -488,7 +490,7 @@ struct ItemDetailView: View {
                 .padding(.top, Theme.railsSpacing)
             }
         } else {
-            RailSection(title: "Ähnliche Titel") {
+            RailSection(title: "Ähnliche Titel", paging: .posters(wide: wide)) {
                 LazyHStack(spacing: Theme.tileSpacing) {
                     ForEach(similar, id: \.rowKey) { tile in
                         TitleLink(Item(rust: tile)) {
@@ -496,6 +498,7 @@ struct ItemDetailView: View {
                         }
                         .buttonStyle(Theme.PressButton())
                         .swiftlyZoomSource(id: tile.id)
+                        .tileMenu(Item(rust: tile), model: model)
                     }
                     // Own titles first, then the ones Seerr could fetch.
                     ForEach(missing) { card in
@@ -637,6 +640,8 @@ struct RailSection<ContentBody: View>: View {
     @Environment(\.wide) private var wide
     let title: LocalizedStringKey
     var arrow = false
+    /// Set means: arrows under the Mac's pointer (``RailPaging``).
+    var paging: RailPaging? = nil
     @ViewBuilder var content: () -> ContentBody
 
     var body: some View {
@@ -675,6 +680,7 @@ struct RailSection<ContentBody: View>: View {
             }
             // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
             .swiftlyRailHoverRoom()
+            .railPaging(paging)
         }
         // 28, not 26: "row to row" is one number, and the
                         // home page uses 28. Two rhythms for the same layout are noticeable

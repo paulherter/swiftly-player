@@ -283,9 +283,11 @@ fn plex_versions_previews_card_picture_download_and_offline() {
     let r = offline.ready().expect("ready");
     assert!(r.url().starts_with("file://") && matches!(r.server(), ServerClient::Plex(_)));
 
-    // Resume: a partial file next to a fresh list continues with `Range: bytes=1000-`.
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file(dir.join("liste.json"));
+    // Resume: a partial file next to a fresh list continues with `Range: bytes=1000-`. In a folder of its own: the first
+    // list may still write its finished entry, and with that one in it there is nothing to load.
+    let dir = dir.join("resume");
+    std::fs::create_dir_all(&dir).expect("folder");
+    let path = dir.join(item.file_name());
     std::fs::write(
         dir.join(format!("{}.part", item.file_name())),
         &file[..1000],

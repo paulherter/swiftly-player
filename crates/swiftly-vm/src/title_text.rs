@@ -278,6 +278,25 @@ pub(crate) fn header_blur_hash(item: &Item) -> Option<String> {
         .cloned()
 }
 
+/// The BlurHash that belongs to the picture [`header_image_waiting`] names: a series without a backdrop and a thumbnail
+/// shows its next episode's still, so the page takes its colour from that still and not from the poster, which is not
+/// on the page. Without a hash of the still the title's own stays.
+pub(crate) fn header_blur_hash_with_fallback(
+    item: &Item,
+    episode: Option<&Item>,
+    addresses: Option<&ImageAddress>,
+) -> Option<String> {
+    let own_head =
+        addresses.is_some_and(|a| ImageSelection::header(item, a, HEADER_WIDTH).is_some());
+    if !own_head
+        && item.type_.as_deref() == Some("Series")
+        && let Some(hash) = episode.and_then(still_blur_hash)
+    {
+        return Some(hash);
+    }
+    header_blur_hash(item)
+}
+
 /// The BlurHash of an item's own primary picture (an episode's still).
 pub(crate) fn still_blur_hash(item: &Item) -> Option<String> {
     let tag = item.image_tags.as_ref()?.get("Primary")?;
@@ -525,5 +544,30 @@ mod header_waiting_tests {
             header_image_waiting(&seed, Some(&next), &a, true).map(|i| i.address)
         );
         assert!(header_image_waiting(&seed, None, &a, false).is_none());
+    }
+
+    /// The page colour comes from the picture in the head: the still of the next episode for a series without a
+    /// backdrop, the backdrop where there is one, the poster while nothing else is known.
+    #[test]
+    fn the_blur_hash_belongs_to_the_picture_in_the_head() {
+        let item = |json: &str| serde_json::from_str::<Item>(json).expect("item");
+        let bare = item(
+            r#"{"Id":"s1","Name":"Show","Type":"Series","ImageTags":{"Primary":"p"},"ImageBlurHashes":{"Primary":{"p":"POSTER"}}}"#,
+        );
+        let rich = item(
+            r#"{"Id":"s1","Name":"Show","Type":"Series","BackdropImageTags":["b"],"ImageTags":{"Primary":"p"},"ImageBlurHashes":{"Backdrop":{"b":"BACKDROP"},"Primary":{"p":"POSTER"}}}"#,
+        );
+        let next = item(
+            r#"{"Id":"e1","Name":"One","Type":"Episode","SeriesId":"s1","ImageTags":{"Primary":"pe"},"ImageBlurHashes":{"Primary":{"pe":"STILL"}}}"#,
+        );
+        let silent = item(
+            r#"{"Id":"e1","Name":"One","Type":"Episode","SeriesId":"s1","ImageTags":{"Primary":"pe"}}"#,
+        );
+        let a = addresses();
+        let hash = |s: &Item, e: Option<&Item>| header_blur_hash_with_fallback(s, e, Some(&a));
+        assert_eq!(hash(&bare, Some(&next)).as_deref(), Some("STILL"));
+        assert_eq!(hash(&rich, Some(&next)).as_deref(), Some("BACKDROP"));
+        assert_eq!(hash(&bare, None).as_deref(), Some("POSTER"));
+        assert_eq!(hash(&bare, Some(&silent)).as_deref(), Some("POSTER"));
     }
 }

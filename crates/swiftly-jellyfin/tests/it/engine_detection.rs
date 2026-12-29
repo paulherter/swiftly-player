@@ -153,9 +153,15 @@ fn an_engine_never_asks_the_old_endpoint() {
 }
 
 #[test]
-fn requests_enabled_defaults_to_true_when_missing() {
+fn an_engine_that_says_nothing_of_requests_has_none() {
     let body = r#"{"product":"swiftly-engine","apiVersion":"1.0","features":[]}"#;
     let (_, found) = run(MockTransport::new().route(ENGINE, 200, body));
+    let Some(Detected::Engine(e)) = found else {
+        panic!("engine");
+    };
+    assert!(!e.requests_on());
+    let on = r#"{"product":"swiftly-engine","requestsEnabled":true}"#;
+    let (_, found) = run(MockTransport::new().route(ENGINE, 200, on));
     let Some(Detected::Engine(e)) = found else {
         panic!("engine");
     };

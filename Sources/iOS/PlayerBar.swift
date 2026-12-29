@@ -80,24 +80,40 @@ struct BarRow<Slot: View>: View {
     let settings: () -> Void
     @Binding var anchors: PlayerMenuAnchors
     @ViewBuilder let slot: Slot
+    @State private var narrow = false
 
     var body: some View {
+        // The words give way from the right, whole ones only: three cut words said nothing.
+        ViewThatFits(in: .horizontal) {
+            row(words: 3)
+            row(words: 2)
+            row(words: 1)
+            row(words: 0)
+        }
+        // Exactly the pills' height (32 on the iPhone): a taller frame put air between the pills and the bottom margin.
+        .frame(height: SwiftlyPlayerPill.height(compact: SwiftlyPlayerPill.compact || narrow))
+        .environment(\.swiftlyPlayerPillsCompact, narrow)
+        .onGeometryChange(for: Bool.self) { $0.size.width < Theme.playerRowNarrow } action: { narrow = $0 }
+        .appParts()
+    }
+
+    /// The row with the words of its first `words` buttons; the others are the round symbol alone.
+    private func row(words: Int) -> some View {
         HStack(spacing: SwiftlyPending.playerControlGap) {
             if showFolgen {
-                SwiftlyPlayerPill(symbol: listSymbol, title: Text(verbatim: listLabel), icon: playerIcon, action: folgen)
+                SwiftlyPlayerPill(symbol: listSymbol, title: Text(verbatim: listLabel), showsTitle: words > 0, icon: playerIcon, action: folgen)
                     .folgenAnchor(into: $anchors)
             }
-            SwiftlyPlayerPill(symbol: "captions.bubble.fill", title: Text("Untertitel & Ton"), icon: playerIcon, action: tracks)
+            SwiftlyPlayerPill(symbol: "captions.bubble.fill", title: Text("Untertitel & Ton"), showsTitle: words > (showFolgen ? 1 : 0),
+                              icon: playerIcon, action: tracks)
                 .menuAnchor(.tracks, into: $anchors)
-            SwiftlyPlayerPill(symbol: "slider.horizontal.3", title: Text("Einstellungen"), icon: playerIcon, action: settings)
+            SwiftlyPlayerPill(symbol: "slider.horizontal.3", title: Text("Einstellungen"), showsTitle: words > (showFolgen ? 2 : 1),
+                              icon: playerIcon, action: settings)
                 .menuAnchor(.settings, into: $anchors)
             // The empty, fixed slot at the right end: whatever comes (skip intro, recap, next episode) takes this place.
             Spacer(minLength: 0)
             slot
         }
-        // Exactly the pills' height (32 on the iPhone): a taller frame put air between the pills and the bottom margin.
-        .frame(height: SwiftlyPlayerPill.height)
-        .appParts()
     }
 }
 

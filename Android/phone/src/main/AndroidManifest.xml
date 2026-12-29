@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -227,5 +228,13 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/log_paths" />
         </provider>
+        <!-- Pictures of the Watch Next entries, for the TV launcher. Lint wants a permission here, but there are two kinds of readers
+                     (the system's launcher and one from the store) and this attribute takes one: `TvRowPictures` checks both in every call. -->
+        <provider
+            android:name=".tv.TvRowPictures"
+            android:authorities="${applicationId}.tvrow"
+            android:exported="true"
+            android:grantUriPermissions="false"
+            tools:ignore="ExportedContentProvider" />
     </application>
 </manifest>

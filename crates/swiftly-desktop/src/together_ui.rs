@@ -1067,7 +1067,7 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
     let card = body
         .frame(Some(w), None, Alignment::TOP_LEADING)
         .background(
-            Node::rect(color(color::SURFACE_CONTROL), touch::RADIUS_AREA),
+            Node::rect(color(color::SURFACE_CONTROL), swiftly_ui::corner::AREA),
             Alignment::CENTER,
         )
         // The card swallows taps on its own face; as a plain group its buttons stay reachable by name (a tappable

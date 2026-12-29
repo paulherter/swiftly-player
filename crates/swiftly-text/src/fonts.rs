@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use parley::fontique::{Blob, GenericFamily};
+use parley::fontique::{Blob, GenericFamily, Script};
 use parley::{FontContext, LayoutContext};
 
 /// Inter 4.1 variable font (weight and optical-size axes), SIL OFL 1.1, licence in `fonts/OFL.txt`.
@@ -58,13 +58,21 @@ impl FontSystem {
         }
     }
 
-    /// Registers more font data (for example bundled Noto Arabic later). It joins the families by name and is
-    /// found by the script fallback like any system font.
-    pub fn register_font(&mut self, data: Vec<u8>) -> usize {
-        self.font_cx
+    /// Registers more font data and takes it for `script` (ISO 15924, for example `*b"Arab"`) wherever the text's own
+    /// font has no glyph, before a font of the system. False when the data holds no font.
+    pub fn register_fallback(&mut self, data: Vec<u8>, script: [u8; 4]) -> bool {
+        let families: Vec<_> = self
+            .font_cx
             .collection
             .register_fonts(Blob::from(data), None)
-            .len()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        !families.is_empty()
+            && self
+                .font_cx
+                .collection
+                .append_fallbacks(Script::from_bytes(script), families.into_iter())
     }
 
     /// The name of the primary family ("Inter Variable").

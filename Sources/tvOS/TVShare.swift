@@ -1,19 +1,21 @@
 // Compiled only with the switch (project.yml, `SWIFTLY_SHARE_FLAG`, Debug builds): a store build does not contain it.
 #if SWIFTLY_SHARE
 import SwiftUI
-import SwiftlyCore
 import SwiftlyDesign
 
 // **"Verbundene Geräte" and "Gerät verbinden" on Apple TV.** The iPhone's two pages (`ShareViews`) for the remote: the list,
 // and the code of the other device typed with the system keyboard. The Apple TV has no camera, so it only takes the code.
 
+/// The hints use the TV size of the state page (`.inline` has only the phone's) at their own height, between title and buttons.
 struct TVConnectedDevicesView: View {
     let close: () -> Void
 
     @State private var connecting = false
     @State private var code = ""
-    @State private var chosen: SwiftlyCore.SharedDevice?
+    @State private var chosen: ShareCore.Connected?
     @State private var problem: String?
+    /// The id of the device that leaves for the new one. Nobody is chosen beforehand.
+    @State private var leaves: String?
     @FocusState private var focus: Place?
     @FocusState private var field: Bool
     private var run: ShareRun { .shared }
@@ -63,13 +65,17 @@ struct TVConnectedDevicesView: View {
             menuReachable
             SwiftlySpinner().frame(maxWidth: .infinity, minHeight: 240)
         case let .failed(why):
-            SwiftlyStatusPage(.error, placement: .inline, symbol: "exclamationmark.circle", verbatimTitle: why.shown, verbatimText: nil,
+            SwiftlyStatusPage(.error, symbol: "exclamationmark.circle", verbatimTitle: why.shown, verbatimText: nil,
                               primary: (title: "Erneut versuchen", perform: { Task { await run.load() } }))
+                .environment(\.swiftlyStatusTakesFocus, true)
+                .environment(\.swiftlyPageOwnsErrorGlow, true)
+                .fixedSize(horizontal: false, vertical: true)
         case let .list(devices, leaving):
             VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.lg) {
                 if devices.isEmpty {
-                    SwiftlyStatusPage(.empty, placement: .inline, symbol: "laptopcomputer",
+                    SwiftlyStatusPage(.empty, symbol: "laptopcomputer",
                                       verbatimTitle: ShareWords.none, verbatimText: ShareWords.noneText)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     SettingGroup {
                         ForEach(devices, id: \.rowKey) { device in
@@ -105,7 +111,7 @@ struct TVConnectedDevicesView: View {
     }
 
     /// The row leaves with its focus; that goes on to its neighbour.
-    private func remove(_ device: SwiftlyCore.SharedDevice) async {
+    private func remove(_ device: ShareCore.Connected) async {
         var next = Place.connect
         if case let .list(devices, _) = run.devices, let at = devices.firstIndex(where: { $0.id == device.id }) {
             let rest = devices.filter { $0.id != device.id }
@@ -121,21 +127,27 @@ struct TVConnectedDevicesView: View {
         switch run.step {
         case .idle, .looking, .failed: entry
         case let .confirm(device, name, replaces):
-            question(device, name, replaces)
+            question(device, name, replaces: !replaces.isEmpty)
+            if !replaces.isEmpty { choice(replaces) }
             HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
-                Button("Verbinden") { Task { await run.confirm() } }.buttonStyle(.tv()).focused($focus, equals: .confirm)
+                Button("Verbinden") { Task { await run.confirm(replace: leaves) } }.buttonStyle(.tv()).focused($focus, equals: .confirm)
+                    .disabled(!replaces.isEmpty && leaves == nil)
                 Button("Abbrechen") { leaveConnect() }.buttonStyle(.tv())
             }
             .frame(maxWidth: .infinity)
             .padding(.top, SwiftlyTokens.TV.Spacing.xl)
-            .onAppear { focus = .confirm }
+            .onAppear {
+                leaves = nil
+                focus = replaces.first.map { .device($0.id) } ?? .confirm
+            }
         case let .connecting(device, name):
             menuReachable
-            question(device, name, nil)
+            question(device, name, replaces: false)
             SwiftlySpinner().frame(maxWidth: .infinity).padding(.top, SwiftlyTokens.TV.Spacing.xl)
         case let .done(device, name):
-            SwiftlyStatusPage(.empty, placement: .inline, symbol: device.symbol, verbatimTitle: String(localized: "Verbunden"),
+            SwiftlyStatusPage(.empty, symbol: device.symbol, verbatimTitle: String(localized: "Verbunden"),
                               verbatimText: ShareWords.has(name))
+                .fixedSize(horizontal: false, vertical: true)
             Button("Fertig") { leaveConnect() }.buttonStyle(.tv()).focused($focus, equals: .done)
                 .frame(maxWidth: .infinity)
                 .padding(.top, SwiftlyTokens.TV.Spacing.xl)
@@ -149,6 +161,8 @@ struct TVConnectedDevicesView: View {
                 .font(Theme.body)
                 .foregroundStyle(Theme.fontQuiet)
             SwiftlyCode(Array(code), slots: Self.length, split: Self.length / 2, dimmed: run.step == .looking, device: .tv, look: .app)
+                // The gap in the middle takes any height it is offered; the cells keep theirs.
+                .fixedSize(horizontal: false, vertical: true)
             // The field is locked while the code is looked up.
             if run.step == .looking { menuReachable }
             InputField(placeholder: "Code", text: $code, outer: $field)
@@ -173,10 +187,28 @@ struct TVConnectedDevicesView: View {
         }
     }
 
-    private func question(_ device: SwiftlyCore.ShareDevice, _ name: String, _ replaces: Double?) -> some View {
-        SwiftlyStatusPage(.empty, placement: .inline, symbol: device.symbol,
+    private func question(_ device: ShareCore.Device, _ name: String, replaces: Bool) -> some View {
+        SwiftlyStatusPage(.empty, symbol: device.symbol,
                           verbatimTitle: String(localized: "Dieses Gerät verbinden?"),
-                          verbatimText: ShareWords.question(name, replaces))
+                          verbatimText: ShareWords.question(name, replaces: replaces))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func choice(_ devices: [ShareCore.Connected]) -> some View {
+        SettingGroup {
+            ForEach(devices, id: \.rowKey) { device in
+                SwiftlyRow(.action, symbol: device.device.symbol, title: Text(verbatim: device.name),
+                           under: Text(verbatim: ShareWords.since(device.since)),
+                           trailingSymbol: leaves == device.id ? "checkmark" : nil) {
+                    leaves = device.id
+                }
+                .accessibilityAddTraits(leaves == device.id ? .isSelected : [])
+                .focused($focus, equals: .device(device.id))
+            }
+        }
+        .padding(.top, SwiftlyTokens.TV.Spacing.xl)
+        // "Verbinden" can take the remote only once there is a choice.
+        .onChange(of: leaves) { _, chosen in if chosen != nil { focus = .confirm } }
     }
 
     private func leaveConnect() {

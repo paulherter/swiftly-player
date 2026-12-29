@@ -68,6 +68,14 @@ jobs:
           SWIFTLY_SLICES: macos
         run: cargo run --locked -p xtask -- apple
 
+      # The job on Linux leaves these out: they draw with CoreGraphics. The second line fails when none of them ran.
+      - name: Top Shelf — Tests
+        working-directory: Packages/JellyfinKit
+        run: |
+          set -euo pipefail
+          swift test --filter 'JellyfinKitTests\.ShelfTests' 2>&1 | tee "$RUNNER_TEMP/shelf.txt"
+          grep -q 'Suite "Top Shelf" passed' "$RUNNER_TEMP/shelf.txt"
+
       # **The .xcodeproj is not checked in** and is generated from
       # `project.yml`. Without this step there is no target to build.
       - name: Projekt erzeugen

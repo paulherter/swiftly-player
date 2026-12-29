@@ -37,8 +37,8 @@ import kotlinx.coroutines.launch
  * tile size as on tvOS).
  */
 @Composable
-fun TvCollectionTile(app: SwiftlyApplication, s: CollectionTile, art: String, modifier: Modifier = Modifier, perform: () -> Unit) {
-    TvTile(s.poster, s.name, collectionCount(art, s.count), modifier = modifier,
+fun TvCollectionTile(app: SwiftlyApplication, s: CollectionTile, art: String, modifier: Modifier = Modifier, focusChanged: (Boolean) -> Unit = {}, perform: () -> Unit) {
+    TvTile(s.poster, s.name, collectionCount(art, s.count), modifier = modifier, focusChanged = focusChanged,
              substitute = if (s.poster == null) ({
                  CollectionMosaic(app, s.id, art, 300, Modifier.fillMaxSize(), corner = TvTheme.cornerTile, symbolText = false)
              }) else null, perform = perform)
@@ -57,6 +57,7 @@ fun TvCollection(app: SwiftlyApplication, target: Destination, open: (Destinatio
     de.paulherter.swiftly.WatchStateChange(app) { state.load(app.rk) }
     LaunchedEffect(state) { de.paulherter.swiftly.followListsStale(app, { state.running > 0 }) { state.load(app.rk) } }
     val focus = firstFocus(!state.loads)
+    val pages = remember(state) { TvMorePages(state) }
     val lattice = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     val spot = remember(state) { TvGridSpot() }
     val ride = tvTween<Float>(TV_SELECT_MS)
@@ -65,8 +66,8 @@ fun TvCollection(app: SwiftlyApplication, target: Destination, open: (Destinatio
         state.jumpTarget(app.rk, letter)?.let { tvGridTo(lattice, it, ride); if (focusToo) spot.take(it) }
     }
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
-        TvGrid(state.items, { run.launch { state.loadMore(app.rk) } }, focus, open, paged = state, loads = state.loads, withUnderRow = false,
-                 lattice = lattice, spot = spot, header = {
+        TvGrid(state.items, { run.launch { pages.ask { state.loadMore(app.rk) } } }, focus, open, paged = state, loads = state.loads, withUnderRow = false,
+                 lattice = lattice, spot = spot, moreFailed = pages.failed, header = {
             Column(Modifier.padding(bottom = 10.dp)) {
                 // The name comes from the server and is not translated, like the genre page title.
                 Text(target.name, style = TvTheme.rail, color = Theme.fontText, maxLines = 1,
@@ -95,7 +96,8 @@ fun TvCollection(app: SwiftlyApplication, target: Destination, open: (Destinatio
             }
             TvAlphabetRail(state.letters, current,
                            Modifier.align(Alignment.TopEnd)
-                               .padding(end = (TvTheme.edgePage - TvAlphabetRailWidth) / 2, top = 120.dp, bottom = 24.dp), toGrid = focus, choose = { jump(it, true) }) { jump(it, false) }
+                               // The library's own place: tvOS lays one strip over both pages.
+                               .padding(end = TvTheme.edgePage - 16.dp, top = 162.dp, bottom = 30.dp), toGrid = focus, choose = { jump(it, true) }) { jump(it, false) }
         }
     }
 }

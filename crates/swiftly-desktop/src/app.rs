@@ -1635,8 +1635,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             // A window that draws nothing builds nothing: its player is stepped here (progress, media keys, the next episode).
-            let busy = run.shell.player_open()
-                && (run.shell.wants_frame() || run.shell.now_playing().is_some_and(|p| p.playing));
+            let busy = run.shell.player_steps_unseen();
             if run.owed.unseen_at(busy).is_some_and(|at| now >= at) {
                 if let Some(m) = run.media.as_mut() {
                     m.update(run.shell.now_playing().as_ref(), now);
@@ -2023,7 +2022,10 @@ impl App {
                 Step::MoveLabel(text) => {
                     let at = self.run.as_ref().and_then(|r| {
                         let (_, nodes) = r.shell.a11y_nodes();
-                        find_label(&nodes, &text).map(|b| {
+                        // The rows of a settings page carry their key in the picture only, not in the reading tree.
+                        let by_key =
+                            || text.strip_prefix('#').and_then(|k| r.shell.top_frame_of(k));
+                        find_label(&nodes, &text).or_else(by_key).map(|b| {
                             let s = f64::from(r.shell.scale());
                             (
                                 f64::from(b[0] + b[2] / 2.0) * s,

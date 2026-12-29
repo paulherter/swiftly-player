@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -34,8 +35,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.SwiftlyTokens
 import kotlinx.coroutines.delay
@@ -130,14 +135,36 @@ private fun ToastFloating(text: String, modifier: Modifier, placement: SwiftlyTo
                 .padding(horizontal = SwiftlyPartsTheme.toastPadH.dp, vertical = SwiftlyPartsTheme.toastPadV.dp),
             horizontalArrangement = Arrangement.spacedBy((SwiftlyPartsTheme.toastGapTV / 2).dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            BasicText(
-                text, Modifier.weight(1f, fill = false),
-                partText(SwiftlyPartsTheme.toastText).copy(color = SwiftlyTokens.Colors.textPrimary.color, textAlign = TextAlign.Center),
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
-            )
+            val style = partText(SwiftlyPartsTheme.toastText).copy(color = SwiftlyTokens.Colors.textPrimary.color, textAlign = TextAlign.Center)
+            if (action == null) {
+                BasicText(text, Modifier.weight(1f, fill = false), style, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            } else {
+                // What can be undone stands at the end ("… entfernt"): the title gives way, not the word. Compose cuts the middle of a single line only.
+                BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+                    val measurer = rememberTextMeasurer()
+                    val width = constraints.maxWidth
+                    val shown = remember(text, width, style) {
+                        middleCut(text) { !measurer.measure(it, style, maxLines = 2, constraints = Constraints(maxWidth = width)).hasVisualOverflow }
+                    }
+                    BasicText(shown, Modifier.semantics { contentDescription = text }, style, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
             ToastActionButton(action, close)
         }
     }
+}
+
+/** [text], or its longest form with "…" in the middle that [fits]. */
+internal fun middleCut(text: String, fits: (String) -> Boolean): String {
+    if (fits(text)) return text
+    fun cut(keep: Int) = text.take((keep + 1) / 2).trimEnd() + "…" + text.takeLast(keep / 2).trimStart()
+    var fit = 0
+    var over = text.length
+    while (over - fit > 1) {
+        val keep = (fit + over) / 2
+        if (fits(cut(keep))) fit = keep else over = keep
+    }
+    return cut(fit)
 }
 
 /** Desktop: a capsule that floats above the page; the hairline is one of the few edges the design allows. */

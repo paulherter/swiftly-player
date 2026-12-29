@@ -64,6 +64,7 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
     private companion object {
         const val ON = "einstellungenSync"
         const val ACCOUNT = "einstellungenSyncKonto"
+        const val REMOTE = "einstellungenSyncServer"
         const val SYNCED = "einstellungenSyncAbgeglichen"
         const val SET_BY = "einstellungenSyncVorKonto"
         const val BOOK = "einstellungenSyncStandVon"
@@ -120,9 +121,19 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
 
     private fun seerrChanged() {
         // When the Seerr connection last changed here, per server and user; see `SettingsSync.seerrStep`.
-        store.remember(seerrSessionTimeSlot(app.seerrServer(), app.seerrUserName().orEmpty()), System.currentTimeMillis().toString())
+        // Never earlier than the change this device knows of already: with the clock of another device ahead of this one, a sign-in made
+        // here just now would otherwise lose against the older session from there (F-620, the core's `change_seerr`).
+        val slot = seerrSessionTimeSlot(app.seerrServer(), app.seerrUserName().orEmpty())
+        val known = store.rememberValue(slot)?.toDoubleOrNull()?.let { kotlin.math.abs(it).toLong() } ?: 0
+        store.remember(slot, maxOf(System.currentTimeMillis(), known + 1).toString())
         if (on.value) request(1000)
     }
+
+    /**
+     * Whether the profile in front still awaits its server's Seerr settings: no run has met them yet (no time, or zero next to a profile
+     * that has met its own), or a sign-out took them (the core's minus sign).
+     */
+    fun awaitsSeerrSettings(): Boolean = isFront(app.accountId()) && (store.rememberValue(REMOTE)?.toDoubleOrNull() ?: 0.0) <= 0
 
     /** After an account switch the per-server entry has another device key; that is no change by the user. */
     fun rebind() { snapshot = values(); report(SyncEventInfo.AccountSwitched(on.value, lastSeconds())) }
@@ -246,6 +257,12 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         }
     }
 
+    /** Whether [who] is still signed in here: a run that was under way at the sign-out must not bring anything of it back. */
+    private fun signedIn(who: Profile): Boolean {
+        val user = runCatching { JSONObject(who.session).optString("userID") }.getOrNull()
+        return listedAccounts(store.accounts).any { it.userId == user && it.server == who.server }
+    }
+
     private suspend fun runOnce(who: Profile) {
         lastRun = System.currentTimeMillis()
         // The access is only in the vault: it goes into the run and comes back from it, never through the settings or the log.
@@ -283,6 +300,7 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         val open = kept.access?.let { SeerrHttpsMove.openNextToHttps(it, who.server) } == true
         val place = if (open && front?.key == who.key) placeOfSeerr(who) else null
         val isFront = front?.key == who.key
+        if (!signedIn(who)) return
         // Connected or disconnected here while the answers were on their way: that stays, and the next run sends it.
         if (store.rememberValue(timeKey) != timeBefore) { again = true; return }
         // Without its address and mode nobody can tell whether the session has to move to https first. Nothing of it is noted, so every
@@ -290,7 +308,22 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         if (open && (place == null || !isFront)) return retrySeerr(who)
         if (open) seerrRetryMs = RETRY_FIRST_MS
         place?.let { keepPlace(it, who) }
-        app.seerrAdopt(kept.access.orEmpty(), slot) { kept.changedMs?.let { store.remember(timeKey, it.toLong().toString()) } }
+        // Disconnected on another device: nothing signs in by itself any more, and the next sign-in is no longer the one with an own
+        // Seerr account (as `SeerrModel.adopt`).
+        if (kept.access.isNullOrEmpty()) {
+            store.forget(seerrOwnAccountSlot(who.server, who.user))
+            VaultSeerrPassword(store, who.server, who.user).forget()
+        }
+        // A device up to 1.1.1 sent its session along: whose the one before was says nothing about that one, and Seerr's next answer
+        // notes it anew. Where Seerr cannot say it (Plex, a Swiftly Engine) the note stays, or the media server account would sign in
+        // by itself again.
+        val theirs = SeerrScreens.connectionOf(kept.access.orEmpty())?.cookie.orEmpty()
+        val another = theirs.isNotEmpty() && theirs != store.vaultRead(slot)?.let { SeerrScreens.connectionOf(it) }?.cookie &&
+            app.seerrMediaUser(who.session, who.server) != null
+        app.seerrAdopt(kept.access.orEmpty(), slot) {
+            if (another) store.forget(seerrOwnAccountSlot(who.server, who.user))
+            kept.changedMs?.let { store.remember(timeKey, it.toLong().toString()) }
+        }
     }
 
     /** One more run in a while, each time later. Not a change that waits ([waiting]): it ends with the profile being left or signed out. */

@@ -59,6 +59,7 @@ fn check(name: &str, img: &RgbaImage) {
         "golden {name}: size"
     );
     let (max, share) = img.diff(&golden);
+    common::keep_drawn(name, img, max);
     assert!(
         common::golden_ok(max, share),
         "golden {name} differs by {max} ({:.4} % of the pixels)",
@@ -472,18 +473,15 @@ fn desktop_escape_order_and_volume_keys() {
     assert!(s.engine_calls().contains(&"volume 0".to_owned()));
     assert!(s.key(PlayerKey::Char('m'), now + 20.0));
     assert!(s.engine_calls().last().is_some_and(|c| c == "volume 95"));
-    // The wheel is only taken over the speaker and its compartment.
+    // The speaker's own wheel is only taken over the speaker and its compartment.
     assert!(!s.volume_wheel(10.0, 400.0, 1.0, false, now + 40.0));
-    // Linux only: the wheel over the picture (no layer open) sets the volume too, as in the old Linux app.
-    let on_picture = s.volume_wheel_on_picture(1.0, false, now + 50.0);
-    assert_eq!(on_picture, cfg!(target_os = "linux"));
-    if on_picture {
-        assert!(
-            s.engine_calls().last().is_some_and(|c| c == "volume 100"),
-            "{:?}",
-            s.engine_calls()
-        );
-    }
+    // The wheel over the picture (no layer open) sets the volume too, on every desktop system.
+    assert!(s.volume_wheel_on_picture(1.0, false, now + 50.0));
+    assert!(
+        s.engine_calls().last().is_some_and(|c| c == "volume 100"),
+        "{:?}",
+        s.engine_calls()
+    );
 }
 
 /// F-351: the whole picture is dimmed behind the next-episode card as behind the controls (`PlayerScreen.dimmed`): one dim

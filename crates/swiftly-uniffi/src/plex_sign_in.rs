@@ -387,7 +387,7 @@ impl PlexSignIn {
         &self,
         listener: Arc<dyn PlexPinListener>,
     ) -> Result<PlexWaitEnd, CoreError> {
-        Ok(self.wait_for_token_end(listener).await)
+        self.wait_for_token_end(listener).await
     }
 
     /// With the token: the account (`GET /api/v2/user`) and the Home profiles. With one profile
@@ -683,21 +683,34 @@ impl PlexSignIn {
 }
 
 impl PlexSignIn {
-    async fn wait_for_token_end(&self, listener: Arc<dyn PlexPinListener>) -> PlexWaitEnd {
+    /// `back`, `reset` or a new code end the wait at its next beat: plex.tv is not asked again and
+    /// the listener hears nothing more (a foreign host cannot rely on dropping the call for that).
+    async fn wait_for_token_end(
+        &self,
+        listener: Arc<dyn PlexPinListener>,
+    ) -> Result<PlexWaitEnd, CoreError> {
+        let generation = self.current();
         let (Some(pin), Some(expires)) = self.held(|h| (h.pin.clone(), h.expires)) else {
-            return PlexWaitEnd::Expired;
+            return Ok(PlexWaitEnd::Expired);
         };
         let mut failures = 0;
         loop {
+            if self.current() != generation {
+                return Err(superseded());
+            }
             let left = expires.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return PlexWaitEnd::Expired;
+                return Ok(PlexWaitEnd::Expired);
             }
             listener.rest(i64::try_from(left.as_secs_f64().ceil() as u64).unwrap_or(i64::MAX));
-            match self.service.check_pin(&pin).await {
+            let answer = self.service.check_pin(&pin).await;
+            if self.current() != generation {
+                return Err(superseded());
+            }
+            match answer {
                 Ok(checked) => {
                     if self.take_token(checked) {
-                        return PlexWaitEnd::Token;
+                        return Ok(PlexWaitEnd::Token);
                     }
                     failures = 0;
                 }
@@ -707,14 +720,14 @@ impl PlexSignIn {
                     })
                     | PlexError::PinExpired,
                 ) => {
-                    return PlexWaitEnd::Expired;
+                    return Ok(PlexWaitEnd::Expired);
                 }
                 Err(error) => {
                     failures += 1;
                     if failures >= POLL_FAILURES {
-                        return PlexWaitEnd::Failed {
+                        return Ok(PlexWaitEnd::Failed {
                             message: self.readable(&error),
-                        };
+                        });
                     }
                 }
             }
@@ -1029,6 +1042,30 @@ mod tests {
         );
         assert!(accounts.accounts()[0].active);
         assert_eq!(accounts.active().unwrap().token, "OTHERTOKEN");
+    }
+
+    /// The page of the code was left: the wait ends without another look at plex.tv and without a
+    /// word to the page (the second look would find the token of the test world).
+    #[tokio::test]
+    async fn going_back_ends_the_wait_for_the_token() {
+        let (s, _) = sign_in(Arc::new(Secrets::default()));
+        s.start(true).await.unwrap();
+        let hears = Arc::new(Hears(Mutex::new(Vec::new())));
+        let waits = {
+            let (s, hears) = (Arc::clone(&s), Arc::clone(&hears));
+            tokio::spawn(async move { s.wait_for_token(hears as Arc<dyn PlexPinListener>).await })
+        };
+        while hears.0.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        s.back();
+        let end = tokio::time::timeout(Duration::from_secs(10), waits)
+            .await
+            .expect("the wait goes on after back")
+            .unwrap();
+        assert!(matches!(end, Err(CoreError::Failed { .. })), "{end:?}");
+        assert_eq!(hears.0.lock().unwrap().len(), 1);
+        assert!(s.held(|h| h.account_token.is_none()));
     }
 
     #[tokio::test]

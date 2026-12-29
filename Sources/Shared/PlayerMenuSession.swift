@@ -64,6 +64,9 @@ final class PlayerMenuSession {
     @ObservationIgnored private var levels: [String: PlayerMenuLevel] = [:]
     @ObservationIgnored private var closing: Task<Void, Never>?
 
+    /// The film's picture has come: from here on an empty list of sound tracks means the film has none.
+    var pictureShown: Bool { player?.transport.pictureShown ?? false }
+
     /// Something covers the picture: our menu or Apple's.
     var holdsPlayback: Bool { isOpen || systemOpen }
 

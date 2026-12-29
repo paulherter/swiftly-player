@@ -14,7 +14,6 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -22,6 +21,7 @@ import de.paulherter.swiftly.CaptionLayer
 import de.paulherter.swiftly.DelayAudioProcessor
 import de.paulherter.swiftly.LIVE_TRACK_BASE
 import de.paulherter.swiftly.ScreenKeep
+import de.paulherter.swiftly.PlayerSources
 import de.paulherter.swiftly.StreamForwarder
 import de.paulherter.swiftly.SwiftlyRenderersFactory
 import de.paulherter.swiftly.channelSource
@@ -217,8 +217,10 @@ class TvLiveEngine(private val context: Context,
         soundApply()
         val p = player()
         val headers = request.headers.associate { it.name to it.value }
-        val http = DefaultHttpDataSource.Factory().setUserAgent("Swiftly").setAllowCrossProtocolRedirects(true).setDefaultRequestProperties(headers)
-        val item = MediaItem.fromUri(through(request.url))
+        StreamForwarder.gemeinsam.hold(this)
+        val address = through(request.url)
+        val http = PlayerSources.of(address, headers)
+        val item = MediaItem.fromUri(address)
         p.setMediaSource(channelSource(http, item) ?: DefaultMediaSourceFactory(context).setDataSourceFactory(http).createMediaSource(item))
         p.prepare()
         p.playWhenReady = true
@@ -259,8 +261,8 @@ class TvLiveEngine(private val context: Context,
         return PlayerSubtitleRoute.CUES
     }
 
-    override fun stop(resetDisplay: Boolean) = post { exo?.stop(); openedUrl = null; cuesSet(emptyList()); screen.failed() }
+    override fun stop(resetDisplay: Boolean) = post { exo?.stop(); StreamForwarder.gemeinsam.letGo(this); openedUrl = null; cuesSet(emptyList()); screen.failed() }
 
     /** Ends the player for good (the screen is gone). */
-    fun release() = post { playerDown(); cuesSet(emptyList()); screen.failed() }
+    fun release() = post { playerDown(); StreamForwarder.gemeinsam.letGo(this); cuesSet(emptyList()); screen.failed() }
 }

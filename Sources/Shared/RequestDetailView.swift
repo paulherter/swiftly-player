@@ -87,12 +87,18 @@ struct RequestDetailView: View {
         }
     }
 
+    #if os(tvOS)
+    private static let posterCorner: CGFloat = SwiftlyTVLook.rowCover
+    #else
+    private static let posterCorner: CGFloat = Theme.cornerTile
+    #endif
+
     @ViewBuilder private var content: some View {
         if let detail {
             let row = detail.row
             VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.lg) {
                 HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.md) {
-                    Picture(url: row.poster.flatMap { URL(string: $0) }, corner: Theme.cornerTile, symbolText: "film")
+                    Picture(url: row.poster.flatMap { URL(string: $0) }, corner: Self.posterCorner, symbolText: "film")
                         .frame(width: 80, height: 120)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {

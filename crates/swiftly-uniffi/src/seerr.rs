@@ -9,7 +9,7 @@ use swiftly_jellyfin::{OwnHeader, OwnHeaders};
 use swiftly_net::Url;
 use swiftly_seerr::{
     CookieJar, SeerrAccess, SeerrClient, SeerrDetail, SeerrHit, SeerrPerson, SeerrSeason,
-    SeerrSessionState, SeerrState,
+    SeerrSessionState, SeerrState, SessionOwner,
 };
 
 use crate::error::CoreError;
@@ -77,6 +77,22 @@ pub enum SeerrSessionState {
     Unreachable,
 }
 
+#[uniffi::remote(Enum)]
+pub enum SessionOwner {
+    MediaAccount,
+    Another,
+    Unknown,
+}
+
+/// One answer of Seerr about the stored session: whether it works, and whose account it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct SeerrSessionAnswer {
+    /// Whether the session works.
+    pub state: SeerrSessionState,
+    /// Whose it is; unknown unless the session works.
+    pub owner: SessionOwner,
+}
+
 /// The stored connection of a Seerr: address and session cookie (`name=value`), plus the
 /// user's own headers.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -113,6 +129,9 @@ pub struct SeerrMoveStart {
     /// The media server account's name.
     pub user: Option<String>,
     pub plex_token: Option<String>,
+    /// The media server is a Swiftly Engine: a session of a Seerr the search had found next to it gives way to the Engine.
+    #[uniffi(default = false)]
+    pub media_is_engine: bool,
 }
 
 /// What the silent move to https ended with (`Core::seerr_move_to_https`).
@@ -313,7 +332,9 @@ impl SeerrModel {
         log: Option<swiftly_seerr::SeerrLog>,
     ) -> Arc<Self> {
         let access = SeerrAccess::new(&connection.address, &connection.cookie, &connection.headers);
-        let mut client = SeerrClient::with_jar(access, transport, JarAdapter(jar));
+        let sessions = Arc::clone(&transport.moved);
+        let mut client =
+            SeerrClient::with_jar(access, transport, JarAdapter(jar)).with_sessions(sessions);
         if let Some(stash) = stash {
             client = client.with_stash(stash);
         }
@@ -418,6 +439,17 @@ impl SeerrModel {
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn applies(&self) -> Result<SeerrSessionState, CoreError> {
         Ok(self.client.applies().await)
+    }
+
+    /// [`Self::applies`] with whose account the session is, from the same answer (`swiftly_seerr::session_owner`). `media_user`:
+    /// the id of the Jellyfin account on this device.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn applies_for(&self, media_user: String) -> Result<SeerrSessionAnswer, CoreError> {
+        let answer = self.client.applies_for(&media_user).await;
+        Ok(SeerrSessionAnswer {
+            state: answer.state,
+            owner: answer.owner,
+        })
     }
 
     /// Forgets the platform cookies of this address (sign-out).

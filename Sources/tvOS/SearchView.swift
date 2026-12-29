@@ -101,7 +101,7 @@ struct SearchView: View {
             TVSearchKeyboard(term: $term, focus: $focused)
                 .focusSection()
                 .defaultFocus($focused, .key(lastKey), priority: .userInitiated)
-                .padding(.top, Theme.contentTop - Theme.edgeTop)
+                .padding(.top, Theme.listTop - Theme.edgeTop)
 
             results
         }
@@ -120,12 +120,20 @@ struct SearchView: View {
             guard active else { opened = nil; return }
             historyLoad()
             // This runs again when a page that was opened from here closes: then back to the tile it was opened from.
+            // Asked again until the focus really stands there: the keys take it only once the section is faded in (40 to 90 ms, longer
+            // on a busy device), and a request before that is dropped without a trace. With two requests at fixed times it could stay on the tab (F-551).
+            // Leaving the section cancels this, so it never pulls anybody back.
             let back = opened
-            focused = back ?? .key(lastKey)
-            // Once more, after tvOS has made its own move.
-            try? await Task.sleep(for: .milliseconds(120))
-            guard active else { return }
-            if back == nil ? !isKey(focused) : focused != back { focused = back ?? .key(lastKey) }
+            for round in 0..<40 {
+                // It stands on this page, there or where the remote has moved it since.
+                if round > 1, focused != nil { return }
+                // A tile that is gone takes no focus: after a second the keyboard does.
+                TVFocusGuard.lookAround()
+                focused = (round < 20 ? back : nil) ?? .key(lastKey)
+                // The second time after tvOS has made its own move.
+                try? await Task.sleep(for: .milliseconds(round == 0 ? 120 : 50))
+                guard !Task.isCancelled else { return }
+            }
         }
         .onChange(of: focused) { old, new in
             if let new { lastPlace = new; opened = nil }
@@ -239,8 +247,8 @@ struct SearchView: View {
                     content
                 }
                 .frame(width: SearchLayout.resultsWidth, alignment: .leading)
-                // The scroll area starts 14 lower than the content should rest (see below).
-                .padding(.top, -(topReserve - (Theme.contentTop - Theme.edgeTop)))
+                // The scroll area starts 10 lower than the content should rest (see below).
+                .padding(.top, -(topReserve - (Theme.listTop - Theme.edgeTop)))
                 .padding(.bottom, Theme.edgeTop)
                 .animation(Theme.reveal, value: screen)
                 // Outside the paddings: scrolled to it, the column rests where it rested before. On the content itself it
@@ -263,9 +271,9 @@ struct SearchView: View {
             // area's safe area counts for that. Without it the scroll went just far enough for the tile
             // to be visible, and the block title above vanished under the wordmark.
             //
-            // The title is 46 high and 36 above its tiles, and the bar ends at 128: with the system margin
-            // (60) the reserve is 150. Less, and the title slips under the bar again when jumping to a
-            // block. At rest the content sits 14 higher, at `Theme.contentTop`, level with the keyboard.
+            // The title is 46 high and 28 above its tiles, and the bar ends at 132: with the system margin
+            // (60) the reserve is 146. Less, and the title slips under the bar again when jumping to a
+            // block. At rest the content sits 10 higher, at `Theme.listTop`, level with the keyboard.
             .safeAreaInset(edge: .top) {
                 Color.clear.frame(height: topReserve)
             }
@@ -349,7 +357,7 @@ struct SearchView: View {
             // Failed is not "nothing found". `search` returns `nil` when the server doesn't answer.
             // Same text as in the library: one cause, one diagnosis. It also replaces old hits, which
             // belong to another word.
-            let words = model.rustScreens.searchTrouble.copy(server: model.serverAddress ?? String(localized: "Der Server"))
+            let words = model.rustScreens.searchTrouble.copy(server: model.serverAddress ?? String(localized: "Der Server"), at: model.session?.serverURL)
             SwiftlyStatusPage(
                 .offline, symbol: "externaldrive.badge.xmark",
                 title: words.title,
@@ -456,7 +464,7 @@ struct SearchView: View {
     /// Seerr's trending / popular / coming-soon rails; the flow is the one iPhone and Mac use, nothing is drawn
     /// while Seerr is not connected or has nothing.
     private var railsShown: Bool {
-        seerr.ready && seerr.rails?.load == .content && !(seerr.rails?.rails.isEmpty ?? true)
+        seerr.railsStand && !(seerr.rails?.rails.isEmpty ?? true)
     }
 
     @ViewBuilder
@@ -553,8 +561,9 @@ struct SearchView: View {
                 }
                 .buttonStyle(SwiftlyRowTVStyle(.settings(inset: SettingsLook.groupInset)))
             }
-            .padding(.horizontal, SettingsLook.groupInset)
-            .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+            .padding(.horizontal, SettingsLook.groupInset + SettingsLook.groupEdge)
+            .padding(.vertical, SettingsLook.groupEdge)
+            .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.group, style: .continuous))
             // The rows are the settings rows of the design: 84, white surface over the group in focus.
             .environment(\.settingsLook, true)
         }

@@ -202,11 +202,18 @@ final class LookStore: Observable, Sendable {
 
     @discardableResult
     private func change<Result>(_ body: (LookModel) -> Result) -> Result {
-        registrar.withMutation(of: self, keyPath: \.selection) {
+        let before = state.withLock { ($0.saved, $0.owned) }
+        let result = registrar.withMutation(of: self, keyPath: \.selection) {
             let result = body(model)
             state.withLock { $0 = Self.mirror(of: model) }
             return result
         }
+        #if !SWIFTLY_MUSIC
+        if state.withLock({ ($0.saved, $0.owned) }) != before, self === LookStore.shared {
+            Task { @MainActor in SupportModel.shared.passOn() }
+        }
+        #endif
+        return result
     }
 }
 

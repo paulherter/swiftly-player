@@ -86,7 +86,7 @@ fun TvAlphabetRail(letters: List<LetterEntry>, current: String?, modifier: Modif
                    }.onPreviewKeyEvent { e ->
                        // Left goes back into the grid: the requested landing tile first, the focus search as a fallback.
                        if (e.key == Key.DirectionLeft && e.type == KeyEventType.KeyDown) {
-                           val ok = toGrid != null && try { toGrid.requestFocus(); true } catch (_: Exception) { false }
+                           val ok = toGrid != null && toGrid.findsTarget()
                            ok || manager.moveFocus(FocusDirection.Left)
                        } else false
                    }.focusGroup()

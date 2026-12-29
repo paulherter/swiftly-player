@@ -104,15 +104,15 @@ fn the_player_nodes_sit_on_the_buttons_and_speak_german() {
         labels.iter().any(|l| l.starts_with("Vollbild")),
         "{labels:?}"
     );
-    // Reference is now Catalyst build 61: no speaker button, the pills carry the visible words.
-    for word in ["Untertitel & Ton", "Einstellungen"] {
+    // Reference is now Catalyst build 61: the pills carry the visible words; the speaker is the desktop's own (F-576).
+    for word in ["Untertitel & Ton", "Einstellungen", "Ton aus"] {
         assert!(labels.contains(&word), "{word}: {labels:?}");
     }
 }
 
-/// The detail page has one "Zurück": the back disc of the Catalyst `DetailHeader` (40 wide, its edge 26 from the content column, its
-/// centre on the top row's line at 54). Reworked with the Catalyst port: the history arrows and their chevron in a 52 pt strip are
-/// gone (the Catalyst app has none), so the node sits on the disc, 220 + 26 + 20 from the left and 54 down.
+/// The detail page has one "Zurück": the back disc of the window's top row (48 wide, its edge 16 from the content column, its
+/// centre on the row's line at 40). Reworked with the Catalyst port: the history arrows and their chevron in a 52 pt strip are
+/// gone (the Catalyst app has none), so the node sits on the disc, 220 + 16 + 24 from the left and 40 down.
 #[test]
 fn the_detail_back_node_sits_on_the_back_disc() {
     for size in [(1280.0_f32, 800.0_f32), (1920.0, 1080.0)] {
@@ -134,8 +134,8 @@ fn the_detail_back_node_sits_on_the_back_disc() {
         for b in &back {
             let (cx, cy) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
             assert!(
-                // reference is now Catalyst build 61: the disc's edge is 28 from the column (was 26; `catalyst-film.png`).
-                (cx - (220.0 + 28.0 + 20.0)).abs() < 1.0 && (cy - 54.0).abs() < 1.0,
+                // `SwiftlyTopRow`: the disc is 48 wide, 16 from the column and from the window's top.
+                (cx - (220.0 + 16.0 + 24.0)).abs() < 1.0 && (cy - 40.0).abs() < 1.0,
                 "{size:?}: back centred at ({cx}, {cy})"
             );
         }

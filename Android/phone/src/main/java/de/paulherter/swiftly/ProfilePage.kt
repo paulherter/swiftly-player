@@ -40,16 +40,14 @@ import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import org.json.JSONObject
 
-/** Server and version from `Kern.serverInfo`; `null` until an answer is there. */
+/** The connected server ([serverShown]); `null` until an answer is there. */
 @Composable
-private fun rememberServerInfo(app: SwiftlyApplication): State<Pair<String, String>?> {
-    val inquiry = remember { mutableStateOf<Pair<String, String>?>(null) }
+private fun rememberServerInfo(app: SwiftlyApplication): State<ServerShown?> {
+    val inquiry = remember { mutableStateOf<ServerShown?>(null) }
     LaunchedEffect(Unit) {
         try {
-            val o = JSONObject(withContext(Dispatchers.IO) { app.rk.serverInfo().await() })
-            inquiry.value = o.optString("name") to o.optString("version")
+            inquiry.value = app.serverShown()
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
     return inquiry
@@ -77,7 +75,10 @@ fun ProfilePage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -
     de.paulherter.swiftly.support.SupportProfileIntro(app)
     val (lookEntry, looksRow) = if (app.isTv) "none" to false else app.looks.profileEntry()
     Box(Modifier.fillMaxSize()) {
-    SettingPage(translated("Profil"), back) {
+    // The look's glow behind the page, as on the iPhone (its profile is a `TabPage`); not in the wide window's split profile.
+    SettingPage(translated("Profil"), back, behind = if (LocalPadColumn.current || app.isTv) null else ({ scrolled ->
+        de.paulherter.swiftly.support.LookHomeGlow(app, Modifier.align(Alignment.TopCenter)) { minOf(scrolled(), 300f) }
+    })) {
         // The split profile's list stands a little lower under its title than the settings pages beside it.
         if (LocalPadColumn.current) Spacer(Modifier.height(PadProfileListGap))
         // u7-1b: accounts the core could not read: the sentence once, a greyed row per server, a tap signs in again.
@@ -121,11 +122,13 @@ fun ProfilePage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -
                     // one line per word; without the looks when they leave too little room; only then the words wrap.
                     val asks = app.support.keyEntry == null
                     val look = app.looks.info(app.looks.palette.value.look)
-                    val title = translated(if (supporter) "Dein Look" else if (asks) "Swiftly unterstützen" else "Wähl deinen Look")
-                    val note = if (supporter) look.name else if (asks) translated("Looks als Dankeschön") else null
+                    // Where nothing is sold, a chosen look (the gift) is named like a supporter's; the offer is for the original only.
+                    val worn = supporter || (!asks && look.id != "original")
+                    val title = translated(if (worn) "Dein Look" else if (asks) "Swiftly unterstützen" else "Wähl deinen Look")
+                    val note = if (worn) look.name else if (asks) translated("Looks als Dankeschön") else null
                     // A supporter's row names the look (17 semibold) under the small "Dein Look"; without one the offer is the big line.
-                    val titleStyle = if (supporter) Theme.footnote else Theme.categoryLarge
-                    val noteStyle = if (supporter) Theme.categoryLarge else Theme.footnote
+                    val titleStyle = if (worn) Theme.footnote else Theme.categoryLarge
+                    val noteStyle = if (worn) Theme.categoryLarge else Theme.footnote
                     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
                     val md = de.paulherter.swiftly.design.SwiftlyTokens.Spacing.md.dp
                     BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).pressRow {
@@ -137,19 +140,19 @@ fun ProfilePage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -
                             maxOf(measurer.measure(title, titleStyle, maxLines = 1, softWrap = false).size.width,
                                   note?.let { measurer.measure(it, noteStyle, maxLines = 1, softWrap = false).size.width } ?: 0).toDp()
                         }
-                        val stack = if (supporter) 44.dp else (de.paulherter.swiftly.design.parts.SwiftlyLookMetric.stackMiddle + 2 * de.paulherter.swiftly.design.parts.SwiftlyLookMetric.stackSide
+                        val stack = if (worn) 44.dp else (de.paulherter.swiftly.design.parts.SwiftlyLookMetric.stackMiddle + 2 * de.paulherter.swiftly.design.parts.SwiftlyLookMetric.stackSide
                                      - 2 * de.paulherter.swiftly.design.parts.SwiftlyLookMetric.stackOverlap).dp
                         val room = maxWidth - 13.dp - md
                         val withLooks = words + md + stack <= room
                         val lines = if (withLooks || words <= room) 1 else 3
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(md)) {
-                            if (withLooks && supporter) de.paulherter.swiftly.support.LookTileView(app.looks.tileIcon(look), 44.dp)
+                            if (withLooks && worn) de.paulherter.swiftly.support.LookTileView(app.looks.tileIcon(look), 44.dp)
                                 else if (withLooks) de.paulherter.swiftly.design.parts.SwiftlyLookStack(listOf("LookSunset", "Standard", "LookNeonNight").map { name ->
                                 { m: Modifier -> de.paulherter.swiftly.support.AppLook.picture(de.paulherter.swiftly.support.AppIcons.forAlias(name))(m) }
                             })
                             Column(Modifier.weight(1f)) {
-                                Text(title, style = titleStyle, color = if (supporter) Theme.fontQuiet else Theme.font, maxLines = lines, overflow = TextOverflow.Ellipsis)
-                                if (note != null) Text(note, style = noteStyle, color = if (supporter) Theme.font else Theme.fontQuiet, maxLines = lines, overflow = TextOverflow.Ellipsis)
+                                Text(title, style = titleStyle, color = if (worn) Theme.fontQuiet else Theme.font, maxLines = lines, overflow = TextOverflow.Ellipsis)
+                                if (note != null) Text(note, style = noteStyle, color = if (worn) Theme.font else Theme.fontQuiet, maxLines = lines, overflow = TextOverflow.Ellipsis)
                             }
                             Symbol(Glyph.AngleRight, 13.dp, color = Theme.font, strength = Strength.Semibold)
                         }
@@ -180,7 +183,7 @@ fun ProfilePage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -
             if (liveHere) ChoiceRow(Glyph.Tv, translated("Live TV (Beta)"), null, e.liveActive) { on -> e.liveActive = on; liveStore?.setEnabled(on) }
             if (!app.isTv) {
                 // iOS `ProfileGroups.features`: the Requests area switch, there when the server offers requests (key `anfragenAn`, on by default).
-                if (remember(app.accountSwitch.intValue) { app.rk.requestsOffered() }) {
+                if (app.requestsOffered()) {
                     var requestsArea by remember { mutableStateOf(app.store.rememberValue("anfragenAn") != "0") }
                     ChoiceRow(Glyph.SparkleSearch, translated("Anfragen (Bereich)"), null, requestsArea) { on ->
                         requestsArea = on; app.store.remember("anfragenAn", if (on) "1" else "0")
@@ -349,13 +352,14 @@ fun QuickConnectPage(app: SwiftlyApplication, back: () -> Unit) {
  * Mirrors `PlaybackSettingsView`: the rows, wording, second lines, options and validation come from the core's tree page
  * "Wiedergabe" (`SettingsVm.page(PageId.PLAYBACK)`), as on iPhone, Mac and Apple TV; symbols and layout stay here. A choice opens
  * the sheet with the core's options; every write goes to the core as an intent and the page is read again. The rows without a
- * counterpart in the tree (buffer, pass-through, Dolby Vision 7, 5.1) are not on the page: iOS has none (Round 3, cell 8).
+ * counterpart in the tree (5.1, pass-through, Dolby Vision 7) stand below under "Erweitert", as on Android TV; the buffer stands with
+ * the core's "Erweitert" rows on "Server und Abgleich".
  */
 @Composable
 fun PlaybackSettingsPage(app: SwiftlyApplication, back: () -> Unit, open: (Destination) -> Unit = {}) {
     val e = app.settings
     var tick by remember { mutableIntStateOf(0) }
-    val core = remember(tick, e.convertAllowed) { coreSettingsPage(app, de.paulherter.swiftly.rustcore.PageId.PLAYBACK, e.convertAllowed) } ?: return
+    val core = remember(tick, e.convertAllowed, e.nextAutomaticOfAccount) { coreSettingsPage(app, de.paulherter.swiftly.rustcore.PageId.PLAYBACK, e.convertAllowed) } ?: return
     val (vm, page) = core
     fun rowOf(key: String) = page.sections.flatMap { it.rows }.firstOrNull { it.key == key }
     fun send(i: de.paulherter.swiftly.rustcore.SettingsIntent) {
@@ -374,7 +378,7 @@ fun PlaybackSettingsPage(app: SwiftlyApplication, back: () -> Unit, open: (Desti
     val columns = if (wide && !LocalPadColumn.current) page.sections.partition { s -> s.rows.any { it.key == "quality" } }.toList() else listOf(page.sections)
     SettingPage(page.title, back, trimFirstGroup = true) {
         Row(verticalAlignment = Alignment.Top) {
-            columns.forEach { sections ->
+            columns.forEachIndexed { at, sections ->
                 Column(Modifier.weight(1f)) {
                     for (section in sections) {
                         // The rows iOS draws (`PlaybackSettingsView`): its own list of keys, not everything the core's page holds
@@ -405,6 +409,20 @@ fun PlaybackSettingsPage(app: SwiftlyApplication, back: () -> Unit, open: (Desti
                             }
                         }
                     }
+                    // Android only: surround and Dolby Vision (the core page has no such rows), the TV's rows, values and words.
+                    if (at == columns.lastIndex) SettingGroup(translated("Erweitert")) {
+                        ChoiceRow(Glyph.Speaker, translated("Mehrkanal-Ton (5.1)"),
+                                  translated("Schickt 5.1 und 7.1 so raus, wie sie in der Datei stehen. Kommt kein Ton, schalt es wieder aus."),
+                                  e.multiChannelAudio) { e.multiChannelAudio = it }
+                        val passthrough = remember { passthroughChoices() }
+                        ValueRow(Glyph.PlayRectangle, translated("Surround-Ton durchreichen"), value = passthrough.firstOrNull { it.value == e.passthrough }?.text) {
+                            sheet(translated("Surround-Ton durchreichen"), passthrough, e.passthrough) { e.passthrough = it }
+                        }
+                        val dv7 = remember { dolbyVision7Choices() }
+                        ValueRow(Glyph.PlayRectangle, translated("Dolby Vision Profil 7"), value = dv7.firstOrNull { it.value == e.dolbyVision7 }?.text) {
+                            sheet(translated("Dolby Vision Profil 7"), dv7, e.dolbyVision7) { e.dolbyVision7 = it }
+                        }
+                    }
                 }
             }
         }
@@ -425,7 +443,7 @@ private fun coreSettingsPage(app: SwiftlyApplication, id: de.paulherter.swiftly.
         seerr = seerr, settingsSync = true, downloads = downloads, server = server,
         serverName = null, serverVersion = null, canConvert = canConvert, watchersPlugin = false, landscapeLockPossible = true,
         seerrConnected = seerrConnected, ownHeaders = 0u, subtitleLookSummary = "", storedDownloads = storedDownloads.toUInt(), storedBytes = storedBytes,
-        accountNextAuto = null, libraries = emptyList())
+        accountNextAuto = app.settings.nextAutomaticOfAccount, libraries = emptyList())
     val vm = app.rk.core().settingsVmNative(app.store.forCore(), de.paulherter.swiftly.shared.Texts.language, facts)
     val kind = when (app.kind()) { "plex" -> de.paulherter.swiftly.rustcore.ServerKind.PLEX; "emby" -> de.paulherter.swiftly.rustcore.ServerKind.EMBY; else -> de.paulherter.swiftly.rustcore.ServerKind.JELLYFIN }
     val input = app.rk.core().settingsTreeInputNow(de.paulherter.swiftly.rustcore.SettingsAppFactsNow(
@@ -631,7 +649,7 @@ private fun DeleteMark(remove: () -> Unit) {
     Box(Modifier.padding(start = SwiftlyTokens.Spacing.sm.dp).size(44.dp).tapOn(remove).semantics { contentDescription = translated("Löschen") },
         contentAlignment = Alignment.Center) {
         Box(Modifier.size(22.dp).clip(CircleShape).background(Theme.error), contentAlignment = Alignment.Center) {
-            Symbol(Glyph.Minus, 12.dp, color = Color.White, strength = Strength.Bold)
+            Symbol(Glyph.Minus, 12.dp, color = SwiftlyTokens.Colors.baseWhite.color, strength = Strength.Bold)
         }
     }
 }
@@ -668,15 +686,14 @@ fun SettingsPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () 
         if (!app.isTv) OfflineGroup(app)
         // The design's server card: the name with the version below it, the reload mark checks the connection.
         SettingGroup(translated("Server")) {
-            ValueRow(Glyph.Server, server?.first?.takeIf { it.isNotEmpty() } ?: app.serverName.value.orEmpty().ifEmpty { ServerKind.from(app.kind()).shownName },
-                      under = result ?: server?.second?.takeIf { it.isNotEmpty() }?.let { "Jellyfin $it" },
+            ValueRow(Glyph.Server, server?.name?.takeIf { it.isNotEmpty() } ?: app.serverName.value.orEmpty().ifEmpty { ServerKind.from(app.kind()).shownName },
+                      under = result ?: server?.takeIf { it.version.isNotEmpty() }?.let { "${it.kindName} ${it.version}" },
                       value = if (checks) translated("Moment…") else null, inPlace = true,
                       perform = if (checks) null else { {
                           checks = true
                           run.launch {
                               result = try {
-                                  val o = JSONObject(withContext(Dispatchers.IO) { app.rk.serverInfo().await() })
-                                  translated("Erreichbar — Jellyfin %@", o.optString("version"))
+                                  reachableLine(app.serverShown())
                               } catch (e: CancellationException) { throw e } catch (e: Exception) { errorString(app, e) }
                               checks = false
                           }
@@ -688,7 +705,7 @@ fun SettingsPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () 
                       value = if (count == 0) null else count.toString(), chevron = true) {
                 open(Destination("eigenkoepfe", translated("Eigene Header"), "EigeneKoepfe"))
             }
-            if (app.can("seerr")) {
+            if (app.requestsOffered()) {
                 ValueRow(Glyph.SparkleSearch, "Seerr", translated("Anfragen, was noch nicht da ist"),
                           value = if (app.seerrConnected.value && app.seerrCarries.value) translated("Angemeldet") else null, chevron = true) {
                     open(Destination("seerr", "Seerr", "Seerr"))
@@ -714,10 +731,10 @@ fun SettingsPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () 
 /**
  * **"Server und Abgleich" on phone and tablet** (iOS `SettingsView(page: .server)`): the "Server" group (the server with its check line and
  * the reload mark, "Verbindung" with the answer time, Seerr), the "Abgleich" group with its footer, the folded "Erweitert" card (own headers,
- * the delete lock) and the version line.
+ * the buffer, the delete lock) and the version line.
  */
 @Composable
-private fun ServerSyncWide(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -> Unit, server: Pair<String, String>?,
+private fun ServerSyncWide(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -> Unit, server: ServerShown?,
                            title: String?, syncSection: de.paulherter.swiftly.rustcore.SettingsTreeSection?) {
     var checks by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
@@ -725,7 +742,8 @@ private fun ServerSyncWide(app: SwiftlyApplication, open: (Destination) -> Unit,
     var advancedOpen by remember { mutableStateOf(false) }
     var lockTick by remember { mutableIntStateOf(0) }
     val run = rememberCoroutineScope()
-    val kindName = remember { ServerKind.from(app.rk.kind()).displayName }
+    val storedKind = remember { app.serverKindName() }
+    val kindName = server?.kindName ?: storedKind
     // The stored Seerr session is checked once per open (iOS `SeerrModel.lookUp`): "Angemeldet" only while it carries.
     LaunchedEffect(Unit) { runCatching { app.seerrLookUp() } }
     // The answer time is measured once when the page opens, as on iOS (`measureConnection`).
@@ -734,8 +752,9 @@ private fun ServerSyncWide(app: SwiftlyApplication, open: (Destination) -> Unit,
         runCatching { withContext(Dispatchers.IO) { app.rk.serverInfo().await() } }.onSuccess { ms = (System.nanoTime() - start) / 1_000_000 }
     }
     // The delete lock is a row of the core's services group, offered where Seerr exists (the page tree leaves it out without Seerr facts).
-    val lock = remember(lockTick) {
-        if (!app.can("seerr")) null else runCatching {
+    val requestsHere = app.requestsOffered()
+    val lock = remember(lockTick, requestsHere) {
+        if (!requestsHere) null else runCatching {
             val facts = de.paulherter.swiftly.rustcore.SettingsFacts(
                 platform = de.paulherter.swiftly.rustcore.SettingsPlatform.PHONE, seerr = true, settingsSync = true, downloads = false, server = app.settings.serverKey(),
                 serverName = null, serverVersion = null, canConvert = false, watchersPlugin = false, landscapeLockPossible = false,
@@ -746,23 +765,29 @@ private fun ServerSyncWide(app: SwiftlyApplication, open: (Destination) -> Unit,
         }.getOrNull()
     }
     val lockRow = lock?.second
+    // The buffer row of the core's page "Erweitert" ("Netzwerk"), as on the TV's server page.
+    var bufferTick by remember { mutableIntStateOf(0) }
+    val bufferCore = remember(bufferTick, app.accountSwitch.intValue) {
+        coreSettingsPage(app, de.paulherter.swiftly.rustcore.PageId.ADVANCED, true)?.let { (vm, page) ->
+            page.sections.flatMap { it.rows }.firstOrNull { it.key == BUFFER_KEY }?.let { vm to it }
+        }
+    }
     SettingPage(title ?: translated("Server und Abgleich"), back, trimFirstGroup = true) {
         SettingGroup(translated("Server")) {
-            ValueRow(Glyph.Server, server?.first?.takeIf { it.isNotEmpty() } ?: app.serverName.value.orEmpty().ifEmpty { ServerKind.from(app.kind()).shownName },
-                      under = result ?: server?.second?.takeIf { it.isNotEmpty() }?.let { "$kindName $it" },
+            ValueRow(Glyph.Server, server?.name?.takeIf { it.isNotEmpty() } ?: app.serverName.value.orEmpty().ifEmpty { ServerKind.from(app.kind()).shownName },
+                      under = result ?: server?.takeIf { it.version.isNotEmpty() }?.let { "${it.kindName} ${it.version}" },
                       value = if (checks) translated("Moment…") else null, inPlace = true,
                       perform = if (checks) null else { {
                           checks = true
                           run.launch {
                               result = try {
-                                  val o = JSONObject(withContext(Dispatchers.IO) { app.rk.serverInfo().await() })
-                                  translated("Erreichbar — Jellyfin %@", o.optString("version"))
+                                  reachableLine(app.serverShown())
                               } catch (e: CancellationException) { throw e } catch (e: Exception) { errorString(app, e) }
                               checks = false
                           }
                       } })
             ValueRow(Glyph.Gauge, translated("Verbindung"), value = ms?.let { "$it ms · $kindName" } ?: "…")
-            if (app.can("seerr")) {
+            if (app.requestsOffered()) {
                 ValueRow(Glyph.SparkleSearch, "Seerr",
                           value = if (app.seerrConnected.value && app.seerrCarries.value) translated("Angemeldet") else null, chevron = true) {
                     open(Destination("seerr", "Seerr", "Seerr"))
@@ -786,6 +811,15 @@ private fun ServerSyncWide(app: SwiftlyApplication, open: (Destination) -> Unit,
                     ValueRow(Glyph.Keys, translated("Eigene Header"),
                               value = if (count == 0) translated("Keine") else count.toString(), chevron = true) {
                         open(Destination("eigenkoepfe", translated("Eigene Header"), "EigeneKoepfe"))
+                    }
+                    bufferCore?.let { (vm, row) ->
+                        val choice = row.control as? de.paulherter.swiftly.rustcore.SettingsRowControl.Choice ?: return@let
+                        ValueRow(Glyph.Wlan, row.title, row.under, choice.shown) {
+                            app.sheet.value = SheetRequest(row.title, choice.options.map { Choice(it.value, it.label) }, choice.selected, select = {
+                                runCatching { vm.send(de.paulherter.swiftly.rustcore.SettingsIntent.SetChoice(BUFFER_KEY, it)) }
+                                app.settings.reloadAll(); app.settings.coreSwitchesTell(); bufferTick++
+                            })
+                        }
                     }
                     val control = lockRow?.control as? de.paulherter.swiftly.rustcore.SettingsControl.Switch
                     if (lock != null && lockRow != null && control != null) ChoiceRow(Glyph.TrashOff, lockRow.title, null, control.on) { on ->

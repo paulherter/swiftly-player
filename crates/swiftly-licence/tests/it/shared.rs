@@ -111,7 +111,7 @@ fn licences_of_the_service_give_the_shared_answers() {
             assert_eq!(licence.id, text(&file, "licence_id"));
             match licence.plan {
                 Plan::Lifetime => assert_eq!((licence.period_end, licence.expires), (None, None)),
-                Plan::Monthly => {
+                Plan::Monthly | Plan::Yearly => {
                     let end = file["monthly_period_end"].as_i64().unwrap();
                     let expires = file["monthly_expires"].as_i64().unwrap();
                     assert_eq!(licence.expires, Some(expires));
@@ -180,13 +180,21 @@ fn answer(step: &Value, vars: &HashMap<String, Value>) -> Value {
             .and_then(|c| c.iter().find(|(_, from)| *from == field))
             .map(|(name, _)| vars[name].clone());
         let made = || match kind.as_str().unwrap() {
+            "string" if field == "platform" => json!("windows"),
             "string" => json!("text"),
             "int" => json!(1_800_000_000),
             "bool" => json!(true),
             "null" => Value::Null,
             "list" => json!([{
-                "device_id": vars["new_device"], "platform": "windows", "added": 5, "this": false
+                "device_id": vars["new_device"], "platform": "windows", "app": "player", "added": 5, "this": false
             }]),
+            // Both places are taken.
+            "object" if field == "seat" => {
+                json!({ "state": "taken", "move_after": null, "devices": [
+                    { "device_id": vars["new_device"], "platform": "windows", "app": "player", "added": 5 },
+                    { "device_id": vars["other_device"], "platform": "windows", "app": "player", "added": 6 }
+                ]})
+            }
             other => panic!("{other} for {field}"),
         };
         let value = values.get(field).cloned().or(captured).unwrap_or_else(made);
@@ -199,7 +207,7 @@ fn answer(step: &Value, vars: &HashMap<String, Value>) -> Value {
 fn the_whole_flow_has_our_requests_and_answers_we_understand() {
     let file = file(include_str!("../fixtures/transfer-flow.json"));
     let device = |n: u8| DeviceKey::from_seed(&[n; 32]).id();
-    let (new, other) = (device(1), device(2));
+    let (new, other, third) = (device(1), device(2), device(3));
     let owner = [Proof::Apple {
         transaction: "jws".into(),
     }];
@@ -207,8 +215,10 @@ fn the_whole_flow_has_our_requests_and_answers_we_understand() {
         ("owner_proof", json!({ "apple": { "transaction": "jws" } })),
         ("new_device", json!(new.to_hex())),
         ("other_device", json!(other.to_hex())),
+        ("third_device", json!(third.to_hex())),
         ("code", json!("ABCD0123")),
         ("code2", json!("WXYZ0123")),
+        ("code3", json!("PQRS0123")),
         ("key", json!("SS3-TEXT")),
         ("licence_id", json!("0a".repeat(16))),
     ]
@@ -220,10 +230,10 @@ fn the_whole_flow_has_our_requests_and_answers_we_understand() {
     for step in steps {
         let name = text(step, "name");
         let want = filled(&step["request"], &vars);
-        let me = if step["device"] == "other" {
-            &other
-        } else {
-            &new
+        let me = match text(step, "device") {
+            "other" => &other,
+            "third" => &third,
+            _ => &new,
         };
         let by_licence = want["proof"].get("licence").is_some();
         let ours = match text(step, "path") {
@@ -232,6 +242,7 @@ fn the_whole_flow_has_our_requests_and_answers_we_understand() {
             "/transfer/open" => Some(wire::open(
                 me,
                 DeviceClass::Windows,
+                wire::Asker::default(),
                 true,
                 want["name"].as_str(),
             )),
@@ -240,7 +251,7 @@ fn the_whole_flow_has_our_requests_and_answers_we_understand() {
             "/transfer/approve" => Some(wire::approve(
                 text(&want, "code"),
                 &owner,
-                want["move"].as_bool().unwrap(),
+                want["replace"].as_str(),
             )),
             "/devices" => Some(wire::devices(&owner)),
             "/devices/remove" => Some(wire::remove(&owner, text(&want, "device_id"))),
@@ -269,10 +280,7 @@ fn understood(step: &Value, said: &Value) {
             "unknown_code" => Problem::UnknownCode,
             "unknown_device" => Problem::UnknownDevice,
             "not_allowed" => Problem::NotAllowed,
-            "seat_taken" => Problem::PlaceTaken {
-                since: said["since"].as_i64().unwrap(),
-                move_after: None,
-            },
+            "seat_taken" => Problem::PlaceTaken { move_after: None },
             word => panic!("{name}: a new word {word}"),
         };
         assert_eq!(
@@ -285,12 +293,17 @@ fn understood(step: &Value, said: &Value) {
     let read = match text(step, "path") {
         "/transfer/open" => wire::parse::<wire::Opened>(bytes).map(|o| o.code == said["code"]),
         "/transfer/poll" => wire::parse::<wire::Polled>(bytes).map(|p| match p {
-            wire::Polled::Waiting => said["state"] == "waiting",
+            wire::Polled::Waiting { held, .. } => !held && said["state"] == "waiting",
             wire::Polled::Done { key } => key == said["key"],
         }),
-        "/transfer/peek" => {
-            wire::parse::<wire::Peeked>(bytes).map(|p| p.platform == DeviceClass::Windows)
-        }
+        "/transfer/peek" => wire::parse::<wire::Peeked>(bytes).map(|p| {
+            p.platform == DeviceClass::Windows
+                && match p.seat {
+                    wire::Place::Free => said["seat"]["state"] == "free",
+                    wire::Place::Taken { devices, .. } => devices.len() == 2,
+                    _ => false,
+                }
+        }),
         "/transfer/approve" | "/devices/remove" => {
             wire::parse::<wire::Done>(bytes).map(|d| said["ok"] == d.ok)
         }

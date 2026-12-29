@@ -5,7 +5,7 @@ use crate::live::Core;
 use std::sync::Arc;
 use swiftly_accounts::{ServerBundles, load_bundles, save_bundles, save_or_put_back};
 use swiftly_jellyfin::ServerKind;
-use swiftly_seerr::SeerrAccess;
+use swiftly_seerr::{SeerrAccess, SessionOwner};
 use swiftly_settings::{KeyValueStore, Value};
 use swiftly_vm::Capabilities;
 
@@ -97,7 +97,12 @@ impl Core {
                     active: kind == all.active_kind() && key == bundle.active_id(),
                     name: a.session.user_name.clone(),
                     server: a.session.server_url.clone(),
-                    kind,
+                    // A Swiftly Engine account lies in the Jellyfin bundle; only its session says what it is.
+                    kind: if a.session.kind == ServerKind::Swiftly {
+                        ServerKind::Swiftly
+                    } else {
+                        kind
+                    },
                     suffix,
                     key,
                 });
@@ -312,6 +317,8 @@ impl Core {
     fn seerr_suffix_read(&self) -> String {
         let entry = self.active_entry();
         let suffix = entry.as_ref().map(|e| e.suffix.clone()).unwrap_or_default();
+        self.seerr_engine
+            .follow(entry.as_ref(), || self.account().map(|a| a.token));
         if let Some(e) = &entry {
             swiftly_vm::scope_seerr(&*self.settings, &e.suffix, &e.key);
             // Before the times: they hand slots without an owner to one account only (F-395, F-405).
@@ -386,21 +393,151 @@ impl Core {
             .remove(&Self::seerr_password_slot(server, user));
     }
 
+    /// Whether the active account `e` uses another Seerr account than its own, or a session is stored of which nobody knows
+    /// whose it is: the media server account then does not sign in to the Seerr at `address` by itself. Requests a Swiftly
+    /// Engine answers itself are the account's either way.
+    pub(crate) fn seerr_own_account(&self, e: &Entry, address: &str) -> bool {
+        if self.lives_at_engine(e) && swiftly_seerr::same_address(&e.server, address) {
+            return false;
+        }
+        let slot = Self::seerr_own_account_slot(&e.server, &e.name);
+        match self.settings.get(&slot) {
+            Some(Value::Bool(own)) => own,
+            _ => self.seerr_owner_open(e),
+        }
+    }
+
+    /// Nobody noted whose Seerr account the stored session of `e` is (one from an earlier version). The last answer Seerr gave it
+    /// may say so, and that is kept then; else `true`. `false` without a session: a new device signs in as ever.
+    fn seerr_owner_open(&self, e: &Entry) -> bool {
+        let Some(media_user) = self.seerr_media_user(e) else {
+            return false;
+        };
+        let Some(session) = self.seerr_stored().filter(|s| !s.cookie.is_empty()) else {
+            return false;
+        };
+        let owner = self.host().cache.map_or_else(Default::default, |cache| {
+            let (address, cookie) = (&session.address, &session.cookie);
+            swiftly_vm::SeerrStash::owner_of(&cache, address, cookie, &media_user)
+        });
+        self.seerr_owner_learn(e, owner);
+        owner != SessionOwner::MediaAccount
+    }
+
+    /// The user id Seerr would know `e` by. `None` for a server it does not know people of by one: only Jellyfin, and no Swiftly
+    /// Engine, which answers requests as the account itself. There everything goes as ever.
+    pub(crate) fn seerr_media_user(&self, e: &Entry) -> Option<String> {
+        if e.kind != ServerKind::Jellyfin || self.lives_at_engine(e) {
+            return None;
+        }
+        let all = load_bundles(&*self.secrets);
+        let user = all.bundle(e.kind)?.account(&e.key)?.session.user_id.clone();
+        Some(user).filter(|id| !id.is_empty())
+    }
+
+    /// Seerr said whose account the stored session of `e` is. Kept once: what a sign-in noted stands, and an answer that does not
+    /// say it changes nothing.
+    pub(crate) fn seerr_owner_learn(&self, e: &Entry, owner: SessionOwner) {
+        let slot = Self::seerr_own_account_slot(&e.server, &e.name);
+        if owner != SessionOwner::Unknown && self.settings.get(&slot).is_none() {
+            self.seerr_own_account_set(e, owner == SessionOwner::Another);
+        }
+    }
+
+    /// Notes whose Seerr account the session of `e` is: `true` another one than the media server account's own.
+    pub(crate) fn seerr_own_account_set(&self, e: &Entry, own: bool) {
+        let slot = Self::seerr_own_account_slot(&e.server, &e.name);
+        crate::store::set_logged(&*self.settings, &slot, Value::Bool(own));
+    }
+
+    /// Forgets it, at "disconnect" and a sign-out.
+    pub(crate) fn seerr_own_account_forget(&self, e: &Entry) {
+        let slot = Self::seerr_own_account_slot(&e.server, &e.name);
+        crate::store::logged(&slot, self.settings.remove(&slot));
+    }
+
+    /// The app is about to store `access` by itself. With another cookie than the stored one the media server account signed in;
+    /// what is noted already stands.
+    fn seerr_signed_in_by_itself(&self, access: &SeerrAccess) {
+        if self
+            .seerr_stored()
+            .is_none_or(|old| old.cookie != access.cookie)
+            && let Some(e) = self.active_entry()
+        {
+            self.seerr_owner_learn(&e, SessionOwner::MediaAccount);
+        }
+    }
+
+    /// Where it is noted for `e`, if Seerr can say it anew: only then may the settings sync forget it. Elsewhere (Plex) the media
+    /// server account would sign in by itself again and take the other one's place.
+    pub(crate) fn seerr_owner_mark(&self, e: &Entry) -> Option<String> {
+        self.seerr_media_user(e)?;
+        Some(Self::seerr_own_account_slot(&e.server, &e.name))
+    }
+
+    fn seerr_own_account_slot(server: &str, user: &str) -> String {
+        swiftly_seerr::own_account_slot(&swiftly_accounts::identity_of_address(server), user)
+    }
+
     /// Keeps (or with `None` drops) the active server's Seerr session; the sync carries it to the other devices.
     pub fn seerr_set(&self, access: Option<&SeerrAccess>) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |d| d.as_secs_f64());
-        swiftly_vm::store_seerr(&*self.settings, &self.seerr_suffix(), access, now);
+        swiftly_vm::change_seerr(&*self.settings, &self.seerr_suffix(), access, now);
+    }
+
+    /// [`Self::seerr_set`] for a session the app made by itself. While the server's Seerr settings are awaited (before the first
+    /// answer, or after a sign-out took them off this device), the session is noted as the app's own doing: the settings sync then lets the server's
+    /// connection win. A sign-in again to a Seerr a person connected stays the person's.
+    pub(crate) fn seerr_set_by_app(&self, access: &SeerrAccess) {
+        self.seerr_signed_in_by_itself(access);
+        let time = format!("seerrSyncTime{}", self.seerr_suffix());
+        let by_person = matches!(self.settings.get(&time), Some(Value::Double(ms)) if ms > 0.0)
+            && self
+                .seerr_stored()
+                .is_some_and(|old| swiftly_seerr::same_address(&old.address, &access.address));
+        let awaited = self.active_entry().is_some_and(|e| {
+            let store: Arc<dyn KeyValueStore> =
+                Arc::<swiftly_settings::JsonFileStore>::clone(&self.settings);
+            swiftly_vm::seerr_settings_gone(&swiftly_vm::ProfileStore::new(
+                store, &e.suffix, &e.key,
+            ))
+        });
+        if !awaited || by_person {
+            return self.seerr_set(Some(access));
+        }
+        // Below zero from the start: a run of the sync may read it at any moment.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
+        let own_doing = Value::Double(-(now * 1000.0).round());
+        crate::store::set_logged(&*self.settings, &time, own_doing);
+        self.seerr_moved(access);
+    }
+
+    /// Whether a person disconnected Seerr, here or on another device, and nobody has signed in since: then nothing connects by
+    /// itself. A session the app gave up leaves a time below zero instead.
+    pub(crate) fn seerr_disconnected(&self) -> bool {
+        let time = format!("seerrSyncTime{}", self.seerr_suffix());
+        self.seerr_stored().is_none()
+            && matches!(self.settings.get(&time), Some(Value::Double(ms)) if ms > 0.0)
     }
 
     /// Keeps the session of the silent move to https here only, see [`swiftly_vm::move_seerr`].
     pub(crate) fn seerr_moved(&self, access: &SeerrAccess) {
+        self.seerr_signed_in_by_itself(access);
         swiftly_vm::move_seerr(&*self.settings, &self.seerr_suffix(), access);
     }
 
-    /// Drops the active server's Seerr session here only, see [`swiftly_vm::drop_seerr`]. The password stays.
+    /// Drops the active server's Seerr session here only, see [`swiftly_vm::drop_seerr`]. The password stays. Nobody knows whose
+    /// account it was: noted, or this device would look like a new one from now on and sign in by itself.
     pub(crate) fn seerr_drop(&self) {
+        if let Some(e) = self.active_entry()
+            && self.seerr_own_account(&e, "")
+        {
+            self.seerr_own_account_set(&e, true);
+        }
         swiftly_vm::drop_seerr(&*self.settings, &self.seerr_suffix());
     }
 
@@ -489,6 +626,7 @@ impl Core {
         let _ = self
             .settings
             .remove(&Self::seerr_move_slot(&e.server, &e.name));
+        self.seerr_own_account_forget(&e);
         let client = session
             .filter(|_| e.kind != ServerKind::Plex)
             .and_then(|session| {

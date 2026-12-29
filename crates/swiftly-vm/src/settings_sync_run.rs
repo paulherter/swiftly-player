@@ -58,6 +58,116 @@ fn local_gaps(
     out
 }
 
+/// Whether a person entered this value of a setting that says where Seerr (or the music server beside it) is and how it is
+/// looked for. The automatic search stores the address it finds under the same name; only the mode and the music server are
+/// never written by anybody but a person. An address that does not say where it came from is not taken for a person's.
+pub fn seerr_setting_is_by_hand(name: &str, text: &str) -> bool {
+    name != "seerrServer"
+        || swiftly_seerr::SeerrServerConfig::from_json(text.as_bytes())
+            .is_some_and(|config| config.is_typed())
+}
+
+/// Where Seerr is, as the server's copy of the settings says.
+fn place_of_seerr(
+    remote: &swiftly_sync::settings::Remote,
+) -> Option<swiftly_seerr::SeerrServerConfig> {
+    let text = remote.values.get("seerrServer")?.encoded();
+    swiftly_seerr::SeerrServerConfig::from_json(text.as_bytes())
+}
+
+/// Whether the server's Seerr settings still have to come to this profile (`remote_seen`: the server's change time at its
+/// last run): a sign-out took them off the device (below zero), or it never met its server's copy here (`None`, or zero next
+/// to a profile that has met its own). Until then nothing the app found or did by itself about Seerr goes out.
+fn awaits_seerr(remote_seen: Option<f64>) -> bool {
+    remote_seen.is_none_or(|t| t <= 0.0)
+}
+
+/// Whether `mine` is the Seerr at `theirs`: the same address, or the same host on https in place of http (every device moves
+/// there by itself).
+fn is_same_seerr(theirs: &str, mine: &str) -> bool {
+    let host = |address: &str| {
+        let url = Url::parse(address.trim()).ok()?;
+        url.host_str().map(str::to_ascii_lowercase)
+    };
+    swiftly_seerr::same_address(theirs, mine)
+        || swiftly_seerr::has_scheme(theirs, "http")
+            && swiftly_seerr::has_scheme(mine, "https")
+            && host(theirs).is_some_and(|h| host(mine) == Some(h))
+}
+
+/// The values of a device that still awaits the server's Seerr settings, without what it found by itself. `signed_in`: the
+/// connection a person made here. The address the search had found for it is the person's from then on when the server's
+/// copy names another one, or the two would not fit together. Where the server knows nothing of Seerr all of it goes out.
+fn without_what_was_found(
+    local: &[(String, String)],
+    prefs: &BTreeMap<String, String>,
+    remote: &swiftly_sync::settings::Remote,
+    signed_in: Option<&swiftly_seerr::SeerrAccess>,
+) -> Vec<(String, String)> {
+    use swiftly_seerr::{SeerrServerConfig, same_address};
+    let known =
+        prefs.contains_key(SettingsSync::SEERR_KEY) || remote.values.contains_key("seerrServer");
+    let theirs = place_of_seerr(remote);
+    local
+        .iter()
+        .filter_map(|(name, text)| {
+            let as_it_is = || Some((name.clone(), text.clone()));
+            let is_seerrs = swiftly_settings::sync::NEVER_INHERITED.contains(&name.as_str());
+            if !is_seerrs || !known || seerr_setting_is_by_hand(name, text) {
+                return as_it_is();
+            }
+            let mine = SeerrServerConfig::from_json(text.as_bytes())?;
+            // The address another device's search found, moved to https here.
+            if theirs.as_ref().is_some_and(|theirs| {
+                theirs.is_found()
+                    && !same_address(&theirs.address, &mine.address)
+                    && is_same_seerr(&theirs.address, &mine.address)
+            }) {
+                return as_it_is();
+            }
+            let access = signed_in.filter(|a| same_address(&mine.address, &a.address))?;
+            match &theirs {
+                Some(theirs) if same_address(&theirs.address, &access.address) => None,
+                Some(_) => Some((name.clone(), SeerrServerConfig::of(access).to_json())),
+                None => as_it_is(),
+            }
+        })
+        .collect()
+}
+
+/// What becomes of `mine`, a connection the app made by itself while the server's Seerr settings are awaited: the server's
+/// connection takes its place, else one to the address the server's copy names, where this device then signs in itself (no
+/// cookie goes along). Where somebody disconnected it ends, also when the server still names an address. Only a server that
+/// knows nothing of Seerr is told of it.
+fn app_connection_step(
+    prefs: &BTreeMap<String, String>,
+    remote: &swiftly_sync::settings::Remote,
+    mine: &swiftly_seerr::SeerrAccess,
+) -> swiftly_sync::settings::SeerrStep {
+    use swiftly_seerr::SeerrAccess;
+    use swiftly_sync::settings::SeerrStep;
+    let theirs = SettingsSync::seerr_step(prefs, None, false);
+    if let SeerrStep::Adopt(Some(access), _) = &theirs {
+        let same = is_same_seerr(&access.address, &mine.address) && access.headers == mine.headers;
+        return if same { SeerrStep::Nothing } else { theirs };
+    }
+    // Disconnected on another device: nobody asked for a new connection since.
+    if matches!(theirs, SeerrStep::Adopt(None, _)) {
+        return theirs;
+    }
+    let place = place_of_seerr(remote)
+        .filter(|place| place.trusted() && !is_same_seerr(&place.address, &mine.address));
+    match place {
+        Some(place) => {
+            let access = SeerrAccess::new(&place.address, "", &place.headers);
+            SeerrStep::Adopt(Some(access), remote.changed.unwrap_or(0.0))
+        }
+        // Something is there that this version cannot read.
+        None if prefs.contains_key(SettingsSync::SEERR_KEY) => SeerrStep::Nothing,
+        None => SeerrStep::Push,
+    }
+}
+
 /// What the settings part of a round did.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncOutcome {
@@ -130,17 +240,10 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
     /// The client for the account could not be built.
     pub fn new(transport: &Arc<T>, host: &Host, account: &AccountRef) -> Result<Self, ErrorKind> {
         let client = crate::account_client(transport, host, account)?;
-        let mut headers: Vec<(String, String)> = Url::parse(&account.base_url)
-            .ok()
-            .map(|u| {
-                OwnHeaders::of(&u)
-                    .into_iter()
-                    .map(|h| (h.name, h.value))
-                    .collect()
-            })
-            .unwrap_or_default();
-        headers.push(("Authorization".into(), client.authorization_header()));
-        headers.push(("Accept".into(), "application/json".into()));
+        let headers = vec![
+            ("Authorization".into(), client.authorization_header()),
+            ("Accept".into(), "application/json".into()),
+        ];
         Ok(Self {
             transport: Arc::clone(transport),
             base: account.base_url.trim_end_matches('/').to_owned(),
@@ -162,6 +265,7 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
         for (n, v) in &self.headers {
             req.set_header(n, v);
         }
+        OwnHeaders::apply(&mut req);
         if let Some(b) = body {
             req.set_header("Content-Type", "application/json");
             req.body = Some(b);
@@ -173,7 +277,8 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
         let Some(post) = self.request(Method::Post, Some(body)) else {
             return PrefsReply::Unreachable;
         };
-        match self.transport.send(post).await {
+        let answer = self.transport.send(post).await;
+        match answer.and_then(|a| a.of_server(Method::Post, &[])) {
             Ok(a) => classify_prefs_status(a.status, true),
             Err(_) => PrefsReply::Unreachable,
         }
@@ -181,9 +286,15 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
 
     /// One run that also carries the Seerr connection: `local` are the current local values (synced name, text),
     /// `local_changed` when they last changed (`None` = never synced), `remote_seen` the server's change time at the
-    /// last run, `other_account` whether the last sync was for another account, `now` seconds since 1970, `seerr`
+    /// last run (below zero: since then a sign-out took where Seerr is and how it is looked for off this device, see
+    /// [`keys::REMOTE`]), `other_account` whether the last sync was for another account, `now` seconds since 1970, `seerr`
     /// this server's connection as stored (JSON, `None` = none) and `seerr_changed` when it last changed here
     /// (below zero: the device's own doing, see `SettingsSync::seerr_step`).
+    ///
+    /// After such a sign-out, and before the first run of a profile, only the server's copy knows the Seerr settings. What the
+    /// device found by itself meanwhile is not sent when the server knows of a Seerr, the server's comes in every case; what a
+    /// person entered here stays and is sent. The same goes for the connection: with a change time above zero a person signed
+    /// in, below zero the app did (`app_connection_step`).
     #[allow(clippy::too_many_arguments)]
     pub async fn round(
         &self,
@@ -196,7 +307,12 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
         seerr_changed: Option<f64>,
     ) -> SyncRound {
         use swiftly_seerr::SeerrAccess;
+        use swiftly_settings::sync::NEVER_INHERITED;
         use swiftly_sync::settings::SeerrStep;
+        let seerr_gone = remote_seen.is_some_and(|t| t < 0.0);
+        let awaits = awaits_seerr(remote_seen);
+        let remote_seen = remote_seen.map(f64::abs);
+        let is_seerrs = |name: &str| NEVER_INHERITED.contains(&name);
         let failed = |settings| SyncRound {
             settings,
             remote_changed: 0.0,
@@ -214,7 +330,9 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
         let Some(get) = self.request(Method::Get, None) else {
             return unreachable();
         };
-        let copy = match self.transport.send(get).await {
+        // "No such call" counts only from the server asked, not from another one the way led to.
+        let answer = self.transport.send(get).await;
+        let copy = match answer.and_then(|a| a.of_server(Method::Get, &[404, 405, 501])) {
             Ok(a) => match classify_prefs_status(a.status, false) {
                 PrefsReply::Ok => DisplayPreferencesCopy::from_body(&a.body),
                 PrefsReply::NoCapability => return failed(SyncOutcome::NoCapability),
@@ -229,40 +347,123 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
         let access: Option<SeerrAccess> = seerr
             .filter(|t| !t.is_empty())
             .and_then(|t| serde_json::from_str(t).ok());
+        let remote = SettingsSync::remote(&prefs);
+        let by_person = seerr_changed.is_some_and(|t| t > 0.0);
+        // Without a time (from before connections were synced) only a sign-out tells whose it is.
+        let by_app = if seerr_gone {
+            !by_person
+        } else {
+            awaits && seerr_changed.is_some_and(|t| t < 0.0)
+        };
+        let step = match &access {
+            Some(mine) if by_app => app_connection_step(&prefs, &remote, mine),
+            _ => SettingsSync::seerr_step(&prefs, seerr_changed, access.is_some()),
+        };
+        let stays = by_person && !matches!(step, SeerrStep::Adopt(..));
+        let on_device = local;
+        let local = if awaits {
+            without_what_was_found(local, &prefs, &remote, access.as_ref().filter(|_| stays))
+        } else {
+            local.to_vec()
+        };
+        let local = local.as_slice();
         let mut seerr_out = SeerrOutcome::Nothing;
         let mut seerr_fields = BTreeMap::new();
-        match SettingsSync::seerr_step(&prefs, seerr_changed, access.is_some()) {
+        match step {
             SeerrStep::Adopt(theirs, changed) => {
                 seerr_out = SeerrOutcome::Adopt {
                     access: theirs
+                        .map(|a| a.keeping_session_of(access.as_ref()))
                         .and_then(|a| serde_json::to_string(&a).ok())
                         .unwrap_or_default(),
                     changed,
                 };
             }
             SeerrStep::Push => {
-                let stamp = seerr_changed.unwrap_or(now);
+                let stamp = seerr_changed.map_or(now, f64::abs);
                 seerr_out = SeerrOutcome::Pushed { changed: stamp };
                 seerr_fields = SettingsSync::seerr_fields(access.as_ref(), stamp);
             }
             SeerrStep::Nothing => {}
         }
-        let remote = SettingsSync::remote(&prefs);
         let remote_changed = remote.changed.unwrap_or(0.0);
-        let decision =
-            SettingsSync::decide_with_history(&remote, local_changed, remote_seen, other_account);
+        let times = SettingsSync::key_times(&prefs);
+        let decision = match SettingsSync::decide_with_history(
+            &remote,
+            local_changed,
+            remote_seen,
+            other_account,
+        ) {
+            // The same time on both sides says nothing about what a sign-out took.
+            Decision::Nothing if seerr_gone && remote.present() => Decision::Apply,
+            decision => decision,
+        };
+        // Entered here before the server's settings came: it stays, unless another device changed the same setting after that.
+        // Versions up to 1.1.1 write no time for a single setting (or leave an old one), so a document newer than the entry
+        // counts as such a change where it holds the setting. The address of the connection a person made goes with that one.
+        let whole_ms = |t: f64| (t * 1000.0).round();
+        let last_here = whole_ms(local_changed.unwrap_or(0.0).max(remote_seen.unwrap_or(0.0)));
+        let by_hand: BTreeMap<String, Value> = local
+            .iter()
+            .filter(|(name, _)| awaits && is_seerrs(name))
+            .filter(|(name, text)| {
+                let connection = access.as_ref().filter(|a| {
+                    stays
+                        && name == "seerrServer"
+                        && swiftly_seerr::SeerrServerConfig::from_json(text.as_bytes())
+                            .is_some_and(|c| swiftly_seerr::same_address(&c.address, &a.address))
+                });
+                let entered = match connection {
+                    Some(_) => last_here.max(whole_ms(seerr_changed.unwrap_or(0.0))),
+                    None => last_here,
+                };
+                let newer_document =
+                    remote.values.contains_key(name) && whole_ms(remote_changed) > entered;
+                times.get(name).is_none_or(|t| whole_ms(*t) <= entered)
+                    && (connection.is_some() || !newer_document)
+            })
+            .filter_map(|(name, text)| {
+                let entry = SettingsSync::ENTRIES.iter().find(|e| e.name == name)?;
+                Some((name.clone(), Value::decode(text, entry.kind)?))
+            })
+            .collect();
+        // An account that may not save here takes the server's settings all the same; only its own stay on this device.
+        let may_not =
+            |reply: PrefsReply| matches!(reply, PrefsReply::ReadOnly | PrefsReply::NoCapability);
+        let mut not_saved = None;
+        // Each write replaces all of CustomPrefs from the copy: Seerr goes alone only without a push.
+        if decision != Decision::Push && !seerr_fields.is_empty() {
+            let reply = self.post(copy.merged(&seerr_fields)).await;
+            if may_not(reply) {
+                not_saved = Some(reply);
+                seerr_out = SeerrOutcome::Nothing;
+            } else if reply != PrefsReply::Ok {
+                return refused(reply);
+            }
+        }
         let done = |settings| SyncRound {
             settings,
             remote_changed,
             seerr: seerr_out.clone(),
         };
-        // Each write replaces all of CustomPrefs from the copy: Seerr goes alone only without a push.
-        if decision != Decision::Push && !seerr_fields.is_empty() {
-            let reply = self.post(copy.merged(&seerr_fields)).await;
-            if reply != PrefsReply::Ok {
-                return refused(reply);
+        // A push that was refused: what it was to take from the server is taken, nothing counts as sent.
+        let push_refused = |reply, extra: BTreeMap<String, String>, stamp| {
+            let mut round = refused(reply);
+            if !may_not(reply) {
+                return round;
             }
-        }
+            if matches!(seerr_out, SeerrOutcome::Adopt { .. }) {
+                round.seerr = seerr_out.clone();
+            }
+            if !extra.is_empty() {
+                round.remote_changed = remote_changed;
+                round.settings = SyncOutcome::Apply {
+                    values: extra.into_iter().collect(),
+                    changed: stamp,
+                };
+            }
+            round
+        };
         match decision {
             Decision::Apply => {
                 let mut values: BTreeMap<String, String> = remote
@@ -282,13 +483,28 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
                 if !union.is_empty() {
                     values.insert(DISMISSED.to_owned(), Value::List(union.clone()).encoded());
                 }
+                let mut own: BTreeMap<String, Value> = by_hand
+                    .into_iter()
+                    .filter(|(name, mine)| remote.values.get(name) != Some(mine))
+                    .collect();
+                let stamp = remote_changed + 0.001;
+                let own_times = SettingsSync::time_fields(&own, &remote, &times, stamp);
+                for (name, mine) in &own {
+                    values.insert(name.clone(), mine.encoded());
+                }
+                let entered = !own.is_empty();
                 if union != theirs {
-                    let stamp = remote_changed + 0.001;
-                    let one = BTreeMap::from([(DISMISSED.to_owned(), Value::List(union))]);
-                    let mut fields = SettingsSync::fields(&one, stamp);
+                    own.insert(DISMISSED.to_owned(), Value::List(union));
+                }
+                if !own.is_empty() && not_saved.is_none() {
+                    let mut fields = SettingsSync::fields(&own, stamp);
+                    fields.extend(own_times);
                     fields.extend(seerr_fields.clone());
-                    if self.post(copy.merged(&fields)).await == PrefsReply::Ok {
-                        changed = stamp;
+                    match self.post(copy.merged(&fields)).await {
+                        PrefsReply::Ok => changed = stamp,
+                        // Where nothing may be saved it stays on this device; otherwise the next run sends it.
+                        reply if entered && !may_not(reply) => return refused(reply),
+                        _ => {}
                     }
                 }
                 SyncRound {
@@ -302,7 +518,9 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
             }
             Decision::Nothing => {
                 let extra = local_gaps(local, &remote);
-                if extra.is_empty() {
+                if let (true, Some(reply)) = (extra.is_empty(), not_saved) {
+                    refused(reply)
+                } else if extra.is_empty() {
                     done(SyncOutcome::Nothing)
                 } else {
                     done(SyncOutcome::Apply {
@@ -321,13 +539,24 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
                     .collect();
                 // What this device lacks of the server's: ids closed elsewhere, an order it never set.
                 let mut extra = local_gaps(local, &remote);
+                if awaits {
+                    let missing = remote
+                        .values
+                        .iter()
+                        .filter(|(name, _)| is_seerrs(name) && !values.contains_key(*name));
+                    extra.extend(missing.map(|(name, theirs)| (name.clone(), theirs.encoded())));
+                    // The address that is the person's now, on this device as well.
+                    extra.extend(local.iter().filter(|one| !on_device.contains(one)).cloned());
+                }
                 // **A setting another device changed after this one last saw the server stays the server's** (an old
                 // value here must not overwrite a newer one there just because something else changed here later).
-                // The settings with their own merge (closed banners, track memory) are excluded.
-                let times = SettingsSync::key_times(&prefs);
+                // The settings with their own merge (closed banners, track memory) are excluded, and what was entered here
+                // before the server's came.
                 let own_merge: Vec<String> = values
                     .keys()
-                    .filter(|n| n.as_str() == DISMISSED || is_track_memory(n))
+                    .filter(|n| {
+                        n.as_str() == DISMISSED || is_track_memory(n) || by_hand.contains_key(*n)
+                    })
                     .cloned()
                     .collect();
                 let probe: BTreeMap<String, Value> = values
@@ -339,6 +568,17 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
                     values.remove(&name);
                     if let Some(theirs) = remote.values.get(&name) {
                         extra.insert(name, theirs.encoded());
+                    }
+                }
+                // The same for one this device has no value for: it follows its default here, and the newer choice counts.
+                let seen = remote_seen.map(whole_ms);
+                for (name, theirs) in &remote.values {
+                    let newer = seen
+                        .is_some_and(|seen| times.get(name).is_some_and(|t| whole_ms(*t) > seen));
+                    if newer && !is_seerrs(name) && !local.iter().any(|(mine, _)| mine == name) {
+                        extra
+                            .entry(name.clone())
+                            .or_insert_with(|| theirs.encoded());
                     }
                 }
                 // The closed banners of the server stay in what is written.
@@ -354,7 +594,7 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
                     if !seerr_fields.is_empty() {
                         let reply = self.post(copy.merged(&seerr_fields)).await;
                         if reply != PrefsReply::Ok {
-                            return refused(reply);
+                            return push_refused(reply, extra, remote_changed);
                         }
                     }
                     if !extra.is_empty() {
@@ -386,12 +626,16 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
                     PrefsReply::Ok if extra.is_empty() => {
                         done(SyncOutcome::Pushed { changed: stamp })
                     }
-                    // Written, and the device takes over the gaps; its stamp is the one just written.
-                    PrefsReply::Ok => done(SyncOutcome::Apply {
-                        values: extra.into_iter().collect(),
-                        changed: stamp,
-                    }),
-                    reply => refused(reply),
+                    // Written, and the device takes over the gaps; its stamp is the one just written. That is also what the
+                    // server has now: else the next change here would take this device's own write for another device's.
+                    PrefsReply::Ok => SyncRound {
+                        remote_changed: stamp,
+                        ..done(SyncOutcome::Apply {
+                            values: extra.into_iter().collect(),
+                            changed: stamp,
+                        })
+                    },
+                    reply => push_refused(reply, extra, stamp),
                 }
             }
         }
@@ -438,7 +682,8 @@ pub mod keys {
     pub const TIME: &str = "einstellungenSyncZeit";
     /// The account key of the last sync.
     pub const ACCOUNT: &str = "einstellungenSyncKonto";
-    /// The server's change time at the last run (milliseconds).
+    /// The server's change time at the last run (milliseconds). Below zero: since that time (without the sign) a sign-out took
+    /// where Seerr is and how it is looked for off this device ([`super::forget_seerr`]), or the first run could not take them.
     pub const REMOTE: &str = "einstellungenSyncServer";
     /// When a run last ended well, whatever it did (milliseconds since 1970); not the time of a change.
     pub const SYNCED: &str = "einstellungenSyncAbgeglichen";
@@ -496,7 +741,7 @@ pub fn synced_values(store: &dyn KeyValueStore, suffix: &str) -> Vec<(String, St
 
 /// Notes that the user changed a synced value now: the time every run compares. Never earlier than the server's.
 pub fn stamp_change(store: &dyn KeyValueStore, now_seconds: f64) {
-    let remote = millis(store, keys::REMOTE).map(|ms| ms / 1000.0);
+    let remote = server_time(store).0.map(|ms| ms / 1000.0);
     let stamp = SettingsSync::change_time(now_seconds, remote);
     let _ = store.set(keys::TIME, swiftly_settings::Value::Double(stamp * 1000.0));
 }
@@ -787,7 +1032,7 @@ pub fn scope_seerr(store: &dyn KeyValueStore, suffix: &str, account_key: &str) {
 /// Owner key of the profile slots: one per server (`profileSlotsOwner|<server>`) for the per-server settings and one
 /// for the whole device (`profileSlotsOwner`) for the device-wide ones. An empty `suffix` means the device-wide group.
 fn slots_owner_key(suffix: &str) -> String {
-    format!("profileSlotsOwner{suffix}")
+    format!("{}{suffix}", swiftly_settings::keys::PROFILE_IN_FRONT)
 }
 
 /// The store keys of one group of profile slots, for the profile `account_key`.
@@ -1097,6 +1342,19 @@ pub fn store_seerr(
     );
 }
 
+/// [`store_seerr`] for a change made here. Never earlier than the change this device knows of already: with the clock of another
+/// device ahead of this one, a sign-in made here just now would otherwise lose against the older session from there (F-620).
+pub fn change_seerr(
+    store: &dyn KeyValueStore,
+    suffix: &str,
+    access: Option<&swiftly_seerr::SeerrAccess>,
+    now_seconds: f64,
+) {
+    let known = millis(store, &seerr_time_key(suffix)).map(|ms| ms.abs() / 1000.0);
+    let time = SettingsSync::change_time(now_seconds, known);
+    store_seerr(store, suffix, access, time);
+}
+
 /// Drops a server's Seerr session on this device only: the app gave it up by itself (an address the automatic mode does not
 /// use any more), nobody signed out. The change time stays with a minus sign, so the sync does not tell the other devices
 /// (a disconnect also deletes the stored password there), even when the session never got to them; a newer sign-in or a real
@@ -1125,14 +1383,20 @@ pub const OWN_HEADERS_KEY: &str = "net.ownHeaders";
 
 /// The Seerr session of `account_key` goes with its sign-out, on this device only: the other devices are not told. The other
 /// profiles of the server keep theirs. With `last` ([`swiftly_accounts::is_last_of_server`]) everything of Seerr on that
-/// server goes: where it is, its headers, the mode, and what profiles left that are gone.
+/// server goes: where it is, its headers, the mode, and what profiles left that are gone. Whoever lost them that way gets
+/// them back from the server's copy after a new sign-in, though both sides have the same change time ([`StoreSync::run`]).
 pub fn forget_seerr(store: &dyn KeyValueStore, suffix: &str, account_key: &str, last: bool) {
     let _slots = slots_lock();
     if last {
+        let mut lost = vec![account_key.to_owned()];
         for key in store.keys() {
             if is_seerr_of(&key, suffix) {
+                lost.extend(parked_for(&key).map(str::to_owned));
                 let _ = store.remove(&key);
             }
+        }
+        for who in lost {
+            note_seerr_gone(store, &who);
         }
         return;
     }
@@ -1145,6 +1409,42 @@ pub fn forget_seerr(store: &dyn KeyValueStore, suffix: &str, account_key: &str, 
     for key in gone {
         let _ = store.remove(&key);
     }
+}
+
+/// The profile whose Seerr address or mode is put aside under `key`.
+fn parked_for(key: &str) -> Option<&str> {
+    let (name, rest) = key.split_once('|')?;
+    let name = name.strip_suffix("Parked")?;
+    swiftly_settings::sync::NEVER_INHERITED
+        .contains(&name)
+        .then(|| rest.split_once('|'))?
+        .map(|(_, who)| who)
+}
+
+/// Puts the minus sign before the server time of `who`, see [`keys::REMOTE`]. A profile that never met its server's copy has
+/// none and takes that copy anyway.
+fn note_seerr_gone(store: &dyn KeyValueStore, who: &str) {
+    let at = if book_holder(store).is_none_or(|holder| holder == who) {
+        keys::REMOTE.to_owned()
+    } else {
+        parked_book_key(keys::REMOTE, who)
+    };
+    if let Some(ms) = millis(store, &at).filter(|ms| *ms > 0.0) {
+        let _ = store.set(&at, swiftly_settings::Value::Double(-ms));
+    }
+}
+
+/// The server's change time at the last run (milliseconds), and whether a sign-out took the Seerr settings since
+/// ([`keys::REMOTE`]).
+fn server_time(store: &dyn KeyValueStore) -> (Option<f64>, bool) {
+    let kept = millis(store, keys::REMOTE);
+    (kept.map(f64::abs), kept.is_some_and(|ms| ms < 0.0))
+}
+
+/// Whether the profile of `store` still awaits its server's Seerr settings: a sign-out took them off this device, or no run
+/// has met the server's copy yet. The next one brings them.
+pub fn seerr_settings_gone(store: &ProfileStore) -> bool {
+    awaits_seerr(millis(store, keys::REMOTE))
 }
 
 /// Whether `key` is an entry of Seerr (or of the music server beside it) for the server of `suffix`, however its address is
@@ -1240,6 +1540,7 @@ pub struct StoreSync<T: HttpTransport> {
     suffix: String,
     account_key: String,
     takes_the_slots: bool,
+    owner_mark: Option<String>,
 }
 
 /// Records that a sync run ended well at `now` (seconds since 1970).
@@ -1290,7 +1591,15 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
             suffix: suffix.to_owned(),
             account_key: account_key.to_owned(),
             takes_the_slots: true,
+            owner_mark: None,
         }
+    }
+
+    /// Where the host notes whose Seerr account the session is (`swiftly_seerr::own_account_slot`): the note goes when a run
+    /// stores another session a device up to 1.1.1 sent along. `None` where Seerr could not say it anew: the note stays then.
+    pub fn owner_noted_at(mut self, slot: Option<String>) -> Self {
+        self.owner_mark = slot;
+        self
     }
 
     /// The sync of an account that may not be in front (any more): a run leaves the slots to the profile that has them and
@@ -1306,6 +1615,9 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
     }
 
     /// One run; `now` is seconds since 1970.
+    ///
+    /// A profile that signed in again after its sign-out took the Seerr settings gets them from the server's copy, once. A
+    /// change of its user's that still waits goes out in the same run.
     pub async fn run(&self, now: f64) -> Ran {
         let store = &self.mine();
         if store.get_bool(keys::ON) == Some(false) {
@@ -1325,11 +1637,24 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
             return Ran::Unreachable;
         }
         let started = millis(store, keys::TIME);
-        let remote_seen = millis(store, keys::REMOTE);
+        let (remote_seen, seerr_gone) = server_time(store);
+        let awaits = seerr_settings_gone(store);
+        // In whole milliseconds, as the rules compare.
+        let waits = matches!((started, remote_seen), (Some(mine), Some(theirs)) if mine.round() > theirs.round());
+        let regains = seerr_gone && !waits;
         // The times are the account's own: one that synced here before is no other account when it is back.
-        let other = self.store.get_string(keys::ACCOUNT).as_deref()
-            != Some(self.account_key.as_str())
-            && remote_seen.is_none_or(|ms| ms <= 0.0);
+        let other = regains
+            || self.store.get_string(keys::ACCOUNT).as_deref() != Some(self.account_key.as_str())
+                && remote_seen.is_none_or(|ms| ms <= 0.0);
+        // The minus sign stays until the server's Seerr settings were taken, also when a sign-out sets it during this run, and
+        // comes when a first run could not take them.
+        let keep_remote = |ms: f64, taken: bool| {
+            let gone = seerr_settings_gone(store) && !taken;
+            let _ = store.set(
+                keys::REMOTE,
+                swiftly_settings::Value::Double(if gone { -ms } else { ms }),
+            );
+        };
         let local_before = synced_values(store, &self.suffix);
         // The Seerr session of this server travels with the settings: taken over from the server's other devices,
         // written when this one connected last.
@@ -1343,7 +1668,7 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
             .round(
                 &synced_values(store, &self.suffix),
                 started.map(|ms| ms / 1000.0),
-                remote_seen.map(|ms| ms / 1000.0),
+                remote_seen.map(|ms| ms / if seerr_gone { -1000.0 } else { 1000.0 }),
                 other,
                 now,
                 seerr_json.as_deref(),
@@ -1354,16 +1679,14 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
         if stored_seerr(store, &self.suffix) == seerr_before {
             match &round.seerr {
                 SeerrOutcome::Adopt { access, changed } => {
-                    let mut adopted: Option<swiftly_seerr::SeerrAccess> =
+                    let adopted: Option<swiftly_seerr::SeerrAccess> =
                         serde_json::from_str(access).ok();
-                    // No cookie travels: a device that already has a session for the same address keeps it.
-                    if let (Some(new), Some(old)) = (adopted.as_mut(), seerr_before.as_ref())
-                        && new.cookie.is_empty()
-                        && new.address == old.address
-                    {
-                        new.cookie.clone_from(&old.cookie);
-                    }
                     store_seerr(store, &self.suffix, adopted.as_ref(), *changed);
+                    if let Some(mark) = &self.owner_mark
+                        && adopted.is_some_and(|a| a.brings_another_session(seerr_before.as_ref()))
+                    {
+                        let _ = self.store.remove(mark);
+                    }
                 }
                 SeerrOutcome::Pushed { changed } => {
                     let _ = store.set(
@@ -1375,10 +1698,7 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
             }
         }
         if round.remote_changed > 0.0 {
-            let _ = store.set(
-                keys::REMOTE,
-                swiftly_settings::Value::Double(round.remote_changed * 1000.0),
-            );
+            keep_remote(round.remote_changed * 1000.0, false);
         }
         match round.settings {
             SyncOutcome::Unreachable => Ran::Unreachable,
@@ -1386,17 +1706,10 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
             SyncOutcome::NoCapability => Ran::NoCapability,
             SyncOutcome::Apply { values, changed } => {
                 let current = millis(store, keys::TIME);
-                // Edited here while the answer was on its way by a shell that does not stamp at the edit: stamp it
-                // now, so the run after this one sends it instead of the server's older value coming back.
-                if current == started && synced_values(store, &self.suffix) != local_before {
-                    stamp_change(store, now);
-                    return Ran::Nothing;
-                }
+                let here = synced_values(store, &self.suffix);
+                let unstamped = current == started && here != local_before;
                 let step = settle(Settled::Applied { changed }, started, current);
-                if !step.apply_values {
-                    return Ran::Nothing;
-                }
-                let typed: BTreeMap<String, swiftly_settings::sync::SyncValue> = values
+                let mut typed: BTreeMap<String, swiftly_settings::sync::SyncValue> = values
                     .iter()
                     .filter_map(|(name, text)| {
                         let entry = swiftly_settings::sync::ENTRIES
@@ -1408,8 +1721,29 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
                         ))
                     })
                     .collect();
+                // Edited here while the answer was on its way: that setting stays and goes out with the next run. The others
+                // are taken now. The server's time is noted above, so the next run would write their old values over them.
+                if unstamped || !step.apply_values {
+                    let value = |of: &[(String, String)], name: &str| {
+                        of.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
+                    };
+                    typed.retain(|name, _| value(&here, name) == value(&local_before, name));
+                    let _ = swiftly_settings::sync::apply_to_store(store, &self.suffix, &typed);
+                    // By a shell that does not stamp at the edit.
+                    if unstamped {
+                        stamp_change(store, now);
+                    }
+                    return if typed.is_empty() {
+                        Ran::Nothing
+                    } else {
+                        Ran::Applied
+                    };
+                }
                 let _ = swiftly_settings::sync::apply_to_store(store, &self.suffix, &typed);
                 self.remember(&step, now);
+                if awaits {
+                    keep_remote(changed * 1000.0, true);
+                }
                 Ran::Applied
             }
             SyncOutcome::Pushed { changed } => {
@@ -1419,15 +1753,15 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
                     millis(store, keys::TIME),
                 );
                 self.remember(&step, now);
-                let _ = store.set(
-                    keys::REMOTE,
-                    swiftly_settings::Value::Double(changed * 1000.0),
-                );
+                keep_remote(changed * 1000.0, awaits);
                 Ran::Pushed
             }
             SyncOutcome::Nothing => {
                 let step = settle(Settled::Nothing, started, millis(store, keys::TIME));
                 self.remember(&step, now);
+                if let (true, Some(ms)) = (awaits, server_time(store).0) {
+                    keep_remote(ms, true);
+                }
                 Ran::Nothing
             }
         }
@@ -1622,6 +1956,30 @@ mod tests {
         }
     }
 
+    /// The minus sign goes to the one who signs out and to those whose settings were put aside there, wherever their time is.
+    #[test]
+    fn the_last_sign_out_notes_who_lost_the_seerr_settings() {
+        let store = two_seerrs();
+        let (anna, ben) = (format!("{HOME}|anna"), format!("{HOME}|ben"));
+        let cleo = parked_book_key(keys::REMOTE, "https://away.example.de|cleo");
+        let bens = parked_book_key(keys::REMOTE, &ben);
+        store.set(keys::BOOK, Stored::Str(anna.clone())).unwrap();
+        for key in [keys::REMOTE, &cleo, &bens] {
+            store.set(key, Stored::Double(5000.0)).unwrap();
+        }
+        for _ in 0..2 {
+            forget_seerr(&store, &format!("|{HOME}"), &anna, true);
+            assert_eq!(millis(&store, keys::REMOTE), Some(-5000.0));
+            assert_eq!(millis(&store, &bens), Some(-5000.0));
+            assert_eq!(millis(&store, &cleo), Some(5000.0));
+        }
+        // One of two: nothing of the server's goes.
+        let store = two_seerrs();
+        store.set(keys::REMOTE, Stored::Double(5000.0)).unwrap();
+        forget_seerr(&store, &format!("|{HOME}"), &anna, false);
+        assert_eq!(millis(&store, keys::REMOTE), Some(5000.0));
+    }
+
     #[test]
     fn sessions_and_headers_are_protected_settings() {
         for key in two_seerrs().keys() {
@@ -1721,6 +2079,35 @@ mod tests {
                 return Ok(HttpResponse::new(204, Vec::new()));
             }
             Ok(HttpResponse::new(200, doc.clone()))
+        }
+    }
+
+    /// A server that has no such call, or a gateway's other server that has none: only the first one says something about
+    /// the settings, the second is no answer and is asked again.
+    #[test]
+    fn a_missing_call_counts_only_from_the_server_asked() {
+        struct Missing(u16, bool);
+        impl HttpTransport for Missing {
+            async fn send(&self, _: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+                let mut answer = HttpResponse::new(self.0, Vec::new());
+                answer.elsewhere = self.1;
+                Ok(answer)
+            }
+        }
+        for status in [404, 405, 501] {
+            for (elsewhere, expected) in [(false, Ran::NoCapability), (true, Ran::Unreachable)] {
+                let core = SettingsSyncCore {
+                    transport: Arc::new(Missing(status, elsewhere)),
+                    base: "https://server.test".into(),
+                    user_id: "u1".into(),
+                    headers: Vec::new(),
+                    kind: swiftly_jellyfin::ServerKind::Jellyfin,
+                };
+                let store = Arc::new(MemoryStore::new());
+                let sync = StoreSync::new(core, store, "https://server.test", "acct");
+                let ran = futures_executor::block_on(sync.run(1000.0));
+                assert_eq!(ran, expected, "{status}, elsewhere: {elsewhere}");
+            }
         }
     }
 
@@ -1841,6 +2228,605 @@ mod tests {
         stamp_change(&*tablet, 3000.0);
         futures_executor::block_on(tablet_run.run(3001.0));
         assert_eq!(tablet.get(&key), Some(list(&["seerr"])));
+    }
+
+    /// The last account of a server signs out and in again: both sides have the same change time, and the mode and the typed
+    /// address come back all the same. A change that still waited then is kept, here and there.
+    #[test]
+    fn after_the_last_sign_out_the_seerr_settings_come_back() {
+        const SERVER: &str = "https://server.test";
+        let mode = swiftly_settings::key::server_key("seerrModus", SERVER);
+        let place = swiftly_settings::key::server_key("seerrServer", SERVER);
+        let typed = Stored::Data(br#"{"address":"https://seerr.test","source":"typed"}"#.to_vec());
+        for waiting in [false, true] {
+            let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+            let (store, sync) = device(&server);
+            let run = |now: f64| futures_executor::block_on(sync.run(now));
+            store.set(&mode, Stored::Str("manual".into())).unwrap();
+            store.set(&place, typed.clone()).unwrap();
+            store.set("vorSek", Stored::Int(30)).unwrap();
+            stamp_change(&*store, 1000.0);
+            assert_eq!(run(1001.0), Ran::Pushed);
+            if waiting {
+                store.set("vorSek", Stored::Int(10)).unwrap();
+                stamp_change(&*store, 2000.0);
+            }
+
+            forget_seerr(&*store, SERVER, "acct", true);
+            assert_eq!((store.get(&mode), store.get(&place)), (None, None));
+            assert_eq!(run(3000.0), Ran::Applied);
+            assert_eq!(store.get_string(&mode).as_deref(), Some("manual"));
+            assert_eq!(store.get(&place), Some(typed.clone()));
+            let kept = if waiting { 10 } else { 30 };
+            assert_eq!(store.get_int("vorSek"), Some(kept));
+            let there = String::from_utf8(server.0.lock().unwrap().clone()).unwrap();
+            assert!(
+                there.contains(&format!(r#""swiftly.vorSek":"{kept}""#)),
+                "{there}"
+            );
+
+            // Once: an address the person removes later stays away.
+            store.remove(&place).unwrap();
+            stamp_change(&*store, 4000.0);
+            assert_eq!(run(4001.0), Ran::Pushed);
+            assert_eq!(run(4100.0), Ran::Nothing);
+            assert_eq!(store.get(&place), None);
+        }
+    }
+
+    /// Signed in again after the last sign-out, and the automatic search stored an address before the first run got an answer:
+    /// the one a person typed stays on the server and comes back, whatever else waited and however often the server was away.
+    #[test]
+    fn a_found_seerr_address_never_replaces_the_typed_one_on_the_server() {
+        const SERVER: &str = "https://server.test";
+        let mode = swiftly_settings::key::server_key("seerrModus", SERVER);
+        let place = swiftly_settings::key::server_key("seerrServer", SERVER);
+        let typed = Stored::Data(br#"{"address":"https://seerr.test","source":"typed"}"#.to_vec());
+        let found = Stored::Data(br#"{"address":"https://found.test","source":"found"}"#.to_vec());
+        // Whether the shell noted the found address as a change, and whether a change of the person's waits as well.
+        for (stamped, waiting) in [(true, false), (true, true), (false, false)] {
+            let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+            let (store, sync) = device(&server);
+            let run = |now: f64| futures_executor::block_on(sync.run(now));
+            let doc = || String::from_utf8(server.0.lock().unwrap().clone()).unwrap();
+            store.set(&mode, Stored::Str("manual".into())).unwrap();
+            store.set(&place, typed.clone()).unwrap();
+            store.set("vorSek", Stored::Int(30)).unwrap();
+            stamp_change(&*store, 1000.0);
+            assert_eq!(run(1001.0), Ran::Pushed);
+
+            forget_seerr(&*store, SERVER, "acct", true);
+            store.set(&place, found.clone()).unwrap();
+            if waiting {
+                store.set("vorSek", Stored::Int(10)).unwrap();
+            }
+            if stamped {
+                stamp_change(&*store, 2000.0);
+            }
+            let there = std::mem::replace(&mut *server.0.lock().unwrap(), b"none".to_vec());
+            assert_eq!(run(2001.0), Ran::Unreachable);
+            *server.0.lock().unwrap() = there;
+
+            assert_eq!(run(3000.0), Ran::Applied);
+            assert_eq!(store.get(&place), Some(typed.clone()));
+            assert_eq!(store.get_string(&mode).as_deref(), Some("manual"));
+            let kept = if waiting { 10 } else { 30 };
+            assert_eq!(store.get_int("vorSek"), Some(kept));
+            assert!(
+                doc().contains("https://seerr.test") && !doc().contains("https://found.test"),
+                "{}",
+                doc()
+            );
+            assert!(
+                doc().contains(&format!(r#""swiftly.vorSek":"{kept}""#)),
+                "{}",
+                doc()
+            );
+            // It is over: the next runs change nothing.
+            assert_eq!(run(4000.0), Ran::Nothing);
+            assert_eq!(store.get(&place), Some(typed.clone()));
+        }
+    }
+
+    /// The same moment, but a person entered the address, the mode and the music server by hand: all of it stays and reaches
+    /// the server, also when the shell has not noted the change yet. What the person left alone comes from the server.
+    #[test]
+    fn what_a_person_enters_before_the_first_run_stays_and_is_sent() {
+        const SERVER: &str = "https://server.test";
+        let mode = swiftly_settings::key::server_key("seerrModus", SERVER);
+        let place = swiftly_settings::key::server_key("seerrServer", SERVER);
+        let music = swiftly_settings::key::server_key("droppedneedleServer", SERVER);
+        let typed = |host: &str| {
+            Stored::Data(format!(r#"{{"address":"https://{host}","source":"typed"}}"#).into_bytes())
+        };
+        let needle =
+            |host: &str| Stored::Data(format!(r#"{{"address":"https://{host}"}}"#).into_bytes());
+        for (stamped, all) in [(true, true), (true, false), (false, true)] {
+            let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+            let (store, sync) = device(&server);
+            let run = |now: f64| futures_executor::block_on(sync.run(now));
+            store.set(&mode, Stored::Str("manual".into())).unwrap();
+            store.set(&place, typed("old.test")).unwrap();
+            store.set(&music, needle("old-music.test")).unwrap();
+            stamp_change(&*store, 1000.0);
+            assert_eq!(run(1001.0), Ran::Pushed);
+
+            forget_seerr(&*store, SERVER, "acct", true);
+            store.set(&place, typed("new.test")).unwrap();
+            if all {
+                store.set(&mode, Stored::Str("auto".into())).unwrap();
+                store.set(&music, needle("new-music.test")).unwrap();
+            }
+            if stamped {
+                stamp_change(&*store, 2000.0);
+            }
+            assert!(matches!(run(3000.0), Ran::Applied | Ran::Pushed));
+            let (its_mode, its_music) = if all {
+                ("auto", "new-music.test")
+            } else {
+                ("manual", "old-music.test")
+            };
+            let holds = |store: &MemoryStore| {
+                assert_eq!(store.get(&place), Some(typed("new.test")));
+                assert_eq!(store.get_string(&mode).as_deref(), Some(its_mode));
+                assert_eq!(store.get(&music), Some(needle(its_music)));
+            };
+            holds(&store);
+            assert_eq!(run(4000.0), Ran::Nothing);
+            holds(&store);
+            // Another device gets the same.
+            let (other, other_sync) = device(&server);
+            assert_eq!(
+                futures_executor::block_on(other_sync.run(5000.0)),
+                Ran::Applied
+            );
+            holds(&other);
+        }
+    }
+
+    const PLACE: &str = "https://server.test";
+
+    fn seerr_doc(server: &Server) -> BTreeMap<String, String> {
+        let body = server.0.lock().unwrap().clone();
+        DisplayPreferencesCopy::from_body(&body)
+            .unwrap()
+            .custom_prefs()
+    }
+
+    /// A device after the last sign-out and a new sign-in, next to a server that holds the settings `there` (from 1000 s). The
+    /// search has found Seerr at `found.test` and there is a session of `cookie` at it, made at 2000 s.
+    fn found_and_signed_in(
+        there: &[(&str, &str)],
+        by_hand: bool,
+    ) -> (Arc<MemoryStore>, StoreSync<Server>, Arc<Server>) {
+        let mut prefs = BTreeMap::from([
+            ("swiftly.vorSek", "30"),
+            ("swiftly.changed", "1000000"),
+            ("swiftly.format", "1"),
+        ]);
+        prefs.extend(there.iter().copied());
+        let doc = serde_json::json!({ "CustomPrefs": prefs }).to_string();
+        let server = Arc::new(Server(Mutex::new(doc.into_bytes())));
+        let (store, sync) = device(&server);
+        assert_eq!(futures_executor::block_on(sync.run(1001.0)), Ran::Applied);
+        forget_seerr(&*store, PLACE, "acct", true);
+        let _ = store.remove(&seerr_key(PLACE));
+        let _ = store.remove(&seerr_time_key(PLACE));
+        let place = swiftly_settings::key::server_key("seerrServer", PLACE);
+        let found = br#"{"address":"https://found.test","source":"found"}"#;
+        store.set(&place, Stored::Data(found.to_vec())).unwrap();
+        stamp_change(&*store, 2000.0);
+        let session =
+            swiftly_seerr::SeerrAccess::new("https://found.test", "connect.sid=made-up", &[]);
+        store_seerr(&*store, PLACE, Some(&session), 2000.0);
+        if !by_hand {
+            move_seerr(&*store, PLACE, &session);
+        }
+        (store, sync, server)
+    }
+
+    /// The app signed in by itself where the search found Seerr, before the server had answered: what the server knows wins,
+    /// the connection there or the address typed there, and neither the found address nor the cookie gets to it.
+    #[test]
+    fn a_connection_the_app_made_gives_way_to_the_servers() {
+        let access = r#"{"adresse":"https://seerr.test","keks":""}"#;
+        let typed = r#"{"address":"https://seerr.test","source":"typed"}"#;
+        let connection = [
+            ("swiftly.seerr", access),
+            ("swiftly.seerrChanged", "900000"),
+            ("swiftly.seerrServer", typed),
+        ];
+        for there in [&connection[..], &connection[2..], &connection[..2]] {
+            let (store, sync, server) = found_and_signed_in(there, false);
+            futures_executor::block_on(sync.run(3000.0));
+            let session = stored_seerr(&*store, PLACE).unwrap();
+            assert_eq!(session.address, "https://seerr.test");
+            assert_eq!(
+                session.cookie, "",
+                "the old cookie belongs to another address"
+            );
+            for now in [4000.0, 5000.0] {
+                let doc = seerr_doc(&server);
+                assert!(
+                    doc.values()
+                        .all(|v| !v.contains("found.test") && !v.contains("made-up")),
+                    "{doc:?}"
+                );
+                futures_executor::block_on(sync.run(now));
+            }
+        }
+    }
+
+    /// The server knows the same address: the session stays, and nothing is written about it.
+    #[test]
+    fn a_connection_the_app_made_stays_at_the_servers_own_address() {
+        let there = [
+            (
+                "swiftly.seerr",
+                r#"{"adresse":"https://found.test","keks":""}"#,
+            ),
+            ("swiftly.seerrChanged", "900000"),
+        ];
+        let (store, sync, server) = found_and_signed_in(&there, false);
+        futures_executor::block_on(sync.run(3000.0));
+        let session = stored_seerr(&*store, PLACE).unwrap();
+        assert_eq!(session.cookie, "connect.sid=made-up");
+        assert_eq!(seerr_doc(&server)["swiftly.seerrChanged"], "900000");
+    }
+
+    /// A server that knows nothing of Seerr hears of the connection as ever, without the cookie.
+    #[test]
+    fn a_connection_the_app_made_is_told_only_where_nothing_is_known() {
+        let (store, sync, server) = found_and_signed_in(&[], false);
+        futures_executor::block_on(sync.run(3000.0));
+        let doc = seerr_doc(&server);
+        assert!(doc["swiftly.seerr"].contains("https://found.test"));
+        assert!(!doc["swiftly.seerr"].contains("made-up"));
+        assert_eq!(doc["swiftly.seerrChanged"], "2000000");
+        assert!(stored_seerr(&*store, PLACE).is_some());
+    }
+
+    /// Somebody disconnected on another device: a connection the app made ends, whether or not the server still names an
+    /// address. One a person made since then stays and is sent.
+    #[test]
+    fn a_connection_the_app_made_ends_where_somebody_disconnected() {
+        let gone = [
+            ("swiftly.seerr", ""),
+            ("swiftly.seerrChanged", "900000"),
+            (
+                "swiftly.seerrServer",
+                r#"{"address":"https://seerr.test","source":"typed"}"#,
+            ),
+        ];
+        for there in [&gone[..], &gone[..2]] {
+            let (store, sync, server) = found_and_signed_in(there, false);
+            for now in [3000.0, 4000.0, 5000.0] {
+                futures_executor::block_on(sync.run(now));
+                assert_eq!(stored_seerr(&*store, PLACE), None);
+                let doc = seerr_doc(&server);
+                assert_eq!(doc["swiftly.seerr"], "");
+                assert_eq!(doc["swiftly.seerrChanged"], "900000");
+            }
+            // The mark of the disconnect: a session that is gone, at a time above zero.
+            assert_eq!(millis(&*store, &seerr_time_key(PLACE)), Some(900_000.0));
+
+            let (store, sync, server) = found_and_signed_in(there, true);
+            futures_executor::block_on(sync.run(3000.0));
+            assert!(stored_seerr(&*store, PLACE).is_some());
+            assert!(seerr_doc(&server)["swiftly.seerr"].contains("https://found.test"));
+        }
+    }
+
+    /// A person signed in there by hand: their connection stays with its cookie and is sent, and its address is theirs.
+    #[test]
+    fn a_connection_made_by_hand_stays_and_is_sent() {
+        let there = [
+            (
+                "swiftly.seerr",
+                r#"{"adresse":"https://seerr.test","keks":""}"#,
+            ),
+            ("swiftly.seerrChanged", "900000"),
+            (
+                "swiftly.seerrServer",
+                r#"{"address":"https://seerr.test","source":"typed"}"#,
+            ),
+        ];
+        let (store, sync, server) = found_and_signed_in(&there, true);
+        futures_executor::block_on(sync.run(3000.0));
+        let session = stored_seerr(&*store, PLACE).unwrap();
+        assert_eq!(session.address, "https://found.test");
+        assert_eq!(session.cookie, "connect.sid=made-up");
+        let doc = seerr_doc(&server);
+        assert!(doc["swiftly.seerr"].contains("https://found.test"));
+        assert!(!doc["swiftly.seerr"].contains("made-up"));
+        let place = swiftly_settings::key::server_key("seerrServer", PLACE);
+        let Some(Stored::Data(here)) = store.get(&place) else {
+            panic!("no address here");
+        };
+        for text in [
+            doc["swiftly.seerrServer"].clone(),
+            String::from_utf8(here).unwrap(),
+        ] {
+            let config = swiftly_seerr::SeerrServerConfig::from_json(text.as_bytes()).unwrap();
+            assert!(config.is_typed() && config.address == "https://found.test");
+        }
+    }
+
+    /// A device that has never met the server's copy ([`found_and_signed_in`] without the time before).
+    fn new_device(
+        there: &[(&str, &str)],
+        by_hand: bool,
+        met: Option<f64>,
+    ) -> (Arc<MemoryStore>, StoreSync<Server>, Arc<Server>) {
+        let (store, sync, server) = found_and_signed_in(there, by_hand);
+        let _ = store.remove(keys::REMOTE);
+        let _ = store.remove(keys::ACCOUNT);
+        // Zero: another profile of this device has met its own.
+        if let Some(ms) = met {
+            store.set(keys::REMOTE, Stored::Double(ms)).unwrap();
+        }
+        (store, sync, server)
+    }
+
+    /// The same before the very first run: what the server knows wins over the app's own connection and the found address, and
+    /// neither gets there, also not when the answer could not be taken the first time.
+    #[test]
+    fn a_new_device_sends_nothing_it_found_before_the_servers_settings_came() {
+        let access = r#"{"adresse":"https://seerr.test","keks":""}"#;
+        let typed = r#"{"address":"https://seerr.test","source":"typed"}"#;
+        let connection = [
+            ("swiftly.seerr", access),
+            ("swiftly.seerrChanged", "900000"),
+            ("swiftly.seerrServer", typed),
+        ];
+        let place = swiftly_settings::key::server_key("seerrServer", PLACE);
+        for there in [&connection[..], &connection[2..], &connection[..2]] {
+            for met in [None, Some(0.0)] {
+                let (store, sync, server) = new_device(there, false, met);
+                let doc = std::mem::replace(&mut *server.0.lock().unwrap(), b"none".to_vec());
+                futures_executor::block_on(sync.run(2500.0));
+                assert!(stored_seerr(&*store, PLACE).is_some(), "no answer yet");
+                *server.0.lock().unwrap() = doc;
+                futures_executor::block_on(sync.run(3000.0));
+                let session = stored_seerr(&*store, PLACE).unwrap();
+                assert_eq!(session.address, "https://seerr.test");
+                assert_eq!(session.cookie, "");
+                if there.len() != 2 {
+                    assert_eq!(
+                        store.get(&place),
+                        Some(Stored::Data(typed.as_bytes().to_vec()))
+                    );
+                }
+                let doc = seerr_doc(&server);
+                assert!(
+                    doc.values()
+                        .all(|v| !v.contains("found.test") && !v.contains("made-up")),
+                    "{doc:?}"
+                );
+            }
+        }
+    }
+
+    /// The first user of a server that knows nothing of Seerr, or nothing at all, is not left hanging: connection and found
+    /// address go out with the first answer, without the cookie.
+    #[test]
+    fn a_first_user_tells_the_server_what_was_found() {
+        for empty in [false, true] {
+            let (store, sync, server) = new_device(&[], false, None);
+            if empty {
+                *server.0.lock().unwrap() = br#"{"CustomPrefs":{}}"#.to_vec();
+            }
+            futures_executor::block_on(sync.run(3000.0));
+            let doc = seerr_doc(&server);
+            assert!(doc["swiftly.seerr"].contains("https://found.test"));
+            assert!(doc["swiftly.seerrServer"].contains("https://found.test"));
+            assert!(doc.values().all(|v| !v.contains("made-up")), "{doc:?}");
+            let session = stored_seerr(&*store, PLACE).unwrap();
+            assert_eq!(session.cookie, "connect.sid=made-up");
+            assert_eq!(futures_executor::block_on(sync.run(4000.0)), Ran::Nothing);
+            assert_eq!(seerr_doc(&server), doc);
+        }
+    }
+
+    /// A person signed in at the found Seerr before the first run: that is their choice, connection and address stay and go out.
+    #[test]
+    fn a_new_device_keeps_the_connection_a_person_made() {
+        let there = [(
+            "swiftly.seerrServer",
+            r#"{"address":"https://seerr.test","source":"typed"}"#,
+        )];
+        let (store, sync, server) = new_device(&there, true, None);
+        futures_executor::block_on(sync.run(3000.0));
+        let session = stored_seerr(&*store, PLACE).unwrap();
+        assert_eq!(session.cookie, "connect.sid=made-up");
+        let doc = seerr_doc(&server);
+        assert!(doc["swiftly.seerr"].contains("https://found.test"));
+        assert!(doc["swiftly.seerrServer"].contains("https://found.test"));
+        assert!(!doc["swiftly.seerr"].contains("made-up"));
+    }
+
+    /// A device of version 1.1.1 changed the address after a person had typed one here: it writes no time for the single setting,
+    /// or leaves the old one, and its newer document wins. An older document does not, nor one without an address.
+    #[test]
+    fn a_newer_document_without_a_time_for_the_setting_wins() {
+        let place = swiftly_settings::key::server_key("seerrServer", PLACE);
+        let config = |host: &str| format!(r#"{{"address":"https://{host}","source":"typed"}}"#);
+        let (mine, theirs) = (config("mine.test"), config("seerr.test"));
+        for first_run in [false, true] {
+            for (changed, time, there, wins) in [
+                ("2500000", None, true, &theirs),
+                ("2500000", Some("900000"), true, &theirs),
+                ("2500000", Some("2500000"), true, &theirs),
+                ("1500000", None, true, &mine),
+                ("1500000", Some("900000"), true, &mine),
+                ("2500000", None, false, &mine),
+            ] {
+                let (store, sync, server) = if first_run {
+                    new_device(&[], false, None)
+                } else {
+                    found_and_signed_in(&[], false)
+                };
+                let _ = store.remove(&seerr_key(PLACE));
+                let _ = store.remove(&seerr_time_key(PLACE));
+                store
+                    .set(&place, Stored::Data(mine.clone().into_bytes()))
+                    .unwrap();
+                let mut doc = seerr_doc(&server);
+                doc.insert("swiftly.changed".into(), changed.into());
+                if there {
+                    doc.insert("swiftly.seerrServer".into(), theirs.clone());
+                }
+                if let Some(time) = time {
+                    let name = format!("swiftly.seerrServer{}", SettingsSync::KEY_TIME_SUFFIX);
+                    doc.insert(name, time.into());
+                }
+                let doc = serde_json::json!({ "CustomPrefs": doc }).to_string();
+                *server.0.lock().unwrap() = doc.into_bytes();
+
+                let case = format!("{first_run} {changed} {time:?} {there}");
+                futures_executor::block_on(sync.run(3000.0));
+                let here = Stored::Data(wins.clone().into_bytes());
+                assert_eq!(store.get(&place), Some(here), "{case}");
+                assert_eq!(&seerr_doc(&server)["swiftly.seerrServer"], wins, "{case}");
+            }
+        }
+    }
+
+    /// The same newer document next to a connection a person made here: connection and address stay together.
+    #[test]
+    fn the_address_of_a_connection_made_by_hand_goes_with_it() {
+        let there = [(
+            "swiftly.seerrServer",
+            r#"{"address":"https://seerr.test","source":"typed"}"#,
+        )];
+        let (store, sync, server) = new_device(&there, true, None);
+        let mut doc = seerr_doc(&server);
+        doc.insert("swiftly.changed".into(), "2500000".into());
+        let doc = serde_json::json!({ "CustomPrefs": doc }).to_string();
+        *server.0.lock().unwrap() = doc.into_bytes();
+        futures_executor::block_on(sync.run(3000.0));
+        let session = stored_seerr(&*store, PLACE).unwrap();
+        assert_eq!(session.address, "https://found.test");
+        let doc = seerr_doc(&server);
+        assert!(doc["swiftly.seerr"].contains("https://found.test"));
+        assert!(doc["swiftly.seerrServer"].contains("https://found.test"));
+    }
+
+    /// A server where this account may read its settings but not save them.
+    struct ReadsOnly(Arc<Server>);
+
+    impl HttpTransport for ReadsOnly {
+        async fn send(&self, r: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+            if r.body.is_some() {
+                return Ok(HttpResponse::new(403, Vec::new()));
+            }
+            self.0.send(r).await
+        }
+    }
+
+    /// An account that may not save its settings takes the server's all the same, whether its own connection, its own change or
+    /// nothing at all was to be sent. What is its own stays on the device.
+    #[test]
+    fn an_account_that_may_not_save_still_takes_the_servers_settings() {
+        let access = r#"{"adresse":"https://seerr.test","keks":""}"#;
+        let typed = r#"{"address":"https://seerr.test","source":"typed"}"#;
+        let connection = [
+            ("swiftly.seerr", access),
+            ("swiftly.seerrChanged", "900000"),
+            ("swiftly.seerrServer", typed),
+            ("swiftly.seerrModus", "manual"),
+        ];
+        let mode = swiftly_settings::key::server_key("seerrModus", PLACE);
+        let place = swiftly_settings::key::server_key("seerrServer", PLACE);
+        for (first_run, by_hand) in [(true, true), (true, false), (false, true), (false, false)] {
+            let case = format!("first run: {first_run}, by hand: {by_hand}");
+            let (store, _, server) = if first_run {
+                new_device(&connection, by_hand, None)
+            } else {
+                found_and_signed_in(&connection, by_hand)
+            };
+            store.set("vorSek", Stored::Int(45)).unwrap();
+            let there = seerr_doc(&server);
+            let core = SettingsSyncCore {
+                transport: Arc::new(ReadsOnly(Arc::clone(&server))),
+                base: PLACE.into(),
+                user_id: "u1".into(),
+                headers: Vec::new(),
+                kind: swiftly_jellyfin::ServerKind::Jellyfin,
+            };
+            let kept: Arc<dyn KeyValueStore> = Arc::<MemoryStore>::clone(&store);
+            let sync = StoreSync::new(core, kept, PLACE, "acct");
+            let ran = futures_executor::block_on(sync.run(3000.0));
+            assert_eq!(ran, Ran::Applied, "{case}");
+            assert_eq!(store.get_string(&mode).as_deref(), Some("manual"), "{case}");
+            // A change of the person's on a device that has synced before stays; a new device takes the server's.
+            let skip = if first_run { 30 } else { 45 };
+            assert_eq!(store.get_int("vorSek"), Some(skip), "{case}");
+            let session = stored_seerr(&*store, PLACE).unwrap();
+            let Some(Stored::Data(address)) = store.get(&place) else {
+                panic!("no address, {case}");
+            };
+            let address = String::from_utf8(address).unwrap();
+            let (host, cookie) = if by_hand {
+                ("https://found.test", "connect.sid=made-up")
+            } else {
+                ("https://seerr.test", "")
+            };
+            assert_eq!(session.address, host, "{case}");
+            assert_eq!(session.cookie, cookie, "{case}");
+            assert!(address.contains(host), "{address}, {case}");
+            assert!(!seerr_settings_gone(&sync.mine()), "{case}");
+            assert_eq!(seerr_doc(&server), there, "{case}");
+            // Afterwards the state says what it is, and nothing changes any more.
+            for now in [4000.0, 5000.0] {
+                let ran = futures_executor::block_on(sync.run(now));
+                let sends = by_hand || !first_run;
+                let expected = if sends { Ran::ReadOnly } else { Ran::Nothing };
+                assert_eq!(ran, expected, "{case}");
+                assert_eq!(stored_seerr(&*store, PLACE), Some(session.clone()));
+            }
+        }
+    }
+
+    /// The server's connection is still on http and this device moved to the same Seerr on https by itself: it stays.
+    #[test]
+    fn a_connection_moved_to_https_is_the_servers_own() {
+        for (theirs, stays) in [
+            ("http://found.test:5055", true),
+            ("http://other.test", false),
+            ("http://sub.found.test", false),
+        ] {
+            let access = format!(r#"{{"adresse":"{theirs}","keks":""}}"#);
+            let there = [
+                ("swiftly.seerr", access.as_str()),
+                ("swiftly.seerrChanged", "900000"),
+            ];
+            let (store, sync, _) = new_device(&there, false, None);
+            futures_executor::block_on(sync.run(3000.0));
+            let session = stored_seerr(&*store, PLACE).unwrap();
+            assert_eq!(session.address == "https://found.test", stays, "{theirs}");
+            assert_eq!(session.cookie.is_empty(), !stays, "{theirs}");
+        }
+    }
+
+    /// Without an answer nothing is lost: the next run brings the settings.
+    #[test]
+    fn the_seerr_settings_wait_for_a_server_that_is_away() {
+        let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+        let (store, sync) = device(&server);
+        let mode = swiftly_settings::key::server_key("seerrModus", "https://server.test");
+        store.set(&mode, Stored::Str("manual".into())).unwrap();
+        stamp_change(&*store, 1000.0);
+        futures_executor::block_on(sync.run(1001.0));
+        forget_seerr(&*store, "https://server.test", "acct", true);
+        let there = std::mem::replace(&mut *server.0.lock().unwrap(), b"none".to_vec());
+        assert_eq!(
+            futures_executor::block_on(sync.run(2000.0)),
+            Ran::Unreachable
+        );
+        *server.0.lock().unwrap() = there;
+        assert_eq!(futures_executor::block_on(sync.run(3000.0)), Ran::Applied);
+        assert_eq!(store.get_string(&mode).as_deref(), Some("manual"));
     }
 
     #[test]
@@ -2191,6 +3177,41 @@ mod tests {
         assert!(stored_seerr(&*phone, suffix).is_none());
     }
 
+    /// F-620: the tablet's clock is ahead. A sign-in, and a disconnect, made on the phone after it took the tablet's
+    /// connection are the newer change all the same.
+    /// Red: `cargo test -p swiftly-vm a_change_here_is_newer` with `known` in `change_seerr` replaced by `None`.
+    #[test]
+    fn a_change_here_is_newer_than_what_this_device_took_from_one_with_its_clock_ahead() {
+        let suffix = "https://server.test";
+        for signs_in in [true, false] {
+            let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+            let (phone, phone_run) = device(&server);
+            let (tablet, tablet_run) = device(&server);
+            change_seerr(
+                &*tablet,
+                suffix,
+                Some(&session("https://tablet.test")),
+                1300.0,
+            );
+            futures_executor::block_on(tablet_run.run(1300.0));
+            futures_executor::block_on(phone_run.run(1001.0));
+            assert_eq!(
+                stored_seerr(&*phone, suffix).map(|a| a.address),
+                Some("https://tablet.test".to_owned())
+            );
+
+            let mine = signs_in.then(|| session("https://phone.test"));
+            change_seerr(&*phone, suffix, mine.as_ref(), 1002.0);
+            futures_executor::block_on(phone_run.run(1003.0));
+            assert_eq!(stored_seerr(&*phone, suffix), mine);
+            futures_executor::block_on(tablet_run.run(1304.0));
+            assert_eq!(
+                stored_seerr(&*tablet, suffix).map(|a| a.address),
+                mine.map(|a| a.address)
+            );
+        }
+    }
+
     /// One device moves its session to https; the other has a running one on http. With a sign-in that had reached the server
     /// and with one that had not.
     /// Red: `cargo test -p swiftly-vm a_silent_seerr_move` with `store_seerr(&*phone, suffix, Some(&moved), 3000.0)` in place of
@@ -2282,5 +3303,37 @@ mod tests {
         let got = stored_seerr(&*phone, suffix).expect("adopted");
         assert_eq!(got.address, "https://other.test");
         assert!(got.cookie.is_empty());
+    }
+
+    /// F-577. Two devices of one person, each with its own session: a new sign-in on one leaves the other's alone, however often
+    /// both sync. A disconnect still arrives.
+    ///
+    /// Red: `cargo test -p swiftly-vm a_new_sign_in_leaves` after
+    /// `perl -pi -e 's/\.map\(\|a\| a\.keeping_session_of.*//' crates/swiftly-vm/src/settings_sync_run.rs`.
+    #[test]
+    fn a_new_sign_in_leaves_the_other_devices_session_alone() {
+        let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+        let (phone, phone_run) = device(&server);
+        let (tablet, tablet_run) = device(&server);
+        let suffix = "https://server.test";
+        let with =
+            |cookie: &str| swiftly_seerr::SeerrAccess::new("https://seerr.test", cookie, &[]);
+        store_seerr(&*phone, suffix, Some(&with("connect.sid=one")), 1000.0);
+        futures_executor::block_on(phone_run.run(1001.0));
+        futures_executor::block_on(tablet_run.run(1002.0));
+        store_seerr(&*tablet, suffix, Some(&with("connect.sid=two")), 2000.0);
+        for now in [2001.0, 2100.0, 2200.0] {
+            futures_executor::block_on(tablet_run.run(now));
+            futures_executor::block_on(phone_run.run(now + 1.0));
+            assert_eq!(stored_seerr(&*phone, suffix), Some(with("connect.sid=one")));
+            assert_eq!(
+                stored_seerr(&*tablet, suffix),
+                Some(with("connect.sid=two"))
+            );
+        }
+        store_seerr(&*tablet, suffix, None, 3000.0);
+        futures_executor::block_on(tablet_run.run(3001.0));
+        futures_executor::block_on(phone_run.run(3002.0));
+        assert!(stored_seerr(&*phone, suffix).is_none());
     }
 }

@@ -86,7 +86,7 @@ private struct WatcherTile: View {  // lint-components: allow tv composer with o
                 // The tiles' focus look (lift, tilt with the thumb, soft light, rim), in the circle's shape.
                 .modifier(SwiftlyTVFocusLook(shape: Circle(), focused: focus))
                 // The progress ring is drawn above the lifted picture, so it stays visible while focused.
-                Circle().stroke(Color.white.opacity(0.18), lineWidth: line)
+                Circle().stroke(SwiftlyTokens.Colors.ringProgress.color, lineWidth: line)
                 Circle()
                     .trim(from: 0, to: watcher.ring)
                     .stroke(Theme.accent, style: StrokeStyle(lineWidth: line, lineCap: .round))

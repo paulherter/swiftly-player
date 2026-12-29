@@ -310,6 +310,8 @@ fn download_audio_hidden() {
     let c = client_for(&Stub::always(200, ""));
     let defaults = block_on(MediaServer::account_defaults(&c)).expect("defaults");
     assert!(!defaults.download_quality_selectable());
+    // Never "yes" and never unknown: the desktop's settings offer a quality to choose by it.
+    assert_eq!(defaults.convert_allowed, Some(false));
 }
 
 // MARK: PlexMediaServerTests (PlexServerTests.swift:21)

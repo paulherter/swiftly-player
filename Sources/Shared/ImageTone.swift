@@ -58,7 +58,7 @@ final class ImageTone {
     private var known: [URL: [Double]] = [:]
     private var railsEpisode: [URL] = []
     private static let atMost = 300
-    private var ongoing: [URL: Task<[Double], Never>] = [:]
+    private var ongoing: [URL: Task<[Double]?, Never>] = [:]
 
     /// **Already known?** No waiting, no `await`.
     ///
@@ -89,20 +89,22 @@ final class ImageTone {
     func tones(for url: URL) async -> [Double] {
         let name = name(url)
         if let done = known[name] { return done }
-        if let running = ongoing[name] { return await running.value }
+        if let running = ongoing[name] { return await running.value ?? [] }
 
         // **Detached, not just `nonisolated`.** A plain `Task` inherits the main
         // actor, and `audioOut` ran on it despite `nonisolated`: decoding, downscaling
         // and a histogram over every pixel, in the middle of a focus change.
-        let task = Task.detached(priority: .userInitiated) { () -> [Double] in
-            guard let data = await ImageStore.bytes(of: url) else { return [] }
+        let task = Task.detached(priority: .userInitiated) { () -> [Double]? in
+            guard let data = await ImageStore.bytes(of: url) else { return nil }
             return Self.audioOut(data)
         }
         ongoing[name] = task
-        let result = await task.value
+        let read = await task.value
+        ongoing[name] = nil
+        // A picture that did not load says nothing about its colour: not remembered, the next visit asks again.
+        guard let result = read else { return [] }
         if known[name] == nil { railsEpisode.append(name) }
         known[name] = result
-        ongoing[name] = nil
         if railsEpisode.count > Self.atMost {
             let distance = railsEpisode.prefix(railsEpisode.count - Self.atMost)
             for alt in distance { known[alt] = nil }

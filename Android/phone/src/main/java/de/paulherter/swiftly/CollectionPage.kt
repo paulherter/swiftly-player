@@ -159,8 +159,10 @@ class CollectionState(val id: String, val art: String?) : PagedTiles {
     override var fetching by mutableStateOf(false); private set
     override val reloading: Boolean get() = running > 0
     private var loadedFor: String? = null
+    /** The server's entries already fetched. Not `items.size`: the core hides series without episodes, but the server counts them (F-598). */
+    private var retrieved by mutableLongStateOf(0L)
 
-    override val stillMorePresent: Boolean get() = items.size < total
+    override val stillMorePresent: Boolean get() = retrieved < total
     /** For series the same sentence as on the series library. */
     val filterSelection: List<String> get() =
         if (art == "tvshows") listOf("alle", "angefangen", "merkliste") else Choices.filter.map { it.value }
@@ -173,12 +175,15 @@ class CollectionState(val id: String, val art: String?) : PagedTiles {
             val of = "$sorting|$filter"
             while (true) {
                 // The same list read again: as far as it is shown, or a changed total cut it to the first page.
-                val shown = if (loadedFor == of) items.size else 0
-                val (new, figure) = readUpTo(maxOf(60, shown).toLong()) { since, count -> page(kern, since.toInt(), count) }
+                val reach = maxOf(60L, if (loadedFor == of) retrieved else 0L)
+                val (new, figure) = readUpTo(reach) { since, count -> page(kern, since, count) }
+                val on = if (new.isEmpty() && reach < figure) readOn(reach, 60L, emptySet()) { since, count -> page(kern, since, count) }
+                         else ReadOn(new, figure, reach)
                 // Another page came in meanwhile: this answer is shorter than what is shown.
-                if (loadedFor == of && items.size > maxOf(60, shown)) continue
-                items = new
-                total = figure
+                if (loadedFor == of && retrieved > on.next) continue
+                items = on.tiles
+                total = on.total
+                retrieved = on.next
                 break
             }
             loadedFor = of
@@ -193,12 +198,13 @@ class CollectionState(val id: String, val art: String?) : PagedTiles {
         if (!stillMorePresent || fetching || loads) return
         fetching = true
         try {
-            val before = loadedFor; val since = items.size
-            val (new, figure) = page(kern, since, count)
-            if (loadedFor != before || since != items.size) return
+            val before = loadedFor; val since = retrieved
+            val on = readOn(since, count, items.mapTo(HashSet()) { it.id }) { from, size -> page(kern, from, size) }
+            if (loadedFor != before || since != retrieved) return
+            // A reload may have replaced the tiles meanwhile.
             val known = items.mapTo(HashSet()) { it.id }
-            items = items + new.filter { known.add(it.id) }
-            total = figure
+            items = items + on.tiles.filter { known.add(it.id) }
+            total = on.total; retrieved = on.next
         } catch (e: CancellationException) { throw e } catch (_: Exception) {
         } finally { fetching = false }
     }
@@ -206,11 +212,11 @@ class CollectionState(val id: String, val art: String?) : PagedTiles {
     suspend fun jumpTarget(kern: RustKern, letter: String): Int? =
         alphabetJumpTarget(letter, letters, { items }, { stillMorePresent }, { fetching || loads }) { loadMore(kern, it) }
 
-    private suspend fun page(kern: RustKern, since: Int, count: Long = 60L): Pair<List<GridTile>, Int> {
+    private suspend fun page(kern: RustKern, since: Long, count: Long): Pair<List<GridTile>, Int> {
         val o = JSONObject(withContext(Dispatchers.IO) {
-            kern.collectionPage(id, art.orEmpty(), sorting, filter, since.toLong(), count).await()
+            kern.collectionPage(id, art.orEmpty(), sorting, filter, since, count).await()
         })
-        if (since == 0) letters = lettersRead(o.optJSONArray("buchstaben"))
+        if (since == 0L) letters = lettersRead(o.optJSONArray("buchstaben"))
         val a = o.getJSONArray("titel")
         return (0 until a.length()).map { gridTileRead(a.getJSONObject(it)) } to o.getInt("gesamt")
     }
@@ -268,7 +274,7 @@ fun CollectionPage(app: SwiftlyApplication, target: Destination, open: (Destinat
                 items(state.items, key = { it.rowKey }, contentType = { "kachel" }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
                 if (state.items.isNotEmpty() && state.stillMorePresent) items(count, key = { "nachschub$it" }, contentType = { "platzhalter" }) { TilePlaceholder() }
                 // After the own parts, dimmed with the calm capsule; a tap opens the Seerr page (CollectionPage.swift:189).
-                if (state.items.isNotEmpty() && app.rk.filterStatus(state.filter) == "alle") items(missing, key = { "seerr" + it.key }, contentType = { "seerr" }) { card ->
+                if (state.items.isNotEmpty() && app.rk.filterStatus(state.filter) == "alle") items(missing.eachOnce(), key = { "seerr" + it.key }, contentType = { "seerr" }) { card ->
                     SeerrCardTile(card) { section.launch { openSeerrCard(app, card, open) } }
                 }
             }

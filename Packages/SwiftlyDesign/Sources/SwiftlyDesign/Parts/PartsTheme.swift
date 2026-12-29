@@ -91,13 +91,19 @@ public enum SwiftlyPartsTheme {
     /// Inline hint: space above.
     public static let statusInlineTop: CGFloat = 40
 
-    /// tvOS focus: the ring stands this far outside the button, and the button grows a little.
+    /// tvOS focus: the ring stands this far outside the button; a white surface does not grow (`tvButtonFocusScale`).
     public static let focusOffset: CGFloat = 3
-    public static let focusScale: CGFloat = 1.05
-    /// The Apple TV button: label, grey at rest, growth on focus, press, the one faint shadow of a focused thing.
+    public static let focusScale: CGFloat = tvButtonFocusScale
+    /// **Whatever turns white on focus on Apple TV does not grow, and its white is a calmer 88 %**: buttons, chips, tabs, rows,
+    /// menus and keys share this one surface. Only the surface is see-through, the dark ink on it stays opaque. Pictures (tiles,
+    /// people) keep their growth. Both numbers mirror `Werkzeuge/tv-spec.json` (`focusPillWhite`, `focusPillMagnifier`), which
+    /// Android TV reads too; `gen-tv-spec.sh --check` fails when they drift.
+    public static let tvFocusWhiteOpacity: Double = 0.88
+    public static let tvFocusWhite = SwiftlyTokens.Colors.baseWhite.color.opacity(tvFocusWhiteOpacity)
+    /// The Apple TV button: label, grey at rest, no growth on focus, press, the one faint shadow of a focused thing.
     public static let tvButtonLabel = TypeToken(size: 30, weight: .semibold, tracking: 0, lineHeight: 36)
     public static let tvButtonRest: Double = 0.10
-    public static let tvButtonFocusScale: CGFloat = 1.06
+    public static let tvButtonFocusScale: CGFloat = 1
     public static let tvPressedScale: CGFloat = 0.97
     public static let tvLiftShadow: Double = 0.12
     /// The Apple TV set of the button family: the touch sizes one step up (ten feet instead of an arm's length), the text
@@ -135,12 +141,12 @@ public enum SwiftlyPartsTheme {
     public static func tvHeight(_ mode: SwiftlyButtonMode, _ size: SwiftlyButtonSize) -> CGFloat {
         switch (mode, size) {
         case (.play, .compact), (.primary, .compact): 66
-        case (.play, .regular), (.primary, .regular): SwiftlyTokens.Size.primaryHeight * tvStep  // 52 × 1.5
-        case (.play, .large), (.primary, .large): 86
+        case (.play, .regular), (.primary, .regular): 80
+        case (.play, .large), (.primary, .large): 88
         case (.iconColumn, _): 116
         case (_, .compact): 56
         case (_, .regular): 66
-        case (_, .large): SwiftlyTokens.Size.primaryHeight * tvStep  // as high as Play beside it
+        case (_, .large): 80  // as high as Play beside it
         }
     }
     public static func tvLabel(_ mode: SwiftlyButtonMode, _ size: SwiftlyButtonSize) -> TypeToken {
@@ -207,14 +213,14 @@ public enum SwiftlyPartsTheme {
     public static let rowUnderTV = TypeToken(size: 24, weight: .regular, tracking: 0, lineHeight: 30)
     public static let rowGroupTitleTV = TypeToken(size: 44, weight: .bold, tracking: -0.4, lineHeight: 52)
     public static let rowGroupTitleGapTV: CGFloat = 20
-    /// The settings group on Apple TV: `radius.group` at the TV step (36: the touch 22 against the 84 pt row).
-    public static let rowGroupRadiusTV: CGFloat = SwiftlyTokens.TV.Radius.group
+    /// The settings group on Apple TV: its rows' corner plus the 10 around them.
+    public static let rowGroupRadiusTV: CGFloat = SwiftlyTVLook.group
     /// The arrow at the end of a row: touch and Mac, Apple TV.
     public static let rowArrow = TypeToken(size: 13, weight: .semibold, tracking: 0, lineHeight: 16)
     public static let rowArrowTV = TypeToken(size: 24, weight: .semibold, tracking: 0, lineHeight: 30)
-    /// Apple TV focus on a row: radius of the white surface, growth, the opacity of a locked row.
-    public static let rowFocusRadius: CGFloat = 16
-    public static let rowFocusScale: CGFloat = 1   // a focused settings row turns white only, it does not grow
+    /// Apple TV focus on a row: radius of the white surface, scale, the opacity of a locked row.
+    public static let rowFocusRadius: CGFloat = SwiftlyTVLook.row
+    public static let rowFocusScale: CGFloat = tvButtonFocusScale   // a focused settings row turns white only, it does not grow
     public static let rowLockedTV: Double = 0.4
 
     /// The label of a plain pick-list row while it holds focus.
@@ -304,12 +310,17 @@ public enum SwiftlyPartsTheme {
     public static let toastPadHTV: CGFloat = 30
     public static let toastPadVTV: CGFloat = 20
     public static let toastGapTV: CGFloat = 16
+    public static let toastHeightTV: CGFloat = 72
     public static let toastGlyphTV: CGFloat = 26
     public static let toastWidthTV: CGFloat = 1100
     public static let toastLineTV: CGFloat = 2
     public static let toastLineTVOpacity: Double = 0.3
     /// How long a toast stays: touch 3 s, longer texts 1 s per 18 characters, at most 6; TV always 6.
     public static let toastMin: Double = 3
+    /// The least with a button ("Undo").
+    public static let toastMinAction: Double = 5
+    /// The same with VoiceOver on: the note is read out first, then the button has to be found.
+    public static let toastMinActionSpoken: Double = 20
     public static let toastMax: Double = 6
     public static let toastCharsPerSecond: Double = 18
 
@@ -347,6 +358,9 @@ extension EnvironmentValues {
     /// fixed height (tab bar, mini player) and poster overlays turn it off at their own root; Apple shows those titles in
     /// the large content viewer instead. At the default size the scale factor is 1, so nothing moves.
     @Entry public var swiftlyTextScales: Bool = SwiftlyTextScaling.platformDefault
+    /// Whether a tile's caption follows the system text size too, up to the cap of the tile's root; at the accessibility
+    /// sizes the title may take a second line. Off by default: rows of tiles with a fixed height keep theirs.
+    @Entry public var swiftlyTileCaptionScales: Bool = false
 }
 
 private struct PartFont: ViewModifier {

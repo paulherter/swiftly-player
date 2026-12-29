@@ -107,11 +107,19 @@ public enum SwiftlyTileMetrics {
 
     /// Corner radius of the picture. Round for a person; Apple TV scales the phone radius (16 -> 24).
     public static func radius(_ mode: SwiftlyTileMode, _ size: SwiftlyTileSize, width: CGFloat? = nil) -> CGFloat {
+        // The Apple TV has corners of its own, drawn against the size its tiles have there.
+        if size == .tv {
+            switch mode {
+            case .poster: return SwiftlyTVLook.poster
+            case .landscape, .square: return SwiftlyTVLook.tile
+            case .channel, .person: break
+            }
+        }
         let base: CGFloat
         switch mode {
         case .poster: base = SwiftlyTokens.Radius.tile
-        case .landscape: base = SwiftlyTokens.Radius.tileWide
-        case .square: base = SwiftlyTokens.Radius.tileSmall
+        case .landscape: base = SwiftlyCorner.tileWide
+        case .square: base = SwiftlyCorner.tileSmall
         case .channel: base = SwiftlyTokens.Radius.thumb
         case .person: return SwiftlyTokens.Radius.pill
         }
@@ -161,6 +169,9 @@ public enum SwiftlyTileTheme {
     public static let tvLandscapeWidth: CGFloat = 448
     /// The phone's person circle one TV step up; "Gesehen von" takes the same size, so the two rows read as one part.
     public static let tvPersonWidth: CGFloat = personWidth * SwiftlyPartsTheme.tvStep
+    /// Name and role may run this much wider than the circle, half on each side: "Nebenrolle" is wider than the circle, and
+    /// the gap between two people (52) has the room.
+    public static let tvPersonWordRoom: CGFloat = 40
     public static let tvRadiusFactor: CGFloat = 1.5
     /// Mac poster width (desktop size.poster-width).
     public static let macPosterWidth: CGFloat = 150
@@ -340,6 +351,7 @@ public struct SwiftlyTileButtonStyle: ButtonStyle {
         let pressed = configuration.isPressed
         configuration.label
             .swiftlyHoverGrow()
+            .swiftlyMacLight(pressed: pressed)
             .environment(\.swiftlyTilePressed, pressed)
             .animation(SwiftlyMotion.resolve(pressed ? SwiftlyMotion.instant : SwiftlyMotion.press, reduceMotion: reduceMotion),
                        value: pressed)
@@ -361,6 +373,8 @@ public final class SwiftlyTileFrames: @unchecked Sendable {
 
 extension EnvironmentValues {
     @Entry public var swiftlyTileFrames: SwiftlyTileFrames? = nil
+    /// A corner of the place's own, where the tile's does not fit; `nil`: the tile's. The film player keeps its smaller ones with it.
+    @Entry public var swiftlyTileCorner: CGFloat? = nil
 }
 
 /// Reports the tile's frame while someone asks for it; when the asking stops (a tab goes to the back) or the tile
@@ -383,6 +397,31 @@ private struct TileFrameReport: ViewModifier {
             .onDisappear { reported?.report(id, nil); reported = nil }
     }
 }
+
+#if !os(tvOS)
+/// The pointer on the tile. A tile whose size draws nothing for it carries neither the pointer's watch nor the task: a grid builds
+/// a whole row of tiles in one frame while it scrolls.
+private struct TileHover: ViewModifier {
+    let watched: Bool
+    @Binding var hovering: Bool
+    let onRest: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if watched {
+            content
+                .onHover { hovering = $0 }
+                .task(id: hovering) {
+                    guard hovering, let onRest else { return }
+                    try? await Task.sleep(for: SwiftlyTileTheme.hoverRest)
+                    guard !Task.isCancelled else { return }
+                    onRest()
+                }
+        } else {
+            content
+        }
+    }
+}
+#endif
 
 public struct SwiftlyTile<Content: View>: View {
     private let mode: SwiftlyTileMode
@@ -419,6 +458,7 @@ public struct SwiftlyTile<Content: View>: View {
     @Environment(\.swiftlyTileShowsProgress) private var showsProgress
     @Environment(\.swiftlyTypeface) private var typeface
     @Environment(\.swiftlyTileFrames) private var tileFrames
+    @Environment(\.swiftlyTileCorner) private var ownCorner
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// - `width`: the picture's width; `nil` is the mode's width for the size. The height follows the mode's ratio.
@@ -480,7 +520,7 @@ public struct SwiftlyTile<Content: View>: View {
     private var isWatched: Bool { state == .watched || badge == .watched }
     private var isLoading: Bool { state == .loading }
     private var metrics: CGSize { SwiftlyTileMetrics.picture(mode, size, width: width) }
-    private var radius: CGFloat { SwiftlyTileMetrics.radius(mode, size, width: width) }
+    private var radius: CGFloat { ownCorner ?? SwiftlyTileMetrics.radius(mode, size, width: width) }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
     private var focusedOnTV: Bool { size == .tv && current == .focused }
     private var animation: Animation? { SwiftlyMotion.resolve(SwiftlyMotion.standard, reduceMotion: reduceMotion) }
@@ -573,14 +613,17 @@ public struct SwiftlyTile<Content: View>: View {
             } else {
                 SwiftlyTileCaption(title: title, subtitle: subtitle,
                                    titleColor: titleColor, subtitleColor: look.subtitle,
-                                   subtitleLines: mode == .person ? 1 : subtitleLines, fixedLines: fixedLines && mode != .person,
+                                   subtitleLines: mode == .person ? (size == .tv ? 2 : 1) : subtitleLines, fixedLines: fixedLines && mode != .person,
                                    monospacedSubtitle: mode != .person, factor: SwiftlyTileMetrics.typeFactor(size),
                                    centered: mode == .person, titleLines: mode == .person ? 2 : 1,
-                                   wordWidth: mode == .person ? metrics.width : nil)
+                                   wordWidth: mode == .person ? metrics.width + wordRoom : nil)
+                    .padding(.horizontal, -wordRoom / 2)
                     .offset(y: focusedOnTV ? SwiftlyTileTheme.focusCaptionDrop : 0)
             }
         }
     }
+
+    private var wordRoom: CGFloat { mode == .person && size == .tv ? SwiftlyTileTheme.tvPersonWordRoom : 0 }
 
     private var titleColor: Color {
         if size == .tv { return focusedOnTV ? look.title : look.titleQuiet }
@@ -617,13 +660,7 @@ public struct SwiftlyTile<Content: View>: View {
             }
         }
         #if !os(tvOS)
-        .onHover { hovering = $0 }
-        .task(id: hovering) {
-            guard hovering, let onHoverRest else { return }
-            try? await Task.sleep(for: SwiftlyTileTheme.hoverRest)
-            guard !Task.isCancelled else { return }
-            onHoverRest()
-        }
+        .modifier(TileHover(watched: size == .mac || size == .pad || onHoverRest != nil, hovering: $hovering, onRest: onHoverRest))
         #endif
         .modifier(TileFrameReport(frames: tileFrames))
         .opacity(present ? 1 : 0)
@@ -759,6 +796,11 @@ struct SwiftlyTileCaptionPlaceholder: View {
 
 // MARK: - Caption
 
+extension EnvironmentValues {
+    /// A small mark in front of a tile's quiet line (Music: "on this device"); `nil`, the default, changes nothing.
+    @Entry public var swiftlyTileLineMark: AnyView?
+}
+
 /// Caption under a tile: the title (label.tile) and one quiet line below it (caption.small). Model-free: strings and the
 /// two colours go in. The width is the tile's; the part only sets type, gap and line limits.
 public struct SwiftlyTileCaption: View {
@@ -769,9 +811,9 @@ public struct SwiftlyTileCaption: View {
     private let subtitleLines: Int
     private let fixedLines: Bool
     private let monospacedSubtitle: Bool
-    private let factor: CGFloat
+    private let baseFactor: CGFloat
     private let centered: Bool
-    private let titleLines: Int
+    private let baseTitleLines: Int
     private let wordWidth: CGFloat?
 
     /// - `fixedLines`: every line gets its token line height, so tiles of a row end at the same height.
@@ -787,9 +829,9 @@ public struct SwiftlyTileCaption: View {
         self.subtitleLines = subtitleLines
         self.fixedLines = fixedLines
         self.monospacedSubtitle = monospacedSubtitle
-        self.factor = factor
+        self.baseFactor = factor
         self.centered = centered
-        self.titleLines = titleLines
+        self.baseTitleLines = titleLines
     }
 
     // Pure rules, apart from the view so a test can read them.
@@ -802,6 +844,14 @@ public struct SwiftlyTileCaption: View {
     }
 
     @Environment(\.swiftlyTypeface) private var typeface
+    @Environment(\.swiftlyTileLineMark) private var lineMark
+    @Environment(\.swiftlyTileCaptionScales) private var follows
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var scaleOf15: CGFloat = 15
+
+    /// The caller's multiplier, times the system text size where the tile follows it.
+    private var factor: CGFloat { follows ? baseFactor * scaleOf15 / 15 : baseFactor }
+    private var titleLines: Int { follows && typeSize.isAccessibilitySize ? max(baseTitleLines, 2) : baseTitleLines }
 
     /// The title as it is drawn. On Apple TV a name in a narrow column (the cast) breaks only between words and ends
     /// with "…" after a whole word: "Anna-Katharina Testmann-Schwarzenberger" broke at its hyphen and mid-word
@@ -864,6 +914,15 @@ public struct SwiftlyTileCaption: View {
         return monospacedSubtitle ? text.monospacedDigit() : text
     }
 
+    private func quietLine(_ line: String, _ alignment: Alignment) -> some View {
+        subtitleText(line)
+            .frame(height: Self.lineHeight(Self.scaled(Self.subtitleToken, factor), fixed: fixedLines), alignment: alignment)
+            .foregroundStyle(subtitleColor)
+            .lineLimit(subtitleLines)
+            .multilineTextAlignment(centered ? .center : .leading)
+            .swiftlyWord(.line)
+    }
+
     public var body: some View {
         // Fixed-height part: its type stops at the cap while flowing text around it follows the system size.
         fixedHeightBody.swiftlyFixedHeightType()
@@ -880,16 +939,19 @@ public struct SwiftlyTileCaption: View {
                 // Broken by words already: the text system must not wrap again (it broke "Anna-Katharina" at the
                 // hyphen in a column a few points narrower than measured).
                 .fixedSize(horizontal: lines != nil, vertical: false)
-                .frame(height: Self.lineHeight(titleToken, fixed: fixedLines), alignment: alignment)
+                // A second line at the accessibility sizes needs its own height.
+                .frame(height: Self.lineHeight(titleToken, fixed: fixedLines && titleLines == baseTitleLines), alignment: alignment)
                 .foregroundStyle(titleColor)
                 .lineLimit(titleLines)
                 .multilineTextAlignment(centered ? .center : .leading)
-            if let subtitle {
-                subtitleText(subtitle)
-                    .frame(height: Self.lineHeight(Self.scaled(Self.subtitleToken, factor), fixed: fixedLines), alignment: alignment)
-                    .foregroundStyle(subtitleColor)
-                    .lineLimit(subtitleLines)
-                    .multilineTextAlignment(centered ? .center : .leading)
+            if let lineMark {
+                HStack(spacing: SwiftlyTokens.Spacing.xs) {
+                    lineMark
+                    if let subtitle { quietLine(subtitle, alignment) }
+                }
+                .frame(height: Self.lineHeight(Self.scaled(Self.subtitleToken, factor), fixed: fixedLines), alignment: alignment)
+            } else if let subtitle {
+                quietLine(subtitle, alignment)
             }
         }
     }

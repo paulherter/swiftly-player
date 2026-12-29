@@ -540,6 +540,22 @@ fn retry_after_is_honoured_and_capped() {
     assert_between(slept[0], 50, 100); // a date is not understood: normal backoff
 }
 
+/// A server that says it is starting takes longer than the retries: its answer goes to the page at once. Every other 503 is
+/// asked again as before.
+#[test]
+fn a_starting_server_is_left_to_the_page() {
+    let starting = HttpResponse::new(503, r#"{"code":"starting"}"#).with_header("Retry-After", "5");
+    let (l, timer, _e) = layer(Fake::new().always(Ok(starting)), cfg());
+    assert_eq!(block_on(l.send(get("/a"))).expect("answer").status, 503);
+    assert_eq!(l.inner().calls(), 1);
+    assert!(timer.slept().is_empty());
+
+    let busy = HttpResponse::new(503, r#"{"code":"overloaded"}"#).with_header("Retry-After", "5");
+    let (l, _timer, _e) = layer(Fake::new().always(Ok(busy)), cfg());
+    assert_eq!(block_on(l.send(get("/a"))).expect("answer").status, 503);
+    assert_eq!(l.inner().calls(), 3);
+}
+
 #[test]
 fn transient_network_errors_are_retried() {
     for code in [

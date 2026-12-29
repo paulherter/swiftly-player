@@ -85,7 +85,7 @@ internal fun rememberPictureMiss(model: Any?): PictureMiss {
  * (F-355). While pictures are missing on screen, one of them is asked for at the core's pace (`serverRetryAfter`: 3, 6, 12, 24, then
  * every 30 s), another one each time, so one that never comes holds up nobody. When it comes, all the others are asked for.
  */
-internal class PictureProbe(private val now: () -> Long = SystemClock::elapsedRealtime, private val after: (UInt) -> Double = ::serverRetryAfter) {
+internal class PictureProbe(private val now: () -> Long = SystemClock::elapsedRealtime, private val after: (UInt) -> Double = { serverRetryAfter(it, null) }) {
     private var waiting = 0
     private var tries = 0u
     private var next = 0L

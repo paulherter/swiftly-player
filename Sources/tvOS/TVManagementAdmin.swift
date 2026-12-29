@@ -435,7 +435,7 @@ struct TVServerAdmin: View {
             }
             .padding(SwiftlyTokens.TV.Spacing.xl)
             .frame(maxWidth: 1100, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.area))
+            .background(RoundedRectangle(cornerRadius: SwiftlyTVLook.card, style: .continuous).fill(Theme.area))
             .defaultFocus($cancelFocused, true)
         }
         .onExitCommand { admin?.send(.cancel) }

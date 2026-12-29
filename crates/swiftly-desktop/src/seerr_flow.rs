@@ -66,7 +66,7 @@ pub struct Live {
 impl Live {
     /// The backend of the stored session; `None` when Seerr is not connected.
     pub fn stored(core: &Arc<crate::live::Core>) -> Option<Arc<dyn Backend>> {
-        let access = core.seerr_stored()?;
+        let access = core.seerr_access()?;
         Some(Arc::new(Live {
             core: Arc::clone(core),
             access,

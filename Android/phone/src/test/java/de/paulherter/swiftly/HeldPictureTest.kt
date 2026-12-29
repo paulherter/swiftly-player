@@ -54,9 +54,9 @@ class HeldPictureTest {
         .components {
             add(PictureName)
             add(OkHttpNetworkFetcherFactory(callFactory = {
-                OkHttpClient.Builder().addInterceptor(HeldPictureCatch { real }).addInterceptor { chain ->
+                OkHttpClient.Builder().addInterceptor(PictureWithoutCookie).addInterceptor(HeldPictureCatch { real }).addInterceptor { chain ->
                     seen += chain.request().url.toString()
-                    Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").header("Set-Cookie", "gate=made-up-session")
                         .body(png.toResponseBody("image/png".toMediaType())).build()
                 }.build()
             }))
@@ -94,6 +94,39 @@ class HeldPictureTest {
         val undated = "http://a.test/photo/:/transcode?url=%2Flibrary%2Fmetadata%2F1%2Fthumb&X-Plex-Token="
         assertEquals(HeldPicture.name(undated + "x"), HeldPicture.name(undated + "held-1"))
         assertTrue(HeldPicture.name(undated + "x")!!.startsWith("http://a.test/"))
-        assertEquals(null, HeldPicture.name("http://a.test/Items/1/Images/Primary?tag=t&ApiKey=k"))
+        assertEquals(null, HeldPicture.name("http://a.test/Items/1/Images/Primary?tag=t"))
+    }
+
+    /** Jellyfin and Emby: one name for every token, none of it in the name, and no session of a service in front next to the picture. */
+    @Test fun aPictureOfJellyfinIsKeptWithoutTheToken() {
+        val disk = folder.newFolder()
+        for (key in listOf("ApiKey", "api_key", "X-Emby-Token")) {
+            val name = HeldPicture.name("http://a.test/Items/1/Images/Primary?tag=t&$key=made-up-token&maxHeight=480")
+            assertEquals("http://a.test/Items/1/Images/Primary?tag=t&maxHeight=480", name)
+        }
+        val first = loader(disk)
+        assertTrue(first.load("http://a.test/Items/1/Images/Primary?tag=t&ApiKey=made-up-token") is SuccessResult)
+        assertTrue(first.memoryCache!!.keys.none { "made-up" in it.toString() })
+        first.shutdown()
+        assertTrue(loader(disk).load("http://a.test/Items/1/Images/Primary?tag=t&ApiKey=another-token") is SuccessResult)
+        assertEquals("the second one came from the disk", 1, seen.size)
+        val kept = disk.walk().filter { it.isFile }.joinToString { String(it.readBytes(), Charsets.ISO_8859_1) }
+        assertTrue("something was kept", kept.isNotEmpty())
+        assertTrue("made-up" !in kept)
+    }
+
+    @Test fun theStoredHomeRowsHoldNoToken() {
+        val json = """{"poster":"http://a.test/Items/1/Images/Primary?tag=t&ApiKey=made-up-token","x":"held=held-3"}"""
+        val kept = PreviewToken.out(json, "made-up-token")
+        assertTrue("made-up" !in kept)
+        assertEquals(json, PreviewToken.back(kept, "made-up-token"))
+        assertEquals(json, PreviewToken.out(json, ""))
+    }
+
+    @Test fun aPictureWithoutAVersionIsFetchedAgainAfterTheNextSignIn() {
+        fun name(token: String) = HeldPicture.name("http://a.test/Users/1/Images/Primary?quality=90&ApiKey=$token")!!
+        assertEquals(name("made-up-token"), name("made-up-token"))
+        assertTrue(name("made-up-token") != name("another-token"))
+        assertTrue("made-up" !in name("made-up-token"))
     }
 }

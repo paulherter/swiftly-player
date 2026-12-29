@@ -89,11 +89,27 @@ fn load_offered() -> bool {
     crate::live::current().is_none_or(|w| w.download_button())
 }
 
+/// Whether a Jellyfin or Emby picture address (`.../Items/<id>/Images/...`) names another item than `id`. Every other address
+/// counts as the title's own.
+fn of_another(address: &str, id: &str) -> bool {
+    let item = address
+        .split_once("/Items/")
+        .and_then(|(_, r)| r.split_once("/Images/"));
+    item.is_some_and(|(of, _)| {
+        !of.replace('-', "")
+            .eq_ignore_ascii_case(&id.replace('-', ""))
+    })
+}
+
 fn head_of(b: &SeriesButtonPart, directors: Vec<String>, load: bool) -> Head {
     Head {
         id: b.id.clone(),
         logo: b.logo.clone(),
         image: b.image.clone(),
+        lent: b
+            .image
+            .as_ref()
+            .is_some_and(|i| of_another(&i.address, &b.id)),
         stand: crate::detail_screen::Stand {
             pictures: b.tile_images.clone(),
             blur: b.image_blur_hash.clone(),
@@ -248,14 +264,16 @@ fn episode_words(e: &EpisodeRow) -> (String, String) {
     (name, second.unwrap_or_default())
 }
 
-/// The Catalyst episode list is the iPad's: `readColumn` (700 + the rows' own margin 28 on both sides) with the rows in two
-/// columns (`SeriesView.episodeRows`: `Grid`, `horizontalSpacing: cardGap - 2 * margin` = -24).
-pub(crate) const CAT_EPISODE_COLUMN: f32 = 700.0 + 2.0 * 28.0;
+/// The Catalyst episode list is the iPad's: `readColumn` (700 + the rows' own margin on both sides) with the rows in two
+/// columns (`SeriesView.episodeRows`: `Grid`).
+pub(crate) const CAT_EPISODE_COLUMN: f32 = 700.0 + 2.0 * crate::desk::EDGE;
+/// The grid's `horizontalSpacing: cardGap - 2 * margin`: how far two cells stand apart (below zero they overlap).
+const CAT_CELL_GAP: f32 = 32.0 - 2.0 * crate::desk::EDGE;
 /// The still of a row (`Theme.episodeWidth` x `episodeHeight`) and the gap to its text (`Spacing.md`).
 pub(crate) const CAT_STILL: (f32, f32) = (148.0, 83.0);
-/// The width of one cell of the grid on a page `page_w` wide: both columns together are the read column, 24 overlap.
+/// The width of one cell of the grid on a page `page_w` wide: both columns together are the read column.
 fn cat_cell_width(page_w: f32) -> f32 {
-    (CAT_EPISODE_COLUMN.min(page_w) + 24.0) / 2.0
+    (CAT_EPISODE_COLUMN.min(page_w) - CAT_CELL_GAP) / 2.0
 }
 
 /// The detail line of an episode (`EpisodesRow.secondaryText`): the runtime, two spaces on a star of 10 and the rating.
@@ -284,12 +302,12 @@ fn episode_detail(k: &Kit, second: &str, rating: Option<&str>) -> Node {
 }
 
 /// Where a row of the Catalyst list comes from.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum RowOf {
     /// The server's list: with its picture and the menu.
     Server,
-    /// A download of this device while the server gives no list, with the picture saved beside it: it only plays
-    /// (`SeriesView.episodesHere`), everything else would ask the server.
+    /// A download of this device while the server gives no list, with the picture saved beside it: it plays
+    /// (`SeriesView.episodesHere`) and its file can be removed, everything else would ask the server.
     Device(Option<swiftly_ui::ImageId>),
 }
 
@@ -347,7 +365,6 @@ fn catalyst_episode_row(k: &Kit, device: &Device, e: &EpisodeRow, key: &str, of:
     // Without a file on the server, or offline without one on this device: nothing to play, so no click and no menu.
     let away = device.out_of_reach(&e.id);
     let rests = e.missing || away;
-    let bare = rests || of != RowOf::Server;
     let cell = cat_cell_width(k.env.size.w);
     let text_w = (cell - 2.0 * lk.edge - w - 12.0).max(60.0);
     let mut lines = vec![
@@ -394,12 +411,9 @@ fn catalyst_episode_row(k: &Kit, device: &Device, e: &EpisodeRow, key: &str, of:
         let share = if away { 0.45 * missing } else { missing };
         return row.opacity(share, swiftly_ui::Motion::Instant);
     }
-    let row = row.on_tap(Action::from(format!("episode:{}", e.id).as_str()));
-    let row = if bare {
-        row
-    } else {
-        row.on_secondary(Action::from(format!("tilemenu:{}", e.id).as_str()))
-    };
+    let row = row
+        .on_tap(Action::from(format!("episode:{}", e.id).as_str()))
+        .on_secondary(Action::from(format!("tilemenu:{}", e.id).as_str()));
     let row = match episode_value(device, e) {
         Some(v) => row.a11y(
             swiftly_ui::a11y::A11yNode::new("", swiftly_ui::a11y::Role::Button, "")
@@ -457,14 +471,14 @@ fn hint_and_here(k: &Kit, d: &Data, retry: &str, width: f32) -> Node {
     Node::vstack(Align::Start, Some(0.0), kids)
 }
 
-/// Catalyst: two columns of rows (`Grid`, the second column starts 24 before the first one ends), no gap between the rows
+/// Catalyst: two columns of rows (`Grid`, `CAT_CELL_GAP` between them), no gap between the rows
 /// (each carries its own 14 above and below).
 fn row_pairs(k: &Kit, rows: Vec<Node>, name: &str) -> Vec<Node> {
     let cell = cat_cell_width(k.env.size.w);
     let mut it = rows.into_iter();
     let mut pairs = Vec::new();
     while let Some(first) = it.next() {
-        let mut pair = vec![first.frame(Some(cell - 24.0), None, Alignment::TOP_LEADING)];
+        let mut pair = vec![first.frame(Some(cell + CAT_CELL_GAP), None, Alignment::TOP_LEADING)];
         pair.extend(it.next());
         // The rows the link brings fade in, and the link glides under them (`withAnimation(Theme.reveal)`).
         let at = pairs.len();
@@ -1134,6 +1148,9 @@ impl SeerrSide {
     }
 }
 
+/// The answer "Entfernen" to the question behind "Download entfernen".
+const UNLOAD_GO: &str = "unload.go";
+
 /// The Series screen: a UI over a `SeriesVm`, pushed from a poster of a list.
 pub struct SeriesScreen {
     host: Pushed<Data>,
@@ -1167,6 +1184,8 @@ pub struct SeriesScreen {
     sent_options: Option<swiftly_vm::SeriesOptions>,
     /// The tile whose menu is open (a similar or extra tile, or an episode).
     tile_id: Option<String>,
+    /// The entries that menu shows: a pick means the row that was read, also when the server came back meanwhile.
+    tile_entries: Vec<crate::tile_menu::Entry>,
     /// "Abspielen auf \u{2026}" and "Gemeinsam schauen" of the tile menu, for the host (`take_requests`).
     requests: Vec<swiftly_vm::TileRequest>,
     /// The list changes already reloaded for (`desk::list_changes`, the Mac's `pagesRefresh`).
@@ -1248,6 +1267,7 @@ impl SeriesScreen {
             device_seen: None,
             sent_options: crate::live::current().map(|w| title_data::live_series_options(&w)),
             tile_id: None,
+            tile_entries: Vec::new(),
             requests: Vec::new(),
             seen_changes: crate::desk::list_changes(),
             wait: crate::library_screen::TitleWait::new(crate::net::server_returns()),
@@ -1334,15 +1354,7 @@ impl SeriesScreen {
         d.picker.clone_from(&self.picker);
         d.season_pick = self.season_pick;
         d.device = Arc::clone(&self.device);
-        if d.seasons.disturbed || d.episodes.status == EpisodesStatus::Disturbed {
-            let season = d
-                .seasons
-                .seasons
-                .iter()
-                .find(|s| Some(&s.id) == d.seasons.selected.as_ref())
-                .and_then(|s| s.number);
-            d.here = rows_here(&self.device, &self.vm.button().id, season);
-        }
+        d.here = self.here();
         if let Some(side) = self.seerr.as_mut() {
             let answers = side.desk.changed();
             if side.listed != Some(answers) {
@@ -1381,10 +1393,19 @@ impl SeriesScreen {
         let Some(tmdb) = self.vm.tmdb_id() else {
             return;
         };
+        // The server's requests are off: nothing here can ask for one any more. On again, the page asks anew.
+        if !w.core.requests_offered() {
+            self.seerr_asked = crate::seerr_desk::Asked::default();
+            if self.seerr.take().is_some() {
+                self.host.sx.sheet_pick = None;
+                self.refresh();
+            }
+            return;
+        }
         let signed_in = self.seerr.as_ref().is_some_and(|s| s.desk.signed_in());
         if self
             .seerr_asked
-            .due(tmdb, signed_in, || w.core.seerr_stored())
+            .due(tmdb, signed_in, || w.core.seerr_access())
         {
             let access = self.seerr_asked.access();
             self.seerr = access.map(|access| {
@@ -1617,6 +1638,62 @@ impl SeriesScreen {
         }
     }
 
+    /// The downloads of this series that stand under the hint while the server gives no episodes; empty while it does.
+    fn here(&self) -> Vec<EpisodeRow> {
+        let seasons = self.vm.seasons();
+        if !seasons.disturbed && self.vm.episodes().status != EpisodesStatus::Disturbed {
+            return Vec::new();
+        }
+        let season = seasons
+            .seasons
+            .iter()
+            .find(|s| Some(&s.id) == seasons.selected.as_ref())
+            .and_then(|s| s.number);
+        rows_here(&self.device, &self.vm.button().id, season)
+    }
+
+    /// The menu context of a tile or episode of this page: an episode on this device can be removed from it.
+    fn menu_cx(&self, tile: Option<&swiftly_vm::Tile>) -> crate::tile_menu::Cx {
+        use crate::tile_menu::Stored;
+        let mut cx = crate::tile_menu::context_for(tile);
+        if let Some(t) = tile.filter(|t| self.device.done.contains(&t.id)) {
+            cx.stored = if self.here().iter().any(|e| e.id == t.id) {
+                Stored::Alone
+            } else if self.vm.episodes().rows.iter().any(|e| e.id == t.id) {
+                Stored::Here
+            } else {
+                Stored::No
+            };
+        }
+        cx
+    }
+
+    /// "Download entfernen" of an episode asks first, in the box and the words of the Downloads page.
+    fn ask_unload(&mut self, id: &str) {
+        let ids = [id.to_owned()];
+        let (row, title) =
+            crate::downloads_screen::delete_question(&self.device.loaded, &ids, UNLOAD_GO);
+        let (x, y) = self.host.pointer;
+        self.host
+            .sx
+            .menu_for(false)
+            .open_boxed(row, title, swiftly_layout::Point::new(x, y));
+    }
+
+    /// The question was answered: the file of episode `id` goes, with or without the server.
+    fn unload(&mut self, id: &str) {
+        self.log.push(format!("unload {id}"));
+        if let Some(w) = crate::live::current() {
+            crate::live_downloads::remove(&w.core, &w.account, id);
+        } else {
+            // A scripted page has no engine: what it was given is all there is.
+            let mut device = (*self.device).clone();
+            device.done.remove(id);
+            device.loaded.retain(|e| e.id != id);
+            self.set_device(device);
+        }
+    }
+
     /// The tile of a similar or extra tile, or of an episode row, by id.
     fn tile_by_id(&self, id: &str) -> Option<swiftly_vm::Tile> {
         let more = self.vm.more();
@@ -1631,6 +1708,7 @@ impl SeriesScreen {
                     .episodes()
                     .rows
                     .iter()
+                    .chain(self.here().iter())
                     .find(|e| e.id == id)
                     .map(|e| episode_tile(e, &series))
             })
@@ -1839,20 +1917,28 @@ impl SeriesScreen {
             }
             let desktop = self.host.ui().env().idiom == swiftly_ui::Idiom::Desktop;
             let pressed = {
-                let rows = self.vm.episodes();
-                let mut ids = rows.rows.iter().map(|e| e.id.as_str());
+                let (rows, here) = (self.vm.episodes(), self.here());
+                let mut ids = rows.rows.iter().chain(&here).map(|e| e.id.as_str());
                 ids.find(|id| is(&format!("tilemenu:{id}")))
                     .map(str::to_owned)
             };
+            let pressed = pressed.or_else(|| {
+                let more = self.vm.more();
+                let mut similar = more.similar.iter();
+                similar
+                    .find(|t| is(&format!("tilemenu:{}", t.row_key)))
+                    .map(|t| t.id.clone())
+            });
             if a == popover::DISMISS {
                 self.host.sx.menu.close();
             } else if self.host.sx.watcher_tap(&self.vm.more().watchers, &a) {
                 // Their words stand under the row now, or are gone.
             } else if desktop && let Some(id) = pressed {
-                // Right click on an episode: the Mac's tile menu (`TileMenuMac`) at the pointer.
+                // Right click on an episode or a similar title: the Mac's tile menu (`TileMenuMac`) at the pointer.
                 self.tile_id = Some(id.clone());
                 let tile = self.tile_by_id(&id);
-                let cx = crate::tile_menu::context_for(tile.as_ref());
+                let cx = self.menu_cx(tile.as_ref());
+                self.tile_entries = crate::tile_menu::entries(Form::Desktop, &cx, tile.as_ref());
                 let items = crate::tile_menu::pop_items(Form::Desktop, &cx, tile.as_ref());
                 if !items.is_empty() {
                     let p = self.host.pointer;
@@ -2121,8 +2207,13 @@ impl SeriesScreen {
         let Some(id) = self.tile_id.clone() else {
             return;
         };
+        if *a == Action::from(UNLOAD_GO) {
+            self.host.sx.menu.close();
+            self.unload(&id);
+            return;
+        }
         let tile = self.tile_by_id(&id);
-        let cx = crate::tile_menu::context_for(tile.as_ref());
+        let cx = self.menu_cx(tile.as_ref());
         // The device list of "Abspielen auf \u{2026}": the title goes to that device.
         for (i, (device, _)) in cx.host.play_on.iter().enumerate() {
             if *a == Action::from(format!("tdev:{i}").as_str()) {
@@ -2133,8 +2224,7 @@ impl SeriesScreen {
                 });
             }
         }
-        let entries = crate::tile_menu::entries(Form::Desktop, &cx, tile.as_ref());
-        for (i, e) in entries.into_iter().enumerate() {
+        for (i, e) in self.tile_entries.clone().into_iter().enumerate() {
             if *a != Action::from(format!("tmenu:{i}").as_str()) {
                 continue;
             }
@@ -2143,6 +2233,10 @@ impl SeriesScreen {
             match e {
                 crate::tile_menu::Entry::Load => {
                     crate::desk::request_download(&id);
+                    continue;
+                }
+                crate::tile_menu::Entry::Unload => {
+                    self.ask_unload(&id);
                     continue;
                 }
                 crate::tile_menu::Entry::Together => {
@@ -2334,6 +2428,16 @@ impl SeriesScreen {
         self.host.sx.menu.close();
     }
 
+    /// Whether the page has a link to share (the window's top row shows the button).
+    pub fn can_share(&self) -> bool {
+        self.host.data().head.share.is_some()
+    }
+
+    /// The top row's share button was pressed.
+    pub(crate) fn press_share(&mut self) {
+        self.host.injected.push(Action::from("share"));
+    }
+
     /// A panel or box (More, season list, episode menu, request sheet) is open.
     pub fn menu_open(&mut self) -> bool {
         self.host.sx.menu.is_open() || self.seerr.as_ref().is_some_and(|s| s.asking)
@@ -2468,6 +2572,15 @@ fn code_of(json: &str) -> Option<String> {
 #[cfg(test)]
 mod round2_tests {
     use super::*;
+
+    /// Only an address that names another item is a lent picture; an address without an item in it is the title's own.
+    #[test]
+    fn a_picture_of_an_episode_is_lent_to_its_series() {
+        let of = |a: &str| of_another(a, "00aa11bb");
+        assert!(of("http://h/Items/ee22/Images/Primary?tag=t"));
+        assert!(!of("http://h/base/Items/00AA-11bb/Images/Backdrop/0?tag=t"));
+        assert!(!of("https://image.tmdb.org/t/p/w1280/x.jpg"));
+    }
 
     fn demo() -> SeriesScreen {
         let env = Env::new(
@@ -2839,6 +2952,161 @@ mod round2_tests {
         let i = rows.rows.iter().position(|e| !e.missing);
         let i = i.expect("an episode");
         (s, rows.rows[i].id.clone(), format!("ep:{i}"), now)
+    }
+
+    /// A finished download of episode `id` of the page's series, 900 MB.
+    fn on_this_device(s: &SeriesScreen, id: &str, offline: bool) -> Device {
+        let mut entry = swiftly_downloads::DownloadItem::new(
+            id,
+            "u1",
+            swiftly_downloads::Art::Episode,
+            "Am Meer",
+            900_000_000,
+            20.0,
+        );
+        entry.series_identifier = Some(s.vm().button().id.clone());
+        entry.season = Some(1);
+        entry.episode = Some(4);
+        entry.state = swiftly_downloads::DownloadState::Done;
+        Device {
+            offline,
+            done: std::collections::HashSet::from([id.to_owned()]),
+            loaded: vec![entry],
+            covers: std::path::PathBuf::new(),
+        }
+    }
+
+    /// Where the node a screen reader calls `label` stands.
+    fn named(s: &SeriesScreen, label: &str) -> Option<[f32; 4]> {
+        let nodes = s.a11y_nodes();
+        let mut all = nodes.iter().flat_map(|n| n.walk());
+        all.find(|n| n.label == label).and_then(|n| n.bounds)
+    }
+
+    fn click(s: &mut SeriesScreen, at: [f32; 4], now: &mut f64) {
+        let (x, y) = (at[0] + at[2] / 2.0, at[1] + at[3] / 2.0);
+        s.touch_down(x, y, *now);
+        s.touch_up(x, y, *now + 40.0);
+        run(s, now);
+    }
+
+    fn run(s: &mut SeriesScreen, now: &mut f64) {
+        for _ in 0..40 {
+            *now += 16.0;
+            let _ = s.frame(*now);
+        }
+    }
+
+    /// F-591: a right click on a loaded episode removes its file, after the question of the Downloads page.
+    #[test]
+    fn a_loaded_episode_is_removed_by_its_menu_after_the_question() {
+        let (mut s, id, key, mut now) = tall();
+        let device = on_this_device(&s, &id, false);
+        s.set_device(device);
+        run(&mut s, &mut now);
+        let row = s.frame_of(&key).expect("its row");
+        let (x, y) = (row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+        for answer in [false, true] {
+            assert!(s.secondary_click(x, y, now));
+            run(&mut s, &mut now);
+            assert!(
+                !s.tile_entries.contains(&crate::tile_menu::Entry::Load),
+                "it is loaded already"
+            );
+            let remove = named(&s, "Download entfernen").expect("the row of the menu");
+            click(&mut s, remove, &mut now);
+            let asked = s.host.sx.menu.boxed().expect("the question");
+            assert_eq!(asked.title, "1 entfernen \u{00B7} 900 MB");
+            assert!(s.device.done.contains(&id), "asking removes nothing");
+            if answer {
+                let go = named(&s, "Entfernen").expect("the answer");
+                click(&mut s, go, &mut now);
+            } else {
+                assert!(s.back(now));
+                run(&mut s, &mut now);
+            }
+            assert!(!s.menu_open() && s.is_open());
+            assert_eq!(s.device.done.contains(&id), !answer);
+        }
+        assert!(s.device.loaded.is_empty());
+        let nodes = s.a11y_nodes();
+        let mut all = nodes.iter().flat_map(|n| n.walk());
+        assert!(
+            !all.any(|n| n.value.as_deref().is_some_and(|v| v.ends_with("geladen"))),
+            "no row says it is loaded"
+        );
+    }
+
+    /// F-591: the same without a server. Its row under the hint has a menu with what needs none, and goes with the file.
+    #[test]
+    fn without_the_server_a_loaded_episode_is_removed_the_same_way() {
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 1600.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut s = SeriesScreen::new(env, Cx::deterministic(), Scenario::Offline);
+        let device = on_this_device(&s, "here1", true);
+        s.set_device(device);
+        s.open(0.0);
+        let mut now = 0.0;
+        run(&mut s, &mut now);
+        run(&mut s, &mut now);
+        let row = s.frame_of("here:0").expect("the row under the hint");
+        let (x, y) = (row[0] + row[2] / 2.0, row[1] + row[3] / 2.0);
+        assert!(s.secondary_click(x, y, now));
+        run(&mut s, &mut now);
+        assert_eq!(
+            s.tile_entries,
+            [
+                crate::tile_menu::Entry::Play,
+                crate::tile_menu::Entry::Unload
+            ]
+        );
+        let remove = named(&s, "Download entfernen").expect("the row of the menu");
+        click(&mut s, remove, &mut now);
+        let go = named(&s, "Entfernen").expect("the answer");
+        click(&mut s, go, &mut now);
+        assert!(s.device.loaded.is_empty());
+        assert_eq!(s.frame_of("here:0"), None, "the row goes with the file");
+    }
+
+    /// F-596: a similar title of the series page has the same menu.
+    #[test]
+    fn a_similar_title_has_the_tile_menu() {
+        use crate::tile_menu::Entry;
+        let (mut s, _, _, mut now) = tall();
+        s.set_tab(2);
+        run(&mut s, &mut now);
+        let f = s.frame_of("similar:0").expect("the tile");
+        assert!(s.secondary_click(f[0] + f[2] / 2.0, f[1] + 40.0, now));
+        assert!(s.host.sx.menu.is_open());
+        let tile = s.vm().more().similar[0].clone();
+        assert_eq!(s.tile_id.as_deref(), Some(tile.id.as_str()));
+        assert_eq!(s.tile_entries.first(), Some(&Entry::Play));
+        assert!(!s.tile_entries.contains(&Entry::Unload));
+        s.host.injected.push(Action::from("tmenu:0"));
+        run(&mut s, &mut now);
+        assert!(!s.menu_open());
+        assert_eq!(s.take_play().map(|p| p.item_id), Some(tile.id));
+    }
+
+    /// F-596: a begun episode starts at its beginning by right click.
+    #[test]
+    fn a_begun_episode_can_start_again() {
+        let (mut s, _, _, mut now) = tall();
+        let rows = s.vm().episodes();
+        let begun = |e: &EpisodeRow| !e.missing && e.progress.is_some_and(|p| p > 0.0);
+        let i = rows.rows.iter().position(begun).expect("a begun episode");
+        let f = s.frame_of(&format!("ep:{i}")).expect("its row");
+        assert!(s.secondary_click(f[0] + f[2] / 2.0, f[1] + f[3] / 2.0, now));
+        run(&mut s, &mut now);
+        let again = named(&s, "Von vorn").expect("the row of the menu");
+        click(&mut s, again, &mut now);
+        assert!(!s.menu_open());
+        let play = s.take_play().expect("it starts");
+        assert_eq!(play.item_id, rows.rows[i].id);
+        assert!(play.since == 0.0, "at its beginning");
     }
 
     #[test]

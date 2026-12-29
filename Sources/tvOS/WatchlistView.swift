@@ -55,7 +55,7 @@ struct WatchlistView: View {
                     .transition(.opacity)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Theme.capsuleRailPadding) {
+                    VStack(alignment: .leading, spacing: Theme.listChipGap) {
                         chipRail
                         if state.disrupted, state.items.isEmpty {
                             // Disturbed is not empty: `state.disrupted` was in the model but not read, so a full list with a silent server showed "nothing saved", which is wrong. Same text as the library: one cause, one diagnosis.
@@ -72,8 +72,8 @@ struct WatchlistView: View {
                             lattice
                         }
                     }
-                    // Top edge like every main page; see `Theme.contentTop`.
-                    .padding(.top, Theme.contentTop - Theme.edgeTop)
+                    // Top edge like every list page; see `Theme.listTop`.
+                    .padding(.top, Theme.listTop - Theme.edgeTop)
                     .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs)
                     .padding(.horizontal, Theme.edgePage)
                 }
@@ -92,7 +92,7 @@ struct WatchlistView: View {
             ActionPanel(actions: openPanel == .genre
                                        ? genreActions : sortActions,
                            opened: panelBinding)
-                .transition(.opacity)
+                .transition(.tvPanel)
         }
         .animation(Theme.motion(SwiftlyMotion.select), value: openPanel)
         // The page switches itself off, but the header bar is not its own; `MainView` must disable it.

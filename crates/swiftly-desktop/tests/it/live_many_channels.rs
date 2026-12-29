@@ -792,3 +792,60 @@ fn a_closed_live_page_asks_for_no_frame() {
     assert!(!page.is_open());
     assert!(!page.wants_frame());
 }
+
+/// Draws as the app does, until `ok`, which also hears whether the frame asked for another one: at once when it did, else a
+/// look four times a second.
+fn drive(page: &mut LivePage, now: &mut f64, what: &str, ok: impl Fn(&LivePage, bool) -> bool) {
+    let began = Instant::now();
+    loop {
+        let (_, more) = page.frame(*now);
+        if ok(page, more) {
+            return;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "timed out: {what}"
+        );
+        *now += if more { STEP } else { 250.0 };
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The guide at rest asks for no frame. Drawn as the app draws it (a frame when the page asks for one, else a look four times
+/// a second), the programmes of the rows scrolled to still come by themselves.
+#[test]
+fn the_resting_guide_asks_for_no_frame_and_shows_what_arrives() {
+    let xtask = common::xtask_binary();
+    if !xtask.exists() {
+        swiftly_test_support::skip!("build xtask first (cargo build -p xtask)");
+    }
+    let (_fixture, core) = signed_in(&xtask, "rest", ("SWIFTLY_FIXTURE_LIVETV_MANY", "194"));
+    let mut page = LivePage::new(
+        Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop),
+        Cx::deterministic(),
+        live_tv(&core),
+        Mode::Guide,
+    );
+    let mut now = 0.0;
+    drive(&mut page, &mut now, "the first row", |p, _| {
+        p.grid_row(0).is_some_and(|r| !r.1.is_empty())
+    });
+    drive(&mut page, &mut now, "rest", |_, more| !more);
+    // A minute that passes or a late answer may ask for a few.
+    let asked = (0..20)
+        .filter(|_| {
+            now += 250.0;
+            page.frame(now).1
+        })
+        .count();
+    assert!(asked < 15, "{asked} of 20 looks asked for more");
+
+    page.scroll_to_row(160, now);
+    assert!(page.wants_frame(), "the rows glide");
+    drive(&mut page, &mut now, "the programmes of row 160", |p, _| {
+        p.grid_row(160).is_some_and(|r| !r.1.is_empty())
+    });
+    drive(&mut page, &mut now, "rest after the scroll", |_, more| {
+        !more
+    });
+}

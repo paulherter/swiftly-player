@@ -35,6 +35,8 @@ type ReadAhead = std::collections::BTreeMap<(String, i64), Arc<Title>>;
 #[derive(Clone)]
 pub struct Desk {
     core: Arc<crate::live::Core>,
+    /// The connection it speaks to.
+    access: SeerrAccess,
     /// The signed-in media server account: the home block looks its arrivals up there.
     account: Option<swiftly_vm::AccountRef>,
     hub: Arc<Hub>,
@@ -58,9 +60,9 @@ struct Own {
 }
 
 impl Desk {
-    /// The desk of the stored session; `None` when Seerr is not connected.
+    /// The desk of the connection in use; `None` when Seerr is not connected.
     pub fn stored(core: &Arc<crate::live::Core>) -> Option<Desk> {
-        Some(Desk::over(core, core.seerr_stored()?))
+        Some(Desk::over(core, core.seerr_access()?))
     }
 
     /// The screens over the connection `access`.
@@ -69,7 +71,17 @@ impl Desk {
         let stash = core.host().cache.map(|cache| {
             swiftly_vm::SeerrStash::for_connection(cache, &access.address, &access.cookie)
         });
-        let mut client = SeerrClient::with_jar(access, Seated::of(core), NoCookies);
+        let sessions = core.seerr_start.sessions();
+        let accounts = core.accounts_list();
+        // The Seerr address of any account may be the Engine of another one.
+        for e in accounts.iter().filter(|e| core.lives_at_engine(e)) {
+            sessions.note_server(&e.server, true);
+        }
+        let mut client = SeerrClient::with_jar(access.clone(), Seated::of(core), NoCookies)
+            .with_sessions(sessions);
+        if let Some(e) = accounts.iter().find(|e| e.active) {
+            client.set_media_server(&e.server, e.kind);
+        }
         if let Some(stash) = stash {
             client = client.with_stash(stash);
         }
@@ -80,6 +92,7 @@ impl Desk {
         let admin = Admin::new(Arc::clone(&hub));
         Desk {
             core: Arc::clone(core),
+            access,
             account: None,
             hub,
             lists,
@@ -89,6 +102,11 @@ impl Desk {
             own: Arc::default(),
             ahead: Arc::default(),
         }
+    }
+
+    /// The connection the desk speaks to.
+    pub(crate) fn access(&self) -> &SeerrAccess {
+        &self.access
     }
 
     /// The same desk, with the account whose library the home block looks arrivals up in.
@@ -484,6 +502,10 @@ impl SimilarFeed {
         tmdb: i64,
         stored: impl FnOnce() -> Option<SeerrAccess>,
     ) {
+        if !core.requests_offered() {
+            (*feed, *asked) = (None, Asked::default());
+            return;
+        }
         let signed_in = feed.as_ref().is_some_and(|f| f.desk.signed_in());
         if asked.due(tmdb, signed_in, stored) {
             *feed = asked
@@ -548,6 +570,8 @@ mod missing_tests {
         }
     }
 
+    const REQUESTS_OFF: &str = r#"{"product":"swiftly-engine","requestsEnabled":false}"#;
+
     /// An app over a scripted Seerr: `me` are its answers to "who am I", the film 1000 has one similar title that is on the
     /// server and one that is not.
     fn core(name: &str, me: &[u16]) -> Arc<crate::live::Core> {
@@ -559,6 +583,7 @@ mod missing_tests {
                 {"id":2,"mediaType":"movie","title":"Hier","releaseDate":"2024-01-01","mediaInfo":{"status":5}}
             ]}"#,
         );
+        net = net.route("swiftly/v1/system", 200, REQUESTS_OFF);
         for status in me {
             let body = r#"{"id":2,"displayName":"demo","permissions":32}"#;
             net = net.route("auth/me", *status, body);
@@ -631,6 +656,38 @@ mod missing_tests {
         assert_eq!(calls(&core), before);
         SimilarFeed::follow(&mut feed, &mut asked, &core, 1000, || Some(access("new=1")));
         assert_eq!(titles(feed.as_ref().expect("a feed")), ["Nordstern"]);
+    }
+
+    /// The Engine's requests go off under an open film page: its Seerr titles go, and nothing is asked with the old session.
+    #[test]
+    fn an_open_film_page_loses_its_seerr_titles_when_requests_go_off() {
+        use swiftly_accounts::{Account, ServerBundles, add_account, save_bundles};
+        let core = core("off", &[200]);
+        let mut all = ServerBundles::default();
+        add_account(
+            &mut all,
+            Account::new(swiftly_jellyfin::Session {
+                access_token: "t".into(),
+                user_id: "1".into(),
+                user_name: "tester".into(),
+                server_url: "https://tv.example.de".into(),
+                kind: swiftly_jellyfin::ServerKind::Swiftly,
+            }),
+        );
+        save_bundles(&*core.secrets, &all);
+        core.seerr_suffix_renew();
+        let (mut feed, mut asked) = (None, Asked::default());
+        SimilarFeed::follow(&mut feed, &mut asked, &core, 1000, || Some(access("a=1")));
+        assert_eq!(titles(feed.as_ref().expect("a feed")), ["Nordstern"]);
+        crate::seerr_engine::refresh(&core);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while core.requests_offered() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let before = calls(&core);
+        SimilarFeed::follow(&mut feed, &mut asked, &core, 1000, || Some(access("a=1")));
+        assert!(feed.is_none() && asked.tmdb().is_none());
+        assert_eq!(calls(&core), before);
     }
 
     #[test]

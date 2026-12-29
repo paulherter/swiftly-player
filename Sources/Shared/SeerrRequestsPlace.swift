@@ -29,7 +29,7 @@ struct SeerrRequestsPlace: View {
                 }
             }
         }
-        .task(id: "\(active)-\(model.seerr.connected)") {
+        .task(id: "\(active)-\(model.seerr.address ?? "")") {
             if active { await discover.loadDiscover() }
         }
     }

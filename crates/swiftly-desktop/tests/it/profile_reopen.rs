@@ -1,5 +1,5 @@
-//! The avatar at the right end of the top row opens the profile again after any earlier click: it could be opened once,
-//! pressed somewhere else, and the avatar did nothing any more.
+//! The avatar at the right end of the top row leads to the settings again after any earlier click, through the menu under it: it
+//! could be opened once, pressed somewhere else, and the avatar did nothing any more.
 #![allow(clippy::expect_used)]
 #![allow(clippy::unwrap_used)]
 
@@ -26,15 +26,22 @@ fn flat(nodes: &[A11yNode], out: &mut Vec<A11yNode>) {
 }
 
 fn avatar(s: &Shell) -> Option<[f32; 4]> {
+    named(s, "Profil")
+}
+
+fn named(s: &Shell, label: &str) -> Option<[f32; 4]> {
     let mut v = Vec::new();
     flat(&s.a11y_nodes().1, &mut v);
     v.into_iter()
-        .find(|n| n.label == "Profil")
+        .find(|n| n.label == label)
         .and_then(|n| n.bounds)
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Op {
+    /// The avatar alone: its menu stands open.
+    Menu,
+    /// The avatar, then "Einstellungen" in its menu.
     Avatar,
     Back,
     Tab(usize),
@@ -43,9 +50,15 @@ enum Op {
 
 fn apply(s: &mut Shell, now: &mut f64, op: Op) {
     match op {
-        Op::Avatar => {
+        Op::Menu | Op::Avatar => {
             if let Some(b) = avatar(s) {
                 s.tap_at((b[0] + b[2] / 2.0, b[1] + b[3] / 2.0), *now + 50.0);
+                *now += 200.0;
+                run(s, now, 400.0);
+                let row = named(s, "Einstellungen").expect("the menu under the avatar");
+                if matches!(op, Op::Avatar) {
+                    s.tap_at((row[0] + row[2] / 2.0, row[1] + row[3] / 2.0), *now);
+                }
             }
         }
         Op::Back => {
@@ -68,6 +81,7 @@ fn apply(s: &mut Shell, now: &mut f64, op: Op) {
 #[test]
 fn the_avatar_opens_the_profile_after_any_two_earlier_steps() {
     let ops = [
+        Op::Menu,
         Op::Avatar,
         Op::Back,
         Op::Tab(0),
@@ -87,7 +101,8 @@ fn the_avatar_opens_the_profile_after_any_two_earlier_steps() {
                 }
                 // A page that is open covers the avatar by design: close down to a root page first.
                 for _ in 0..4 {
-                    if s.suite_mut().unwrap().top_kind().is_some()
+                    if avatar(&s).is_none()
+                        || s.suite_mut().unwrap().top_kind().is_some()
                         || s.suite_mut().unwrap().form_open().is_some()
                     {
                         let t = now;

@@ -8,6 +8,41 @@ import SwiftlyDesign
 import SwiftlyCore
 #endif
 
+/// **The height of the layer the floating search field stands in, with and without the keyboard.**
+///
+/// The page itself shrinks with the keyboard (a layer in it cannot reach under it), so the height without the keyboard has
+/// to be remembered while it is out. It counts only as long as a keyboard is really out. It was the tallest height ever
+/// seen: a page laid out once without its safe area (behind a title cover that opens and closes) was taller for a moment,
+/// and from then on the difference passed for a keyboard, so the field lay on the tab bar until the next start.
+struct FloatingFieldRoom: Equatable {
+    /// The layer without the keyboard.
+    private(set) var open: CGSize = .zero
+    /// The layer now.
+    private(set) var now: CGSize = .zero
+    /// An on-screen keyboard is out or on its way in or out.
+    var keyboardOut = false
+
+    /// How far the keyboard reaches into the page (0 with a hardware keyboard or none).
+    var reach: CGFloat { max(open.height - now.height, 0) }
+
+    /// The layer has a new size. `onKeyboard` is what a field on the keyboard stands lower over its layer's end.
+    mutating func laidOut(_ size: CGSize, onKeyboard: CGFloat) {
+        if size.width == open.width {
+            open.height = max(size.height, open.height)
+        } else {
+            // A new width (rotation, split view) with the keyboard up: the layer is already short and the keyboard's new
+            // height is unknown. The reference adds just enough for the field to sit on the keyboard.
+            open = CGSize(width: size.width, height: size.height + (keyboardOut && reach > 0 ? onKeyboard : 0))
+        }
+        now = size
+    }
+
+    /// Without a keyboard the layer as it stands is the whole layer.
+    mutating func settle() {
+        if !keyboardOut { open = now }
+    }
+}
+
 /// Full-text search across movies, series and episodes.
 struct SearchView: View {
     /// Space above the spinner while the first hits load.
@@ -140,12 +175,8 @@ struct SearchView: View {
         #endif
     }
 
-    /// Height of the page without the keyboard: the tallest the field layer was at this width. The page itself shrinks with
-    /// the keyboard (a layer here cannot reach under it), so the reference is the layer's own height while the keyboard is
-    /// down; it only changes with the width (rotation), never while the keyboard moves (`fieldRest`).
-    @State private var roomWithoutKeyboard: CGSize = .zero
-    /// How far the on-screen keyboard reaches into the page (0 with a hardware keyboard or none).
-    @State private var keyboardReach: CGFloat = 0
+    /// The field layer's height with and without the keyboard (`FloatingFieldRoom`).
+    @State private var fieldRoom = FloatingFieldRoom()
 
     /// Room under the floating field in a layer `height` tall that stops at the keyboard: `float-gap` over the bar, or `sm`
     /// over the keyboard, whichever is higher - one continuous value of how far the keyboard reaches.
@@ -153,7 +184,7 @@ struct SearchView: View {
         #if DEBUG
         if SearchDebug.gate == "typing" { return SwiftlyTokens.Spacing.sm }
         #endif
-        let keyboard = max(roomWithoutKeyboard.height - height, 0)
+        let keyboard = max(fieldRoom.open.height - height, 0)
         return max(Theme.stripHeight + SwiftlyTokens.Spacing.floatGap - keyboard, SwiftlyTokens.Spacing.sm)
     }
 
@@ -244,9 +275,9 @@ struct SearchView: View {
                         if !DisplayRules.searchTermFits(shown.trimmingCharacters(in: .whitespaces)) {
                             // **Connected to Seerr: its genres and rails, never "Zuletzt gesucht"** (decision 02.12.).
                             // Without Seerr (or while it is out of reach) the page is what it always was.
-                            if model.seerr.connected, !seerr.unreachable {
+                            if model.seerr.connected, !seerr.unreachable || seerr.railsStand {
                                 // Rails only, no genre chips.
-                                if seerr.rails?.load == .content {
+                                if seerr.railsStand {
                                     SeerrDiscoverView(model: model, flow: seerr)
                                 } else if seerr.ready, seerr.rails != nil { emptyHint }
                                 else { SwiftlySpinner().frame(maxWidth: .infinity).padding(.top, Self.spinnerTop) }
@@ -334,23 +365,21 @@ struct SearchView: View {
             // The bar steps aside only for an on-screen keyboard: with a hardware keyboard nothing covers it and the field
             // stays on its gap above it. Aside, not hidden: its band still swallows touches while the keyboard rises and
             // falls, so a fast tap where a tab was cannot open a result underneath (`SwiftlyTabBarMode.aside`).
-            .sectionBar(aside: floating && raised && (keyboardReach > 0 || keyboardStandIn > 0))
+            .sectionBar(aside: floating && raised && (fieldRoom.reach > 0 || keyboardStandIn > 0))
             #if os(iOS)
             if floating {
                 Color.clear
                     .onGeometryChange(for: CGSize.self, of: { $0.size }) { room in
-                        let reference = roomWithoutKeyboard
-                        if room.width == reference.width {
-                            roomWithoutKeyboard = CGSize(width: room.width, height: max(room.height, reference.height))
-                        } else {
-                            // A new width (rotation, split view) with the keyboard up: the layer is already short and the
-                            // keyboard's new height is unknown. The reference adds just enough for the field to sit on the
-                            // keyboard; never more, so it can only grow to the true page height once the keyboard closes.
-                            let onKeyboard = Theme.stripHeight + SwiftlyTokens.Spacing.floatGap - SwiftlyTokens.Spacing.sm
-                            roomWithoutKeyboard = CGSize(width: room.width,
-                                                         height: room.height + (inField && keyboardReach > 0 ? onKeyboard : 0))
-                        }
-                        keyboardReach = max(roomWithoutKeyboard.height - room.height, 0)
+                        fieldRoom.laidOut(room, onKeyboard: Theme.stripHeight + SwiftlyTokens.Spacing.floatGap - SwiftlyTokens.Spacing.sm)
+                        // Shorter without a keyboard: checked after this turn, because the keyboard may announce itself in it.
+                        if fieldRoom.reach > 0 { DispatchQueue.main.async { fieldRoom.settle() } }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                        fieldRoom.keyboardOut = true
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                        fieldRoom.keyboardOut = false
+                        fieldRoom.settle()
                     }
                     .allowsHitTesting(false)
                 // S4 / B10: the capsule keeps `float-gap` over the bar and rides on the keyboard when it is up.
@@ -424,7 +453,8 @@ struct SearchView: View {
         #if os(iOS)
         // iPad: the top bar's field is the way in, so arriving here means "type now"; one tap, not two. A task, not `onChange`: the page is built on its first visit, already active, so
         // a change never fired; and a beat later, since in the same update the page is still hidden and the focus dropped.
-        .task(id: active) {
+        // The arrivals too: a letter typed into the row of a page pushed on this area comes while the area is already in front.
+        .task(id: "\(active)-\(PadSearchHandoff.shared.arrivals)") {
             guard active, wide else { return }
             // The letters typed into the top bar of the page before (`PadSearchHandoff`).
             let handoff = PadSearchHandoff.shared

@@ -97,10 +97,19 @@ fn open_gate() -> Arc<common::Gate> {
 }
 
 fn vm(net: &Arc<Script>, language: &str) -> SubtitleSearchVm<Script> {
+    vm_behind(open_gate(), net, language)
+}
+
+/// The looks after a download wait for `gate`.
+fn vm_behind(
+    gate: Arc<common::Gate>,
+    net: &Arc<Script>,
+    language: &str,
+) -> SubtitleSearchVm<Script> {
     SubtitleSearchVm::new(
         net.clone(),
         host(),
-        Arc::new(GateSleeper(open_gate())),
+        Arc::new(GateSleeper(gate)),
         &account("TOKEN-A"),
         "m1",
         language,
@@ -223,7 +232,9 @@ fn a_failed_request_is_an_error_with_a_sentence_not_an_empty_page() {
 #[test]
 fn a_download_waits_for_the_track_and_lists_the_titles_subtitles() {
     let s = server(hits(), "[]");
-    let vm = vm(&s.net, "Deutsch");
+    // Closed until the state in between has been read: on a busy machine the download was done before that.
+    let gate = Arc::new(common::Gate::default());
+    let vm = vm_behind(gate.clone(), &s.net, "Deutsch");
     vm.send(SubtitleSearchIntent::Search { language: None });
     wait_for("results", || {
         vm.part().phase == SubtitleSearchPhase::Results
@@ -241,6 +252,7 @@ fn a_download_waits_for_the_track_and_lists_the_titles_subtitles() {
             .collect::<Vec<_>>(),
         ["p_best"]
     );
+    gate.open();
     wait_for("done", || vm.part().phase == SubtitleSearchPhase::Done);
     let part = vm.part();
     assert_eq!(part.added, 1);

@@ -18,7 +18,7 @@ import org.json.JSONObject
  * this class keeps the records in SharedPreferences under the package's keys, turns the answers
  * into Compose state and hands the tones to `Theme` (the phone only, TV never calls `apply`).
  */
-class Looks(private val app: SwiftlyApplication) {
+class Looks(private val app: SwiftlyApplication, private val debug: Boolean = BuildConfig.DEBUG) {
     class Accent(val id: String, val main: Color, val light: Color, val quiet: Color, val on: Color, val warning: Color?) {
         fun tones() = Theme.Tones(main, light, quiet, on, warning ?: Theme.Tones(main, light, quiet, on).warning)
     }
@@ -78,6 +78,9 @@ class Looks(private val app: SwiftlyApplication) {
     class TvGiftStage(val lookId: String, val claiming: Boolean)
     /** TV: the buy page was opened from the looks page, so closing it without a purchase ends the preview. */
     var tvFromLooks = false
+
+    /** "Wer schaut?" is up: nobody is chosen yet. Nothing comes over the choice, and nothing is noted as seen before it (`GiftFlow.pickerOpen` on Apple). */
+    val pickerOpen = mutableStateOf(false)
 
     /** One big ask per session: the gift, what's new, the support sheet. */
     var askedThisSession = false
@@ -225,18 +228,28 @@ class Looks(private val app: SwiftlyApplication) {
     /** The look icon of the shown look as a thumbnail (the standard icon for the original). */
     fun tileIcon(look: LookInfo): AppIcons.Icon = AppIcons.forAlias(alias(look.iconName))
 
-    /** Puts the system icon on what is worn: the look's icon, or Standard when a look icon was set. */
+    /**
+     * Puts the system icon on what is worn: the look's icon, or Standard when a look icon was set. **Never while the app is in front**:
+     * the system closes a task whose launcher entry goes away, so the app vanished under the finger that had just chosen a look.
+     * [leftScreen] applies it once the app has been left ([IconSwitchMoment]).
+     */
     fun applyIcon(context: Context = app) {
         // The television has no alternative icons.
-        if (app.isTv) return
+        if (app.isTv || !iconMoment.free) return
         val wanted = alias(palette.value.iconName)
         if (wanted != null) AppIcons.set(context, wanted)
         else if (AppIcons.current(context).startsWith("Look")) AppIcons.set(context, "Standard")
     }
 
+    /** When the icon may change. */
+    val iconMoment = IconSwitchMoment()
+
+    /** The app has been left for the home screen or another app: what was chosen meanwhile reaches the launcher now. */
+    fun leftScreen() { if (iconMoment.free) applyIcon() }
+
     // MARK: Season, gift
 
-    private fun now(): Long {
+    internal fun now(): Long {
         if (!winterNow.value) return System.currentTimeMillis()
         val day = java.util.Calendar.getInstance()
         day.set(day.get(java.util.Calendar.YEAR), java.util.Calendar.DECEMBER, 24, 12, 0, 0)
@@ -244,16 +257,10 @@ class Looks(private val app: SwiftlyApplication) {
     }
 
     /**
-     * A build installed straight onto a device (debug, or not from the store): it may show the test rows below.
-     * Builds that come from the store never do.
+     * Our own debug build: only it may show the test rows below. The packages people get never do, wherever they come from (Google Play or
+     * GitHub); a day kept from an older version counts for nothing there.
      */
-    val testBuild: Boolean by lazy {
-        BuildConfig.DEBUG || runCatching {
-            val installer = if (android.os.Build.VERSION.SDK_INT >= 30) app.packageManager.getInstallSourceInfo(app.packageName).installingPackageName
-            else @Suppress("DEPRECATION") app.packageManager.getInstallerPackageName(app.packageName)
-            installer != "com.android.vending"
-        }.getOrDefault(false)
-    }
+    val testBuild: Boolean get() = debug
 
     /** "Winter jetzt" (test builds): the clock of the looks stands on 24 December. */
     val winterNow = mutableStateOf(testBuild && app.store.rememberValue(WINTER_NOW) == "1")

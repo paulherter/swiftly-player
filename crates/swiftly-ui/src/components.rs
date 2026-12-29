@@ -25,6 +25,24 @@ pub fn color(c: swiftly_design::Colour) -> Color {
     Color::new(c.r, c.g, c.b, c.a)
 }
 
+/// `SwiftlySpinner`: three quarters of a circle, 2 wide, turned by `turn` (0 to 1).
+pub fn turning_ring(turn: f32, side: f32, ink: Color) -> Node {
+    let from = (0.25 + turn).rem_euclid(1.0);
+    let to = from + 0.75;
+    let mut ring = Node::fixed(side, side);
+    for (from, to) in [(from, to.min(1.0)), (0.0, to - 1.0)] {
+        if to > from {
+            ring = ring.paint(Paint::Arc {
+                color: ink,
+                width: 2.0,
+                from,
+                to,
+            });
+        }
+    }
+    ring
+}
+
 /// A glass tint token (`glass.button` ...) as a render colour: its `#RRGGBB` with its alpha.
 pub fn glass_color(c: swiftly_design::look_generated::GlassColour) -> Color {
     let ch = |v: u8| f32::from(v) / 255.0;
@@ -585,7 +603,7 @@ pub fn toast_ms(text: &str) -> f64 {
 pub fn toast(cx: &Cx, text: &str, key: &str) -> Node {
     // `PartsTheme.toastText`.
     let style = swiftly_design::TextStyle {
-        size: 13.0,
+        size: swiftly_design::tokens_generated::desktop::TEXT_LABEL_TILE.size,
         weight: 500,
         tracking: 0.0,
         uppercase: false,

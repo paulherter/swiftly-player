@@ -24,6 +24,11 @@ public enum PlaybackTick {
     /// this, a copied 500 sat there, and there must be **one** source for the
     /// number. An immutable `Sendable` may leave the actor.
     public nonisolated static let tickLength: Duration = .milliseconds(500)
+    /// The core asks "Schaust du noch?" by stopping an episode on its last picture. That line is a question, not a notice:
+    /// it stands until the title moves again (play, a jump back, another episode).
+    public nonisolated static func asksToGoOn(running: Bool, position: Double, duration: Double) -> Bool {
+        !running && duration > 0 && position >= duration - 1
+    }
     /// How often the server learns the progress.
     public nonisolated static let reportSpacing: Double = 10
     /// The first progress report follows the start report after this long, so the server sees a real position

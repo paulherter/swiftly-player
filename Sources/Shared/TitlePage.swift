@@ -31,6 +31,49 @@ struct TitlePage: View {
 }
 
 #if os(iOS)
+/// **What `MainView` draws over its pages, once more over a page presented above them** (title cover, profile and
+/// watchlist): "Gemeinsam schauen" with its strip and messages, what a tile menu ordered, and "Server wechseln". Drawn by the root alone
+/// they stood unseen behind the presented page until it was closed (F-602, F-603).
+struct CoverFlows: ViewModifier {
+    let model: AppModel
+    /// The stand-in cover of the prewarm shows none of it.
+    var off = false
+    @Environment(TakeoverModel.self) private var takeover: TakeoverModel?
+    @State private var gemeinsam = SharedModel.shared
+
+    func body(content: Content) -> some View {
+        content
+            // As in `MainView`: while a card is up, only its rows are in the VoiceOver order.
+            .accessibilityHidden(!off && gemeinsam.pagesCardOpen)
+            .overlay {
+                if !off {
+                    ZStack {
+                        SharedFlows(takeover: takeover?.offerings ?? [],
+                                    continueWatching: { takeover?.continueHere = $0 })
+                        TileRequestLayer(model: model)
+                    }
+                }
+            }
+            .overlay(alignment: .topTrailing) { if !off { SwitchServerSheet(model: model) } }
+    }
+}
+
+/// The question behind "Server wechseln" on an offline page (`AppModel.switchServerAsked`), over the root and over every
+/// page presented above it (``CoverFlows``).
+// lint-components: allow (host of the package's sheet, no look of its own)
+struct SwitchServerSheet: View {
+    let model: AppModel
+
+    var body: some View {
+        SwiftlySheet(opened: Binding(get: { model.switchServerAsked }, set: { model.switchServerAsked = $0 }),
+                     title: String(localized: "Server wechseln"),
+                     actions: [
+            TitleAction(symbol: "rectangle.portrait.and.arrow.right",
+                        text: "Abmelden", cautionary: true) { model.signOut() },
+        ], note: "Du kannst dich jederzeit wieder anmelden.")
+    }
+}
+
 extension View {
     /// The cover a section's root stack opens titles in. It runs its own stack, so a season, an episode, a person or a
     /// similar title opens inside it as before; the player is presented from the topmost controller, so from here too.
@@ -54,7 +97,12 @@ extension TitlePage {
             TitlePage(model: model, item: title, prewarm: prewarm)
                 .targetPlace(model: model)
                 .onDisappear { if !prewarm { AppLog.writeOut("[Zoom] Seite verschwunden \(title.id)") } }
+                #if DEBUG || DEVLOG
+                .onAppear { if !prewarm { TurnReport.lockLine("Titel offen") } }
+                .onDisappear { if !prewarm { TurnReport.lockLine("Titel zu") } }
+                #endif
         }
+        .modifier(CoverFlows(model: model, off: prewarm))
         .environment(\.titleOpener, nil)
         // A title opened from a place sheet is its own page: no X of the sheet in its headers.
         .environment(\.placeClose, nil)
@@ -68,7 +116,12 @@ extension TitlePage {
         NavigationStack {
             SeerrDetailView(model: model, hit: hit)
                 .targetPlace(model: model)
+                #if DEBUG || DEVLOG
+                .onAppear { TurnReport.lockLine("Seerr-Titel offen") }
+                .onDisappear { TurnReport.lockLine("Seerr-Titel zu") }
+                #endif
         }
+        .modifier(CoverFlows(model: model))
         .environment(\.titleOpener, nil)
         .environment(\.placeClose, nil)
         .environment(\.closeOverColumn, false)

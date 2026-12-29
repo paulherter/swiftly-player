@@ -26,7 +26,7 @@ internal fun gridTileOf(t: Tile): GridTile {
     }
     // Year and runtime ride along for the hold menu's line (worded only when a tile is drawn, see `GridTileView`).
     return GridTile(t.id, t.title, t.facts.kind.orEmpty(), t.subtitle, t.image?.address, t.progress?.toDouble(), mark, count, null, t.rowKey,
-        year = t.facts.year, runTimeTicks = t.facts.runTimeTicks)
+        year = t.facts.year, runTimeTicks = t.facts.runTimeTicks, positionTicks = t.facts.positionTicks)
 }
 
 /** The page's three words for the core's load state. */

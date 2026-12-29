@@ -320,6 +320,7 @@ final class SettingsRowsFeed {
         put(\.watchlistShown, bool("merklisteAn") ?? true)
         put(\.alphabetShown, bool("alphabetAn") ?? true)
         put(\.watchersShown, bool("gesehenVonAn") ?? true)
+        put(\.swiftlyConnect, bool("swiftlyConnect") ?? true)
         put(\.audioLanguage, text("tonSprache") ?? "")
         put(\.subtitleLanguage, text("utSprache") ?? "")
         put(\.subtitleAutomatic, bool("utAuto") ?? automaticSubtitlesDefault())
@@ -360,7 +361,7 @@ final class SettingsRowsFeed {
         "leereSerienAusblenden": "rectangle.stack.badge.minus", "fehlendeFolgenAn": "rectangle.dashed",
         "folgenbildInListen": "photo",
         "sammlungenQuer": "rectangle.landscape.rotate",
-        "downloadsAn": "arrow.down.circle", "nurUeberWLAN": "wifi",
+        "downloadsAn": "arrow.down.circle", "swiftlyConnect": "laptopcomputer", "nurUeberWLAN": "wifi",
         "naechsteFolgeLaden": "play.square.stack", "downloadsSpeicher": "internaldrive",
         "eigeneHeader": "key", "seerr": "sparkle.magnifyingglass",
         "einstellungenSync": "arrow.triangle.2.circlepath", "loeschenSperren": "trash.slash",

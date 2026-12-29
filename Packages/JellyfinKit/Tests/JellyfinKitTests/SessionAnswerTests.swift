@@ -45,4 +45,41 @@ struct SessionAnswerTests {
         // A bare decoder cannot read the date: the old host's `try? JSONDecoder()` returned an empty list.
         #expect((try? JSONDecoder().decode([RemoteSession].self, from: answer.data)) == nil)
     }
+
+    /// Records the capabilities report.
+    final class ReportServer: URLProtocol, @unchecked Sendable {
+        nonisolated(unsafe) static var body = Data()
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for r: URLRequest) -> URLRequest { r }
+        override func startLoading() {
+            if let stream = request.httpBodyStream {
+                var bytes = [UInt8](repeating: 0, count: 4096)
+                stream.open()
+                let read = stream.read(&bytes, maxLength: bytes.count)
+                Self.body = Data(bytes.prefix(max(read, 0)))
+                stream.close()
+            } else {
+                Self.body = request.httpBody ?? Data()
+            }
+            let reply = HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+
+    /// Swiftly Connect off: the device takes no commands, and every other one skips it (`Takeover`, `PlayTargets`).
+    @Test("Swiftly Connect aus: das Gerät nimmt keine Befehle", arguments: [true, false])
+    func theReportSaysWhetherTheDeviceIsShown(connected: Bool) async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ReportServer.self]
+        let c = JellyfinClient(baseURL: URL(string: "https://tv.example.de")!, deviceID: "iphone",
+                               deviceName: "Prüfgerät", urlSession: URLSession(configuration: config))
+        await c.setSession(Session(accessToken: "tok", userID: "u1", userName: "T",
+                                   serverURL: URL(string: "https://tv.example.de")!))
+        try await c.reportCapabilities(connected: connected)
+        let sent = try #require(try JSONSerialization.jsonObject(with: ReportServer.body) as? [String: Any])
+        #expect(sent["SupportsMediaControl"] as? Bool == connected)
+        #expect((sent["SupportedCommands"] as? [String])?.contains("PlayState") == true)
+    }
 }

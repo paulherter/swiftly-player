@@ -1133,8 +1133,19 @@ impl ImageHub {
         h: f32,
         priority: Priority,
     ) -> (RemoteSlot, f32, f32) {
+        self.slot_fit_with(image, (w, h), priority, REVEAL_MS)
+    }
+
+    /// [`ImageHub::slot_fit`] whose fade-in lasts `fade_ms`.
+    pub fn slot_fit_with(
+        &self,
+        image: Option<&ImageRef>,
+        (w, h): (f32, f32),
+        priority: Priority,
+        fade_ms: f64,
+    ) -> (RemoteSlot, f32, f32) {
         let drawn = std::cell::Cell::new((w, h));
-        let slot = self.slot_inner(image, (w, h), priority, REVEAL_MS, true, Some(&drawn));
+        let slot = self.slot_inner(image, (w, h), priority, fade_ms, true, Some(&drawn));
         let (w, h) = drawn.get();
         (slot, w, h)
     }

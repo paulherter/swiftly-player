@@ -177,3 +177,44 @@ fn screens_read_sensibly() {
         unnamed.join("\n")
     );
 }
+
+/// F-597: the window's own buttons are in the tree of the whole window, once each, where they are drawn, and a screen
+/// reader's press on one asks the window for its action.
+#[test]
+fn the_window_buttons_are_in_the_tree_and_can_be_pressed() {
+    use swiftly_desktop::desk::{self, WinAction};
+    use swiftly_desktop::shell::Shell;
+    let os = 1.5;
+    let mut shell = Shell::new_suite((1920, 1200), os, Cx::deterministic(), Idiom::Desktop);
+    shell.resize((1920, 1200), os * desk::render_factor());
+    let has = |nodes: &[A11yNode]| nodes.iter().any(|n| n.label == "Minimieren");
+    assert!(!has(&shell.a11y_nodes().1), "no strip, no buttons");
+    shell.set_strip(true, os);
+    let _ = shell.frame(16.0);
+    let (title, nodes) = shell.a11y_nodes();
+    let built = a11y_bridge::build(title, &nodes, os * desk::render_factor());
+    let mut ids: Vec<u64> = built.update.nodes.iter().map(|(i, _)| i.0).collect();
+    let total = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), total, "duplicate node ids");
+    let mut now = 100.0;
+    for (name, action) in [
+        ("Minimieren", WinAction::Minimize),
+        ("Maximieren", WinAction::ToggleMaximize),
+        ("Schließen", WinAction::Close),
+    ] {
+        let mut found = nodes.iter().filter(|n| n.label == name);
+        let node = found.next().unwrap_or_else(|| panic!("no {name}"));
+        assert!(found.next().is_none(), "{name} once");
+        assert!(node.activatable && node.role == Role::Button);
+        let [x, y, w, h] = node.bounds.unwrap();
+        shell.tap_at((x + w / 2.0, y + h / 2.0), now);
+        assert_eq!(shell.take_window_action(), Some(action), "{name}");
+        now += 1000.0;
+    }
+    shell.set_window_state(true, true);
+    let _ = shell.frame(now);
+    let nodes = shell.a11y_nodes().1;
+    assert!(nodes.iter().any(|n| n.label == "Wiederherstellen"));
+}

@@ -111,6 +111,12 @@ impl SeerrHub {
         self.core.ensure().await
     }
 
+    /// Whether files may be deleted over this connection, asked while the caller goes on (`version` moves when it changed).
+    fn ask_behind(&self) {
+        let core = Arc::clone(&self.core);
+        tokio::spawn(async move { core.ask_deletes().await });
+    }
+
     pub(crate) async fn resolve_requests(&self, rows: &[RequestRow]) {
         self.core.resolve_requests(rows).await;
     }
@@ -190,23 +196,38 @@ impl SeerrHub {
             .collect()
     }
 
+    /// The media server of the account this hub belongs to, as the account is stored (`Swiftly` also for one recognised as
+    /// an Engine since). Call it with every new hub and when the kind changes: "Vom Server löschen" is offered next to a
+    /// Jellyfin, Emby or Plex server as ever, over a Swiftly Engine only when that says it deletes files.
+    pub fn set_media_server(&self, address: String, kind: swiftly_jellyfin::ServerKind) {
+        if let Some(c) = self.client() {
+            c.set_media_server(&address, kind);
+        }
+    }
+
     /// Reads who the account is, what it may do, its quota and the counts.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn refresh(&self) -> Result<SeerrHubInfo, CoreError> {
-        Ok(self.core.refresh().await)
+        let info = self.core.refresh().await;
+        self.ask_behind();
+        Ok(info)
     }
 
     /// The account is read (once, even when several screens ask at the same time) and the hub is usable. Does not read the
     /// counts: the screens that show them read them next to their own lists.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn ensure_available(&self) -> Result<bool, CoreError> {
-        Ok(self.core.ensure().await)
+        let ready = self.core.ensure().await;
+        self.ask_behind();
+        Ok(ready)
     }
 
     /// Reads only the counts (profile rows, home line); cheap enough for every Home appearance.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn refresh_counts(&self) -> Result<SeerrHubInfo, CoreError> {
-        Ok(self.core.refresh_counts().await)
+        let info = self.core.refresh_counts().await;
+        self.ask_behind();
+        Ok(info)
     }
 
     /// The version of the counts and rights; moves whenever one of them changes. Read it before `profile_entry`.
@@ -323,17 +344,9 @@ impl SeerrListsScreen {
         let order = RailId::order(&c.discover_sliders().await.unwrap_or_default());
         let hide = lock(self.hub.vm()).public().hide_available;
         lock(&self.discover).begin(order.clone(), hide);
-        let reads = order.iter().map(|id| async move {
-            let page = match id {
-                RailId::Trending => c.trending(1).await,
-                RailId::PopularMovies => c.popular_movies(1).await,
-                RailId::PopularTv => c.popular_tv(1).await,
-                RailId::UpcomingMovies => c.upcoming_movies(1).await,
-                RailId::UpcomingTv => c.upcoming_tv(1).await,
-                RailId::Recent => Err(AskError::NotFound),
-            };
-            (*id, page)
-        });
+        let reads = order
+            .iter()
+            .map(|id| async move { (*id, swiftly_vm::read_rail(c, *id).await) });
         for (id, page) in futures_util::future::join_all(reads).await {
             let page = if id == RailId::Recent {
                 self.recent_rail(c).await
@@ -460,8 +473,11 @@ impl SeerrListsScreen {
                 .map(|l| (l, info.counts.pending + info.counts.issues_open)),
         );
         if let Ok(rows) = mine {
-            self.hub.resolve_requests(&rows).await;
-            lock(&self.home).requests_loaded(rows);
+            swiftly_vm::in_background(self.hub.resolve_requests(&rows)).await;
+            let known = self.hub.core.known_arrivals(&rows);
+            let mut home = lock(&self.home);
+            home.set_known(known);
+            home.requests_loaded(rows);
         }
         let candidates = lock(&self.home).arrival_candidates();
         let mut found = Vec::new();
@@ -628,7 +644,7 @@ impl SeerrListsScreen {
         c: &Client,
     ) -> Result<swiftly_seerr::types::Page<TitleCard>, AskError> {
         let rows = c.recently_requested(12).await?;
-        self.hub.resolve_requests(&rows).await;
+        swiftly_vm::in_background(self.hub.resolve_requests(&rows)).await;
         Ok(recent_cards(rows, &lock(self.hub.titles())))
     }
 }

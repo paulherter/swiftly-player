@@ -63,7 +63,7 @@
       "type": "Consumable"
     },
     {
-      "displayPrice": "19.99",
+      "displayPrice": "49.99",
       "familyShareable": true,
       "internalID": "6824113010",
       "localizations": [
@@ -98,7 +98,7 @@
         {
           "adHocOffers": [],
           "codeOffers": [],
-          "displayPrice": "1.99",
+          "displayPrice": "2.99",
           "familyShareable": true,
           "groupNumber": 1,
           "internalID": "6824113020",
@@ -118,6 +118,33 @@
           "productID": "de.paulherter.swiftly.supporter.monthly",
           "recurringSubscriptionPeriod": "P1M",
           "referenceName": "Supporter monthly",
+          "subscriptionGroupID": "21F0A1B2",
+          "type": "RecurringSubscription",
+          "winbackOffers": []
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "19.99",
+          "familyShareable": true,
+          "groupNumber": 1,
+          "internalID": "6824113021",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Supporter, renews yearly.",
+              "displayName": "Supporter yearly",
+              "locale": "en_US"
+            },
+            {
+              "description": "Unterstützer, verlängert sich jährlich.",
+              "displayName": "Unterstützer jährlich",
+              "locale": "de"
+            }
+          ],
+          "productID": "de.paulherter.swiftly.supporter.yearly",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Supporter yearly",
           "subscriptionGroupID": "21F0A1B2",
           "type": "RecurringSubscription",
           "winbackOffers": []

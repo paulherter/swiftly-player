@@ -1244,7 +1244,12 @@ impl LoginScreen {
         self.sync();
     }
 
-    /// The X closed the whole profile place, once.
+    /// The settings window it stands in closes: the page goes with it.
+    pub(crate) fn leave(&mut self) {
+        self.closed = true;
+    }
+
+    /// The X closed the whole settings window, once.
     pub(crate) fn take_close_place(&mut self) -> bool {
         std::mem::take(&mut self.close_place)
     }
@@ -1708,10 +1713,10 @@ impl LoginScreen {
                 // The candidate window sits at the caret (inside the composition while one is open).
                 let caret = self.book.state(self.p.field).and_then(|s| {
                     let d = s.editor.display();
-                    let size = self.field_size();
+                    let style = self.field_style();
                     let layout = self.cx.text.borrow_mut().layout(
                         &d.text,
-                        &swiftly_text::TextStyle::new(size, 400),
+                        &style,
                         None,
                         None,
                         swiftly_text::Align::Start,
@@ -1734,13 +1739,18 @@ impl LoginScreen {
             area,
         }
     }
-    /// Type size of the focused field in this idiom (the Mac layout's rows are 14, television 28, the rest 15).
-    fn field_size(&self) -> f32 {
-        match crate::home::Form::of(self.ui.env().idiom) {
+    /// The type of the focused field in this idiom (the Mac layout's rows are 14, television 28, the rest 15; the code of
+    /// another device has its own), so a click and the input method find the caret where it is drawn.
+    fn field_style(&self) -> swiftly_text::TextStyle {
+        if self.p.field == Field::Share {
+            return login_mac::share_style();
+        }
+        let size = match crate::home::Form::of(self.ui.env().idiom) {
             crate::home::Form::Tv => 28.0,
             crate::home::Form::Desktop => login_mac::FIELD_SIZE,
             crate::home::Form::Touch => 15.0,
-        }
+        };
+        swiftly_text::TextStyle::new(size, 400)
     }
     /// Typed text.
     pub fn type_text(&mut self, s: &str) {
@@ -1859,8 +1869,7 @@ impl LoginScreen {
         let Some([tx, ..]) = self.ui.frame_of(swiftly_ui::field::CONTENT_KEY) else {
             return;
         };
-        let size = self.field_size();
-        let style = swiftly_text::TextStyle::new(size, 400);
+        let style = self.field_style();
         let layout = self.cx.text.borrow_mut().layout(
             &d.text,
             &style,

@@ -71,18 +71,29 @@ fn native(store: Arc<dyn SettingsStore>) -> Arc<dyn TypedKv> {
 }
 
 /// The host's settings with the Seerr session of this run laid over them: reads and writes of the session and its time stay
-/// in memory. The session's address book (`seerrServer`) is only read, the screens of this device keep their own.
+/// in memory. The session's address book (`seerrServer`) is only read, the screens of this device keep their own; a profile
+/// that still awaits it (before its first answer, or after a sign-out took it off this device) gets it, also over an address
+/// the automatic search found meanwhile.
 struct Overlay {
     under: Arc<dyn TypedKv>,
     session: String,
     time: String,
     owner: String,
+    /// The profile still awaits the address book ([`swiftly_vm::seerr_settings_gone`]).
+    regains: bool,
     held: Mutex<(Option<Value>, Option<Value>)>,
 }
 
 impl Overlay {
-    fn new(under: Arc<dyn TypedKv>, suffix: &str, seerr: &ProfileSyncSeerr) -> Self {
+    fn new(
+        under: Arc<dyn TypedKv>,
+        suffix: &str,
+        account_key: &str,
+        seerr: &ProfileSyncSeerr,
+    ) -> Self {
+        let mine = swiftly_vm::ProfileStore::new(Arc::clone(&under), suffix, account_key);
         Self {
+            regains: swiftly_vm::seerr_settings_gone(&mine),
             under,
             session: swiftly_vm::seerr_key(suffix),
             time: format!("seerrSyncTime{suffix}"),
@@ -115,6 +126,16 @@ impl Overlay {
         }
     }
 
+    /// Whether a person entered the address the device holds under `key`.
+    fn has_one_by_hand(&self, key: &str) -> bool {
+        let text = match self.under.get(key) {
+            Some(Value::Data(bytes)) => String::from_utf8(bytes).unwrap_or_default(),
+            Some(Value::Str(text)) => text,
+            _ => return false,
+        };
+        swiftly_vm::seerr_setting_is_by_hand("seerrServer", &text)
+    }
+
     /// `true` when `key` was one of the session's and is dealt with.
     fn keep(&self, key: &str, value: Option<Value>) -> bool {
         if key == self.session {
@@ -123,7 +144,9 @@ impl Overlay {
             self.held().1 = value;
         } else {
             // Everything else that names the Seerr server stays as the device has it.
-            return key.starts_with("seerrServer") || key == self.owner;
+            let book = key.starts_with("seerrServer")
+                && !(self.regains && value.is_some() && !self.has_one_by_hand(key));
+            return book || key == self.owner;
         }
         true
     }
@@ -221,7 +244,12 @@ impl ProfileSyncModel {
             &self.host,
             &self.account,
         )?;
-        let over = Arc::new(Overlay::new(Arc::clone(&self.store), &self.suffix, &seerr));
+        let over = Arc::new(Overlay::new(
+            Arc::clone(&self.store),
+            &self.suffix,
+            &self.account_key,
+            &seerr,
+        ));
         let store: Arc<dyn TypedKv> = Arc::clone(&over) as Arc<dyn TypedKv>;
         let ran = StoreSync::new(core, store, &self.suffix, &self.account_key)
             .in_place()
@@ -262,12 +290,15 @@ mod tests {
     #[test]
     fn the_seerr_session_never_reaches_the_settings() {
         let settings = Arc::new(Mem::default());
+        // A profile that has met its server's copy: only one that has not takes the address book.
+        let met = swiftly_vm::sync_keys::REMOTE;
+        settings.set(met, Value::Double(5.0)).unwrap();
         let under: Arc<dyn TypedKv> = Arc::clone(&settings) as Arc<dyn TypedKv>;
         let given = ProfileSyncSeerr {
             access: Some(r#"{"adresse":"https://a","keks":"one"}"#.into()),
             changed_ms: Some(5.0),
         };
-        let over: Arc<dyn TypedKv> = Arc::new(Overlay::new(under, "|srv", &given));
+        let over: Arc<dyn TypedKv> = Arc::new(Overlay::new(under, "|srv", "anna|srv", &given));
         // As a run sees it: through the profile's own store.
         let mine = swiftly_vm::ProfileStore::new(Arc::clone(&over), "|srv", "anna|srv");
         assert_eq!(
@@ -280,12 +311,52 @@ mod tests {
         };
         swiftly_vm::store_seerr(&mine, "|srv", Some(&other), 9.0);
         let _ = mine.set("seerrServer|srv", Value::Data(b"book".to_vec()));
-        assert_eq!(settings.keys(), Vec::<String>::new(), "nothing below");
+        assert_eq!(settings.keys(), vec![met.to_owned()], "nothing below");
         assert_eq!(mine.get("seerrSyncTime|srv"), Some(Value::Double(9000.0)));
         swiftly_vm::store_seerr(&mine, "|srv", None, 10.0);
         assert!(swiftly_vm::stored_seerr(&mine, "|srv").is_none());
         // Everything else goes through.
         let _ = mine.set("tonSprache", Value::Str("deu".into()));
-        assert_eq!(settings.keys(), vec!["tonSprache".to_owned()]);
+        assert_eq!(
+            settings.keys(),
+            vec![met.to_owned(), "tonSprache".to_owned()]
+        );
+    }
+
+    /// Before the first answer and after a sign-out took the address book, and only then, a run brings it. One a person entered here since stays, one
+    /// the automatic search found gives way.
+    #[test]
+    fn a_new_sign_in_gets_the_address_book_back() {
+        let book = |text: &str| Value::Data(text.as_bytes().to_vec());
+        let typed = r#"{"address":"https://mine.test","source":"typed"}"#;
+        let found = r#"{"address":"https://mine.test","source":"found"}"#;
+        for (server_time, here, expected) in [
+            (Some(-5.0), None, Some("theirs")),
+            (Some(-5.0), Some(typed), Some(typed)),
+            (Some(-5.0), Some(found), Some("theirs")),
+            (Some(5.0), Some(found), Some(found)),
+            (Some(5.0), None, None),
+            (None, None, Some("theirs")),
+            (None, Some(typed), Some(typed)),
+            (None, Some(found), Some("theirs")),
+            (Some(0.0), Some(found), Some("theirs")),
+        ] {
+            let settings = Arc::new(Mem::default());
+            if let Some(ms) = server_time {
+                let time = Value::Double(ms);
+                settings.set(swiftly_vm::sync_keys::REMOTE, time).unwrap();
+            }
+            if let Some(text) = here {
+                settings.set("seerrServer|srv", book(text)).unwrap();
+            }
+            let under: Arc<dyn TypedKv> = Arc::clone(&settings) as Arc<dyn TypedKv>;
+            let none = ProfileSyncSeerr {
+                access: None,
+                changed_ms: None,
+            };
+            let over = Overlay::new(under, "|srv", "anna|srv", &none);
+            over.set("seerrServer|srv", book("theirs")).unwrap();
+            assert_eq!(settings.get("seerrServer|srv"), expected.map(book));
+        }
     }
 }

@@ -37,7 +37,7 @@ import kotlinx.coroutines.delay
 internal enum class PlayerHold { NOTHING, LOADER, HINT }
 
 /** The core's `STALL_LOADER_SECONDS`: a plain jump lands within it, so the loader does not flicker on every jump. */
-private const val HOLD_LOADER_MS = 400L
+internal const val HOLD_LOADER_MS = 400L
 /** The core's `STALL_HINT_SECONDS`: only then does the message join the loader. */
 private const val HOLD_HINT_MS = 8_000L
 /** From the top of the loader to the message below it (iOS `Theme.stallHintGap`). */
@@ -94,10 +94,11 @@ internal fun PlayerHoldLayer(hold: PlayerHold, below: Dp) {
     }
 }
 
-/** Not an error but an intermediate state, so quiet and without a button. It goes by itself when the stream runs again (iOS `connectionHint`). */
+/** Not an error but an intermediate state, so quiet and without a button. It goes by itself when the stream runs again
+ * (`connectionHint` on iOS and tvOS). [Theme] has the TV's type on a TV; the spacings are the same in dp. */
 @Composable
-private fun ConnectionHint() {
-    Column(Modifier.testTag("player-hold-hint").clip(smoothRoundedShape(Theme.corner)).background(SwiftlyPending.scrimNotice.color)
+internal fun ConnectionHint(corner: Dp = Theme.corner) {
+    Column(Modifier.testTag("player-hold-hint").clip(smoothRoundedShape(corner)).background(SwiftlyPending.scrimNotice.color)
             .padding(horizontal = SwiftlyTokens.Spacing.xl.dp, vertical = SwiftlyTokens.Spacing.rowPadH.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.railTitle.dp)) {
         Text(translated("Verbindung unterbrochen"), style = Theme.listTitle.copy(textAlign = TextAlign.Center), color = Theme.font)

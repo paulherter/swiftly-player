@@ -47,6 +47,7 @@ class MovedServerTest {
         "utSpracheParked|u1|$from" to "de", "utSpracheParked|u2|$from" to "en",
         "seerrModusParked|$old|u1|$from" to "auto", "seerrModusParked|$old|u2|$from" to "auto",
         seerrSessionTimeSlot(old, "Name u1") to "5", seerrSessionTimeSlot(old, "Name u2") to "6",
+        "seerrOwnAccount|$old|name u1" to "true",
         "tonSprache" to "de", "bibliothekenAus|https://elsewhere.example.de" to "[9]",
     )
 
@@ -79,6 +80,8 @@ class MovedServerTest {
         assertEquals("1", app.map["profileSlotsBegun|$to|u1|$to"])
         assertEquals("auto", app.map["seerrModusParked|$to|u1|$to"])
         assertEquals("5", app.map[seerrSessionTimeSlot(to, "Name u1")])
+        assertEquals("true", app.map[seerrOwnAccountSlot(to, "Name u1")])
+        assertNull(app.map[seerrOwnAccountSlot(old, "Name u1")])
         assertEquals("session", vault[seerrSessionSlot(to, "Name u1")])
         assertEquals("word", vault[seerrPasswordSlot(to, "Name u1")])
         assertNull(vault[seerrPasswordSlot(old, "Name u1")])

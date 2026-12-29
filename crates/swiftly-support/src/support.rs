@@ -153,8 +153,10 @@ impl SupportPromptHistory {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SupportPlan {
-    /// Auto-renewable subscription.
+    /// Auto-renewable subscription, one month.
     Monthly,
+    /// Auto-renewable subscription, one year.
+    Yearly,
     /// Bought once.
     Lifetime,
     /// A tip.
@@ -163,12 +165,13 @@ pub enum SupportPlan {
 
 impl SupportPlan {
     /// Every plan.
-    pub const ALL: [SupportPlan; 3] = [Self::Monthly, Self::Lifetime, Self::Tip];
+    pub const ALL: [SupportPlan; 4] = [Self::Monthly, Self::Yearly, Self::Lifetime, Self::Tip];
 
     /// The stored word.
     pub fn raw(self) -> &'static str {
         match self {
             Self::Monthly => "monthly",
+            Self::Yearly => "yearly",
             Self::Lifetime => "lifetime",
             Self::Tip => "tip",
         }

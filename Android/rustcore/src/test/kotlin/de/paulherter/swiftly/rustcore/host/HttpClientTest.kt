@@ -47,13 +47,44 @@ class HttpClientTest {
         timeout: ULong? = null,
     ) = NetRequest(method, base + path, listOf(NetHeader("X-Emby-Token", "geheim"), NetHeader("Accept", "application/json")), body, timeout)
 
-    @Test fun getFollowsRedirectsAndReportsFinalAddress() = runBlocking {
-        val r = client.send(req("/hop"))
-        assertEquals(200.toUShort(), r.status)
+    /** The core leads the way (`swiftly_net::follow`): whatever the request says, every 3xx is the answer and nothing goes out twice. */
+    @Test fun aRedirectIsTheAnswerAndIsNeverFollowed() = runBlocking {
+        for ((path, method, status) in listOf(Triple("/hop", NetMethod.GET, 302), Triple("/post303", NetMethod.POST, 303), Triple("/post307", NetMethod.POST, 307),
+            Triple("/post307", NetMethod.PUT, 307), Triple("/post307", NetMethod.PATCH, 307))) {
+            for (told in listOf(false, true)) {
+                seen.clear()
+                val r = client.send(req(path, method, if (method == NetMethod.GET) null else "{}".toByteArray()).copy(noRedirects = told))
+                assertEquals(status.toUShort(), r.status)
+                assertEquals(base + path, r.url)
+                assertTrue(r.headers.any { it.name.equals("Location", true) && it.value == "/final" })
+                assertEquals(1, seen.size)
+            }
+        }
+    }
+
+    @Test fun anAnswerNamesItsAddressAndHeaders() = runBlocking {
+        val r = client.send(req("/final"))
         assertEquals("ok", String(r.body))
         assertEquals("$base/final", r.url)
         assertTrue(r.headers.any { it.name == "X-Test" && it.value == "1" })
-        assertEquals("geheim", seen.last().second["x-emby-token"]) // same origin keeps the token
+        assertEquals("geheim", seen.last().second["x-emby-token"])
+    }
+
+    /** The own headers go to the own server only, and to nobody once the way led over another one. */
+    @Test fun afterAnotherServerNothingOfTheUsersOwnIsAdded() = runBlocking {
+        val gate = AndroidHttpClient(prepare = { _, headers -> headers += NetHeader("X-Gate", "made-up") })
+        gate.send(req("/final"))
+        assertEquals("made-up", seen.last().second["x-gate"])
+        for (method in listOf(NetMethod.GET, NetMethod.PATCH)) {
+            gate.send(req("/final", method).copy(noOwnHeaders = true))
+            assertNull(seen.last().second["x-gate"])
+        }
+    }
+
+    @Test fun theLogLineLeavesTheSignInOut() {
+        val address = "http://192.0.2.1/in?api_key=made-up-token"
+        val line = AndroidHttpClient.failed(NetMethod.GET, address, java.io.IOException("no answer from $address"))
+        assertEquals("[Http] GET http://192.0.2.1/in failed: java.io.IOException: no answer from http://192.0.2.1/in", line)
     }
 
     @Test fun patchGoesOutAsRealPatchWithBodyAndHeaders() = runBlocking {
@@ -62,25 +93,6 @@ class HttpClientTest {
         assertEquals("PATCH /patch-me", seen.last().first)
         assertEquals("geheim", seen.last().second["x-emby-token"])
         assertEquals("""{"a":1}""", server.takeRequest().body.readUtf8())
-    }
-
-    @Test fun postAfter303BecomesGetWithoutBody() = runBlocking {
-        client.send(req("/post303", NetMethod.POST, "{}".toByteArray()))
-        assertEquals("GET /final", seen.last().first)
-    }
-
-    @Test fun keepMethodReturnsTheRedirectInsteadOfTurningPostIntoGet() = runBlocking {
-        val before = seen.size
-        val r = client.send(req("/post303", NetMethod.POST, "{}".toByteArray()).copy(keepMethod = true))
-        assertEquals(303.toUShort(), r.status)
-        assertEquals(before + 1, seen.size) // no second request
-    }
-
-    @Test fun withoutRedirectsA307IsTheResultToo() = runBlocking {
-        val before = seen.size
-        val r = client.send(req("/post307", NetMethod.POST, "{}".toByteArray()).copy(noRedirects = true))
-        assertEquals(307.toUShort(), r.status)
-        assertEquals(before + 1, seen.size) // the content was sent once
     }
 
     @Test fun errorStatusIsAnAnswerNotAFailure() = runBlocking {
@@ -98,46 +110,10 @@ class HttpClientTest {
         try { client.send(req("/")); fail() } catch (e: HttpFailure.Network) { assertEquals(-1004, e.code) }
     }
 
-    @Test fun contentStaysOnHttps() {
-        val secure = URL("https://a.de/x"); val plain = URL("http://a.de/x")
-        assertTrue(AndroidHttpClient.contentLeavesHttps(true, secure, plain))
-        assertTrue(!AndroidHttpClient.contentLeavesHttps(false, secure, plain))
-        assertTrue(!AndroidHttpClient.contentLeavesHttps(true, secure, secure))
-        assertTrue(!AndroidHttpClient.contentLeavesHttps(true, plain, plain))
-        assertTrue(!AndroidHttpClient.contentLeavesHttps(true, plain, secure))
-    }
-
-    /** The whole call: https answers 307 to http. With content the 307 is the result, a GET without content follows. */
-    @Test fun a307FromHttpsToHttpDoesNotCarryContent() = runBlocking {
-        val opened = mutableListOf<String>()
-        val sent = java.io.ByteArrayOutputStream()
-        val two = AndroidHttpClient(openConnection = { url ->
-            opened += url.toString()
-            object : java.net.HttpURLConnection(url) {
-                override fun connect() {}
-                override fun disconnect() {}
-                override fun usingProxy() = false
-                override fun getOutputStream() = sent
-                override fun getInputStream() = java.io.ByteArrayInputStream(ByteArray(0))
-                override fun getResponseCode() = if (url.protocol == "https") 307 else 200
-                override fun getHeaderField(name: String?) =
-                    if (name == "Location" && url.protocol == "https") "http://a.test/in" else null
-            }
-        })
-        val post = two.send(NetRequest(NetMethod.POST, "https://a.test/in", emptyList(), "made-up".toByteArray(), null))
-        assertEquals(307.toUShort(), post.status)
-        assertEquals(listOf("https://a.test/in"), opened)
-        assertEquals("made-up", sent.toString())
-        opened.clear()
-        val get = two.send(NetRequest(NetMethod.GET, "https://a.test/in", emptyList(), null, null))
-        assertEquals(200.toUShort(), get.status)
-        assertEquals(listOf("https://a.test/in", "http://a.test/in"), opened)
-    }
-
     @Test fun originRule() {
-        assertTrue(AndroidHttpClient.sameOrigin(URL("https://a.de/x"), URL("https://a.de:443/y")))
-        assertTrue(!AndroidHttpClient.sameOrigin(URL("https://a.de/x"), URL("http://a.de/x")))
-        assertTrue(!AndroidHttpClient.sameOrigin(URL("https://a.de/x"), URL("https://b.de/x")))
+        assertTrue(RedirectWay.sameServer(URL("https://a.de/x"), URL("https://a.de:443/y")))
+        assertTrue(!RedirectWay.sameServer(URL("https://a.de/x"), URL("http://a.de/x")))
+        assertTrue(!RedirectWay.sameServer(URL("https://a.de/x"), URL("https://b.de/x")))
     }
 
     @Test fun certificateErrorsCarryAReasonCode() {

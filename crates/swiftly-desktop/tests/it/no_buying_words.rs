@@ -1,6 +1,24 @@
 //! Windows and Linux sell nothing: no page names a way to buy or to become a supporter, and nothing opens the supporter page.
-//! Whoever has a key enters it under "Unterstützer-Schlüssel".
+//! Whoever has a key enters it under "Unterstützer-Schlüssel". The page for the phone's code is in the modules that `lib.rs`
+//! declares under the switch `share`; no build has them before that switch is on.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+/// The modules only a build with the switch `share` has, as `lib.rs` declares them.
+fn switched_off(src: &std::path::Path) -> Vec<String> {
+    let lib = std::fs::read_to_string(src.join("lib.rs")).unwrap();
+    let mut lines = lib.lines();
+    let mut out = Vec::new();
+    while let Some(line) = lines.next() {
+        if line == "#[cfg(feature = \"share\")]"
+            && let Some(name) = lines
+                .next()
+                .and_then(|l| l.trim_start_matches("pub ").strip_prefix("mod "))
+        {
+            out.push(format!("{}.rs", name.trim_end_matches(';')));
+        }
+    }
+    out
+}
 
 /// Every Rust file of the app, without its own unit tests.
 fn sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
@@ -18,11 +36,18 @@ fn sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
 
 #[test]
 fn no_page_offers_to_buy_or_to_become_a_supporter() {
-    let mut files = Vec::new();
-    sources(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let off = switched_off(&src);
+    assert!(
+        off.iter().all(|f| f.starts_with("share_")) && !off.is_empty(),
+        "{off:?}"
     );
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    files.retain(|(path, _)| {
+        !off.iter()
+            .any(|f| std::path::Path::new(path) == src.join(f))
+    });
     assert!(files.len() > 50, "the sources were read: {}", files.len());
     let found: Vec<String> = files
         .iter()

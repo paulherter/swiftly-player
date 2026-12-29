@@ -49,7 +49,7 @@ pub enum Platform {
 
 /// The switches of the group "Funktionen", in the order every list shows them: the settings sections (iPhone, iPad, Mac)
 /// and the profile page of the tree. Downloads stands first, the one switch most people look for.
-pub const FEATURES_ORDER: [&str; 2] = ["downloadsAn", "liveAktiv"];
+pub const FEATURES_ORDER: [&str; 3] = ["downloadsAn", "liveAktiv", "swiftlyConnect"];
 
 /// Puts the rows of "Funktionen" into [`FEATURES_ORDER`]; a row it does not name stays behind them.
 pub(crate) fn sort_features<R>(rows: &mut [R], key: impl Fn(&R) -> &str) {
@@ -119,6 +119,9 @@ pub struct SettingsContext {
     /// leaves this off: a setting that does nothing is not offered. Apple, Android and the Rust desktop (mpv) read it;
     /// the desktop demo plays nothing real and leaves it off.
     pub buffer_level_honoured: bool,
+    /// The buffer level also has "Sehr schlechte Verbindung": Android phone, tablet and TV, as in 1.1.1. Apple and the
+    /// desktop have two levels.
+    pub very_bad_buffer_offered: bool,
     /// The title page can draw the title as its logo (`titelAlsLogo`). A host whose title page has no logo picture
     /// leaves this off: the Rust desktop does not draw one yet.
     pub title_logo_honoured: bool,
@@ -170,6 +173,7 @@ impl Default for SettingsContext {
             account_next_auto: None,
             server_rows: false,
             buffer_level_honoured: true,
+            very_bad_buffer_offered: false,
             title_logo_honoured: true,
             discord_presence: false,
             ui_scale_offered: false,
@@ -189,6 +193,30 @@ pub struct ChoiceOption {
     pub value: String,
     /// Display text.
     pub label: String,
+}
+
+/// The buffer levels to pick from. With the third level offered, the names are those of the Android apps. A stored third
+/// level stays on the list everywhere: every player follows it, so the row must not name another one.
+pub(crate) fn buffer_options(
+    translator: &Translator,
+    very_bad_offered: bool,
+    current: BufferLevel,
+) -> Vec<ChoiceOption> {
+    let three = very_bad_offered || current == BufferLevel::VeryBad;
+    BufferLevel::ALL
+        .iter()
+        .filter(|l| three || **l != BufferLevel::VeryBad)
+        .map(|l| ChoiceOption {
+            value: l.raw().to_owned(),
+            label: match l {
+                // The buffer level reads the package wording in Swift ("Обычная" in Russian).
+                BufferLevel::Normal => translator.t_package("Normal"),
+                BufferLevel::Bad if three => translator.t_package("Schlechte Verbindung"),
+                BufferLevel::Bad => translator.t("Schlecht"),
+                BufferLevel::VeryBad => translator.t_package("Sehr schlechte Verbindung"),
+            },
+        })
+        .collect()
 }
 
 /// What a row does.
@@ -1550,24 +1578,12 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         // Only where the engine reads the level (`buffer_level_honoured`).
         if c.buffer_level_honoured {
             let level = self.settings.buffer_level();
-            quality.push(
-                self.choice(
-                    "pufferstufe",
-                    "Puffer",
-                    BufferLevel::ALL
-                        .iter()
-                        .map(|l| ChoiceOption {
-                            value: l.raw().to_owned(),
-                            label: match l {
-                                // The buffer level reads the package wording in Swift ("Обычная" in Russian).
-                                BufferLevel::Normal => self.translator.t_package("Normal"),
-                                BufferLevel::Bad => self.t("Schlecht"),
-                            },
-                        })
-                        .collect(),
-                    level.raw(),
-                ),
-            );
+            quality.push(self.choice(
+                "pufferstufe",
+                "Puffer",
+                buffer_options(&self.translator, c.very_bad_buffer_offered, level),
+                level.raw(),
+            ));
         }
         if tv {
             quality.push(self.switch(
@@ -1895,6 +1911,15 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             None,
             self.get(&keys::LIVE_AKTIV),
         )];
+        // Only Jellyfin tells one device about another, like the settings sync.
+        if c.capabilities.settings_sync {
+            features.push(self.switch(
+                "swiftlyConnect",
+                "Swiftly Connect",
+                None,
+                self.get(&keys::SWIFTLY_CONNECT),
+            ));
+        }
         if c.capabilities.downloads {
             let on = self.get(&keys::DOWNLOADS_AN);
             let mut rows = vec![self.switch("downloadsAn", "Downloads", None, on)];
@@ -2055,6 +2080,7 @@ fn bool_key(name: &str) -> Option<&'static Key<bool>> {
         "gesehenVonAn" => &keys::GESEHEN_VON_AN,
         "neuGetrennt" => &keys::NEU_GETRENNT,
         "liveAktiv" => &keys::LIVE_AKTIV,
+        "swiftlyConnect" => &keys::SWIFTLY_CONNECT,
         "startLive" => &keys::START_LIVE,
         "naechsteWiederschauen" => &keys::NAECHSTE_WIEDERSCHAUEN,
         "seerrArrivalHint" => &keys::SEERR_ARRIVAL_HINT,
@@ -2544,6 +2570,16 @@ mod tests {
         set("quality", "auto").unwrap();
         assert_eq!(store.get_int("bitratenGrenze|https://a:8096"), Some(0));
         assert_eq!(set("quality", "7"), Err(Rejected::InvalidValue));
+        // F-593: the values of 1.1.1 above 20 Mbit/s and with 30 and 60 s.
+        for limit in [40_i64, 80] {
+            set("quality", &limit.to_string()).unwrap();
+            assert_eq!(store.get_int("bitratenGrenze|https://a:8096"), Some(limit));
+        }
+        for (pair, back, forward) in [("10/30", 10, 30), ("30/30", 30, 30), ("60/60", 60, 60)] {
+            set("skip", pair).unwrap();
+            assert_eq!(store.get_int("zurueckSek"), Some(back));
+            assert_eq!(store.get_int("vorSek"), Some(forward));
+        }
         set("skip", "15/15").unwrap();
         assert_eq!(store.get_int("zurueckSek"), Some(15));
         assert_eq!(store.get_int("vorSek"), Some(15));
@@ -3048,6 +3084,60 @@ mod tests {
             assert_eq!(selected, "normal", "{platform:?}");
             assert_eq!(options.len(), 2);
         }
+    }
+
+    /// F-594: 1.1.1 on Android had a third level, the other hosts two.
+    #[test]
+    fn very_bad_buffer_level_only_where_1_1_1_had_it() {
+        let set = |vm: &SettingsVm<Mem>, value: &str| {
+            vm.send(SettingsIntent::SetChoice {
+                key: "pufferstufe".into(),
+                value: value.into(),
+            })
+        };
+        let labels = |vm: &SettingsVm<Mem>| -> (String, Vec<String>) {
+            let RowControl::Choice { shown, options, .. } = row(vm, "pufferstufe").unwrap().control
+            else {
+                panic!("the buffer row is a choice");
+            };
+            (shown, options.into_iter().map(|o| o.label).collect())
+        };
+        let three = [
+            "Normal",
+            "Schlechte Verbindung",
+            "Sehr schlechte Verbindung",
+        ];
+        for platform in [Platform::Phone, Platform::Tablet, Platform::Tv] {
+            let (vm, _, store) = vm_with(SettingsContext {
+                platform,
+                very_bad_buffer_offered: true,
+                ..Default::default()
+            });
+            assert_eq!(labels(&vm).1, three, "{platform:?}");
+            set(&vm, "sehrSchlecht").unwrap();
+            assert_eq!(
+                store.get_string("pufferstufe").as_deref(),
+                Some("sehrSchlecht")
+            );
+            assert_eq!(labels(&vm).0, "Sehr schlechte Verbindung", "{platform:?}");
+        }
+        let (vm, _, store) = vm_with(SettingsContext::default());
+        assert_eq!(set(&vm, "sehrSchlecht"), Err(Rejected::InvalidValue));
+        assert_eq!(labels(&vm).1, ["Normal", "Schlecht"]);
+        // Stored anyway: the player follows it, so the row says so instead of "Normal".
+        store
+            .set(
+                "pufferstufe",
+                swiftly_settings::Value::Str("sehrSchlecht".into()),
+            )
+            .unwrap();
+        let vm = SettingsVm::new(
+            Mem(Arc::clone(&store)),
+            Locale::parse("de"),
+            SettingsContext::default(),
+            |_| {},
+        );
+        assert_eq!(labels(&vm).0, "Sehr schlechte Verbindung");
     }
 
     #[test]

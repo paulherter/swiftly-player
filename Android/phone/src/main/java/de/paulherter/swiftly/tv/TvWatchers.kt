@@ -84,7 +84,7 @@ private fun TvWatcherPicture(w: Watcher, focus: Boolean) {
             val stroke = Stroke(line, cap = StrokeCap.Round)
             val box = Size(size.width - line, size.height - line)
             val at = Offset(line / 2, line / 2)
-            drawArc(Color.White.copy(alpha = 0.18f), 0f, 360f, false, at, box, style = stroke)
+            drawArc(SwiftlyTokens.Colors.ringProgress.color, 0f, 360f, false, at, box, style = stroke)
             if (w.ring > 0f) drawArc(accent, -90f, 360f * w.ring, false, at, box, style = stroke)
         }
     }

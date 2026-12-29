@@ -445,13 +445,8 @@ impl AccountsModel {
                 all.set(rest, kind);
                 let text = swiftly_l10n::error_text::account_change_not_saved(&self.translator);
                 self.keep(before, all, text)?;
-                if let Some(cache) = &self.host.cache {
-                    cache
-                        .entity_cache()
-                        .drop_scope(&swiftly_cache::Scope(key.to_owned()));
-                    if let Some(own) = own {
-                        cache.drop_account(&own);
-                    }
+                if let Some((cache, own)) = self.host.cache.as_ref().zip(own) {
+                    cache.signed_out(&own, key);
                 }
             }
             Ok(all
@@ -537,6 +532,7 @@ impl AccountsModel {
     /// Saves an account (with its Plex block, if any) and makes it the active one.
     pub(crate) fn adopt_account(&self, account: Account) -> SignedIn {
         let reference = account_ref(&account, &self.device_id);
+        let key = account.account_key();
         let outcome = self.with_bundles(|all| {
             // The vault may have opened since the accounts could not be read.
             if all.any_unreadable() {
@@ -544,6 +540,10 @@ impl AccountsModel {
             }
             let outcome = add_account(all, account);
             save_bundles(&self.secrets, all);
+            // Under the lock a sign-out closes it with, and after the account is stored.
+            if let Some(cache) = &self.host.cache {
+                cache.signed_in(&reference.base_url, &reference.user_id, &key);
+            }
             outcome
         });
         SignedIn {
@@ -723,6 +723,20 @@ impl AccountsModel {
         crate::seerr_stray::clear(names, &*self.host.store, || {
             self.reload();
             self.with_bundles(|all| swiftly_vm::seerr_password_owners(all))
+        })
+    }
+
+    /// Keeps what Seerr answered to those who are signed in here (or wait to sign in again and still have their session) and
+    /// deletes the answers of everybody else (`swiftly_vm::SeerrStash::keep_only`). Call it after a sign-out, once the
+    /// account's Seerr session has left the secure store, and a moment after every start: that also takes what an earlier
+    /// version left. `false`: the names, a session or the accounts cannot be read now, and everything stays.
+    pub fn keep_seerr_answers(
+        &self,
+        names: Arc<dyn crate::seerr_stray::SeerrPasswordNames>,
+    ) -> bool {
+        crate::seerr_stray::keep_answers(self.host.cache.as_ref(), &*names, &self.secrets, || {
+            self.reload();
+            Some(self.with_bundles(|all| all.clone()))
         })
     }
 
@@ -1167,9 +1181,18 @@ mod tests {
 
     #[derive(Default)]
     struct Secrets(Mutex<HashMap<String, String>>);
+    impl Secrets {
+        /// An entry with this value is there and cannot be read.
+        const LOCKED: &str = "locked";
+    }
     impl SecretStore for Secrets {
         fn get(&self, name: String) -> Result<Option<String>, crate::stores::SecretError> {
-            Ok(self.0.lock().unwrap().get(&name).cloned())
+            match self.0.lock().unwrap().get(&name).cloned() {
+                Some(value) if value == Self::LOCKED => {
+                    Err(crate::stores::SecretError::Unreadable { detail: value })
+                }
+                value => Ok(value),
+            }
         }
         fn set(&self, name: String, value: String) -> Result<(), crate::stores::SecretError> {
             self.0.lock().unwrap().insert(name, value);
@@ -1211,6 +1234,14 @@ mod tests {
         secrets: Arc<impl SecretStore + 'static>,
         http: Arc<impl HttpClient + 'static>,
     ) -> Arc<AccountsModel> {
+        model_with(secrets, http, None)
+    }
+
+    fn model_with(
+        secrets: Arc<impl SecretStore + 'static>,
+        http: Arc<impl HttpClient + 'static>,
+        cache: Option<swiftly_vm::ViewCache>,
+    ) -> Arc<AccountsModel> {
         let host = Host {
             spawner: Arc::new(Spawn),
             clock: Arc::new(SystemClock),
@@ -1219,7 +1250,7 @@ mod tests {
             device_name: "test".into(),
             client_version: "1".into(),
             zone: swiftly_vm::utc_zone(),
-            cache: None,
+            cache,
         };
         AccountsModel::build(secrets, ForeignTransport(http), host, "dev".into(), "en")
     }
@@ -1275,6 +1306,158 @@ mod tests {
             *names.0.lock().unwrap(),
             [swiftly_seerr::password_slot(replica::HOME, "paul")]
         );
+    }
+
+    /// The slots of the Seerr sessions in the vault, as a host lists them.
+    struct Slots(Arc<Secrets>);
+    impl crate::seerr_stray::SeerrPasswordNames for Slots {
+        fn names(&self) -> Option<Vec<String>> {
+            Some(self.0.0.lock().unwrap().keys().cloned().collect())
+        }
+        fn remove(&self, _: String) -> bool {
+            true
+        }
+    }
+
+    /// A device with two people, each with a session at one Seerr and an answer of it, and one of somebody an earlier version
+    /// signed out.
+    struct Device {
+        vault: Arc<Secrets>,
+        cache: swiftly_vm::ViewCache,
+        model: Arc<AccountsModel>,
+        keys: [String; 2],
+    }
+    impl Device {
+        async fn new(http: Arc<impl HttpClient + 'static>) -> Self {
+            let vault = Arc::new(Secrets::default());
+            let cache = swiftly_vm::ViewCache::new(
+                swiftly_cache::EntityCache::in_memory(swiftly_cache::CacheConfig::default())
+                    .unwrap(),
+            );
+            let model = model_with(Arc::clone(&vault), http, Some(cache.clone()));
+            let (first, second) = signed_in_pair(&model).await;
+            let device = Self {
+                vault,
+                cache,
+                model,
+                keys: [first, second],
+            };
+            for who in ["paul", "anna"] {
+                let access = format!(r#"{{"adresse":"https://s.test","keks":"sid={who}"}}"#);
+                device.vault.set(Self::slot(who), access).unwrap();
+            }
+            for who in ["paul", "anna", "gone"] {
+                device.stash(who).put("movie/9", b"{}");
+            }
+            device
+        }
+        fn slot(who: &str) -> String {
+            swiftly_seerr::session_slot("https://media.test", who)
+        }
+        fn stash(&self, who: &str) -> Arc<dyn swiftly_seerr::BodyStash> {
+            swiftly_vm::SeerrStash::for_connection(
+                self.cache.clone(),
+                "https://s.test",
+                &format!("sid={who}"),
+            )
+        }
+        fn has(&self, who: &str) -> bool {
+            self.stash(who).get("movie/9").is_some()
+        }
+        fn sweep(&self) -> bool {
+            self.model
+                .keep_seerr_answers(Arc::new(Slots(Arc::clone(&self.vault))))
+        }
+        /// What a host does: the account, its session, then the rule.
+        fn sign_out(&self, n: usize, who: &str) {
+            self.model
+                .remove_and_sign_off_later(self.keys[n].clone())
+                .unwrap();
+            self.vault.remove(Self::slot(who)).unwrap();
+            assert!(self.sweep());
+        }
+    }
+
+    /// One of two takes only their own answers, also with a server that never says a word, and one that comes late stays out; the
+    /// last one leaves none.
+    #[tokio::test]
+    async fn a_sign_out_takes_the_seerr_answers_of_that_person_only() {
+        let device = Device::new(Arc::new(Hangs)).await;
+        let on_its_way = device.stash("paul");
+        device.sign_out(0, "paul");
+        assert_eq!((device.has("paul"), device.has("anna")), (false, true));
+        on_its_way.put("movie/9", b"{}");
+        assert!(!device.has("paul"), "late");
+        let on_its_way = device.stash("anna");
+        device.sign_out(1, "anna");
+        on_its_way.put("movie/9", b"{}");
+        assert!(!device.has("anna"));
+        assert_eq!(
+            device.cache.entity_cache().drop_scopes_from(""),
+            0,
+            "nothing"
+        );
+    }
+
+    /// The start takes what an earlier version left. A refused account is no sign-out: its session waits in the vault, and so do
+    /// its answers.
+    #[tokio::test]
+    async fn the_start_takes_leftovers_and_a_refused_account_keeps_its_answers() {
+        let device = Device::new(Arc::new(Servers)).await;
+        assert!(device.has("gone"), "premise");
+        device
+            .model
+            .remove_and_sign_off_later(device.keys[0].clone())
+            .unwrap();
+        assert!(device.sweep());
+        assert_eq!(
+            ["paul", "anna", "gone"].map(|who| device.has(who)),
+            [true, true, false]
+        );
+    }
+
+    /// While the accounts cannot be read nobody knows whose the answers are: all of them stay, also a stranger's, until they can.
+    #[tokio::test]
+    async fn accounts_that_cannot_be_read_keep_every_seerr_answer() {
+        let device = Device::new(Arc::new(Servers)).await;
+        let open = device.vault.0.lock().unwrap().clone();
+        for (name, value) in device.vault.0.lock().unwrap().iter_mut() {
+            if !name.starts_with("seerr|") {
+                *value = Secrets::LOCKED.to_owned();
+            }
+        }
+        assert!(!device.sweep());
+        let everybody = ["paul", "anna", "gone"];
+        assert_eq!(everybody.map(|who| device.has(who)), [true; 3]);
+        *device.vault.0.lock().unwrap() = open;
+        assert!(device.sweep());
+        assert_eq!(
+            everybody.map(|who| device.has(who)),
+            [true, true, false],
+            "read again"
+        );
+    }
+
+    /// What a page of the account loads after the sign-out is not kept; what the next sign-in loads is.
+    #[tokio::test]
+    async fn an_account_that_signed_out_gets_nothing_stored_until_it_is_back() {
+        let device = Device::new(Arc::new(Servers)).await;
+        let account = device
+            .model
+            .account_by_key(&device.keys[0])
+            .expect("signed in");
+        let scope = swiftly_vm::ViewCache::scope(&account);
+        let store = || {
+            let cache = device.cache.entity_cache();
+            let row = ("film".to_owned(), b"{}".to_vec());
+            let _ = cache.put_entities(&cache.ticket(&scope), "tile", &[row]);
+            cache.get_entity(&scope, "tile", "film").is_some()
+        };
+        assert!(store());
+        device.model.remove(device.keys[0].clone()).unwrap();
+        assert!(!store());
+        signed_in_pair(&device.model).await;
+        assert!(store(), "the servers here give the same token again");
     }
 
     /// An Engine answers `/System/Info/Public` as "Jellyfin Server 10.11.3" and `/swiftly/v1/system` as itself.

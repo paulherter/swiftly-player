@@ -20,13 +20,17 @@ fn run_for(s: &mut Suite, now: &mut f64, ms: f64) {
 
 fn tap_label(s: &mut Suite, now: &mut f64, label: &str) -> bool {
     // The Mac's sidebar has no Downloads row and no account footer (`MainView.swift:1297-1300`): Downloads opens with
-    // Ctrl+5 (`cmd.downloads`), the account through the avatar in the top row ("Profil").
+    // Ctrl+5 (`cmd.downloads`), the settings through the menu under the avatar in the top row ("Profil").
     if label == "Downloads" {
         let ok = s.run_command("cmd.downloads", *now);
         *now += 1.0;
         return ok;
     }
-    let label = if label == "Konto" { "Profil" } else { label };
+    if label == "Konto" {
+        let menu = tap_label(s, now, "Profil");
+        run_for(s, now, 400.0);
+        return menu && tap_label(s, now, "Einstellungen");
+    }
     let (title, tree) = s.a11y_nodes();
     let built = a11y_bridge::build(title, &tree, 1.0);
     let id = built
@@ -109,7 +113,7 @@ fn sidebar_pages_are_sections_with_the_right_highlight() {
     );
 }
 
-/// The X of the profile place (`forms::place_page`: 40 pt circle, top 34, right margin 30.5).
+/// The X of the settings window.
 fn tap_place_close(s: &mut Suite, now: &mut f64) {
     let [left, top, w, h] = s.top_frame_of("place:close").expect("profile close");
     let (x, y) = (left + w / 2.0, top + h / 2.0);
@@ -125,7 +129,8 @@ fn desktop_profile_accepts_the_upper_half_of_the_moving_x() {
     assert!(suite.open_settings(now));
     run_for(&mut suite, &mut now, 100.0);
     let [x, y, w, h] = suite.top_frame_of("place:close").expect("visible X");
-    assert!(y > 34.0 / swiftly_desktop::desk::BASE_FACTOR && y + h < SIZE.1);
+    let window = swiftly_ui::window_rows::window_rect(Size::new(SIZE.0, SIZE.1));
+    assert!(y > window.y && y + h < window.y + 60.0);
     assert_eq!(swiftly_desktop::desk::render_factor(), scale);
     suite.touch_down(x + w * 0.5, y + h * 0.2, now);
     run_for(&mut suite, &mut now, 40.0);
@@ -151,7 +156,10 @@ fn desktop_profile_cover_keeps_the_page_behind_still() {
         );
     }
     run_for(&mut suite, &mut now, 700.0);
-    assert!(!suite.sidebar_shown(), "the settled cover fills the window");
+    assert!(
+        !suite.sidebar_shown(),
+        "nothing of the sidebar can be reached behind the window"
+    );
     assert!(suite.back(now));
     now += STEP;
     suite.frame(now);
@@ -180,7 +188,10 @@ fn settings_open_over_every_page_and_the_x_gives_the_page_back() {
             (Some("settings"), Selected::Settings),
             "{label}"
         );
-        assert!(!s.sidebar_shown(), "{label}: the sheet covers the sidebar");
+        assert!(
+            !s.sidebar_shown(),
+            "{label}: the sidebar stands behind the window"
+        );
         tap_place_close(&mut s, &mut now);
         let mut frames = 0;
         while s.form_open().is_some() && frames < 90 {
@@ -313,10 +324,10 @@ fn the_rendered_sidebar_follows_the_machine_for_settings() {
         );
         assert!(tap_label(&mut s, &mut now, "Konto"));
         run_for(&mut s, &mut now, 700.0);
-        assert!(
-            selected_labels(&s).is_empty(),
-            "{label}: with the settings open no sidebar row is selected (the avatar is no row): {:?}",
-            selected_labels(&s)
+        assert_eq!(
+            selected_labels(&s),
+            ["Konto"],
+            "{label}: with the settings open only the settings window's own row is selected, none of the page's sidebar"
         );
         // Back out through the sheet's X (Catalyst pass: the sidebar is covered, no row to tap) and the page row is selected again.
         tap_place_close(&mut s, &mut now);

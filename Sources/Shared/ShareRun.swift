@@ -3,10 +3,37 @@
 import Foundation
 import JellyfinKit
 import StoreKit
+#if os(iOS)
+import UIKit
+#endif
+#if SWIFTLY_MUSIC
+import SwiftlyMusicCore
+#else
 import SwiftlyCore
+#endif
 
 // Connecting a supporter's own devices, for every Apple platform: the purchases that prove it and one holder over the core's
-// `ShareModel`. The pages are the platform's (`ShareViews`, `TVShare`).
+// `ShareModel`. The pages are the platform's (`ShareViews`, `TVShare`). Swiftly Music uses the same files over its own core;
+// what its app calls differently stands in `Sources/Music/Shared/MusicShare.swift`.
+
+/// The core's types by one name, whichever of the two cores the app has.
+enum ShareCore {
+    #if SWIFTLY_MUSIC
+    typealias Step = SwiftlyMusicCore.ShareStep
+    typealias Device = SwiftlyMusicCore.ShareDevice
+    typealias Purchase = SwiftlyMusicCore.SharePurchase
+    typealias Text = SwiftlyMusicCore.ShareText
+    typealias Connected = SwiftlyMusicCore.SharedDevice
+    typealias List = SwiftlyMusicCore.SharedDevices
+    #else
+    typealias Step = SwiftlyCore.ShareStep
+    typealias Device = SwiftlyCore.ShareDevice
+    typealias Purchase = SwiftlyCore.SharePurchase
+    typealias Text = SwiftlyCore.ShareText
+    typealias Connected = SwiftlyCore.SharedDevice
+    typealias List = SwiftlyCore.SharedDevices
+    #endif
+}
 
 struct ConnectedDevicesRoute: Hashable {}
 
@@ -14,16 +41,16 @@ struct ConnectedDevicesRoute: Hashable {}
 
 enum ShareStoreKit {
     /// The plans count, tips do not.
-    private static let plans = [SupportProductID.monthly, SupportProductID.lifetime]
+    private static let plans = [SupportProductID.monthly, SupportProductID.yearly, SupportProductID.lifetime]
 
     /// All current purchases of a plan, the running ones first; behind them a plan that ended (`Transaction.latest`), so
     /// the service recognises the same supporter after a new purchase. Empty: nothing runs on this account.
-    static func purchases() async -> [SwiftlyCore.SharePurchase] {
+    static func purchases() async -> [ShareCore.Purchase] {
         #if DEBUG
         // Proof runs against the local service bring its own test purchase; it knows no purchase of a simulator.
         if let made = ProcessInfo.processInfo.environment["SWIFTLY_TEST_PASS_PROOF"] { return [.apple(transaction: made)] }
         #endif
-        var running: [SwiftlyCore.SharePurchase] = []
+        var running: [ShareCore.Purchase] = []
         var seen = Set<String>()
         for await entry in Transaction.currentEntitlements {
             guard let own = own(entry) else { continue }
@@ -61,19 +88,22 @@ enum ShareWords {
                table: "Share")
     }
 
+    #if SWIFTLY_DIRECT
+    static var scan: String { String(localized: "Scann den Code mit dem Handy.", table: "Share") }
+    #endif
+
     static func since(_ seconds: Double) -> String {
-        String(localized: "Verbunden am \(SwiftlyCore.ShareText.day(seconds))", table: "Share")
+        String(localized: "Verbunden am \(ShareCore.Text.day(seconds))", table: "Share")
     }
 
     static func has(_ name: String) -> String {
         String(localized: "\(name) hat jetzt deine Looks und Icons.", table: "Share")
     }
 
-    /// The line under "Dieses Gerät verbinden?": which device, and what it takes the place of.
-    static func question(_ name: String, _ replaces: Double?) -> String {
-        guard let replaces else { return name }
-        return String(localized: "\(name). Es ersetzt das Gerät, das du am \(SwiftlyCore.ShareText.day(replaces)) verbunden hast.",
-                      table: "Share")
+    /// The line under "Dieses Gerät verbinden?": which device, and whether one has to leave for it.
+    static func question(_ name: String, replaces: Bool) -> String {
+        guard replaces else { return name }
+        return String(localized: "\(name). Zwei solche Geräte sind schon verbunden. Welches soll es ersetzen?", table: "Share")
     }
 }
 
@@ -85,8 +115,8 @@ enum ShareWords {
 final class ShareRun {
     static let shared = ShareRun()
 
-    private(set) var step: SwiftlyCore.ShareStep = .idle
-    private(set) var devices: SwiftlyCore.SharedDevices = .loading
+    private(set) var step: ShareCore.Step = .idle
+    private(set) var devices: ShareCore.List = .loading
     /// This person bought a plan themselves. Support that came through family sharing keeps its looks and icons but connects
     /// nothing, so the profile has no row for it.
     private(set) var gives = false
@@ -99,7 +129,7 @@ final class ShareRun {
 
     /// The current purchases, asked anew every time. What they say about the row in the profile is kept.
     @discardableResult
-    func purchases() async -> [SwiftlyCore.SharePurchase] {
+    func purchases() async -> [ShareCore.Purchase] {
         let found = await ShareStoreKit.purchases()
         if gives == found.isEmpty { gives = !found.isEmpty }
         return found
@@ -109,7 +139,7 @@ final class ShareRun {
     /// nothing when there are none, and at most once a day.
     func renew() async {
         let purchases = await self.purchases()
-        guard !purchases.isEmpty, SupportModel.shared.plan == .monthly || purchases.count > 1 else { return }
+        guard !purchases.isEmpty, SupportModel.shared.plan?.renews == true || purchases.count > 1 else { return }
         _ = try? await core?.renew(purchases: purchases)
     }
 
@@ -122,6 +152,12 @@ final class ShareRun {
         last = clean
         if clean.count == Self.codeLength { Task { await look(clean) } }
         return clean
+    }
+
+    /// The device with this code waits while its owner buys. `false`: the service did not take it.
+    func hold(_ code: String) async -> Bool {
+        guard let core else { return false }
+        do { return try await core.hold(code: code) == nil } catch { return false }
     }
 
     func look(_ code: String) async {
@@ -137,11 +173,12 @@ final class ShareRun {
         step = answer ?? Self.broken
     }
 
-    func confirm() async {
+    /// `replace`: the id of the device that leaves for the new one, chosen by the person when both places are taken.
+    func confirm(replace: String? = nil) async {
         guard case let .confirm(device, name, _) = step else { return }
         let mine = turn
         step = .connecting(device: device, name: name)
-        let answer = try? await core?.confirm()
+        let answer = try? await core?.confirm(replace: replace)
         // First the answer, then the list: its question to the service may take long.
         if mine == turn { step = answer ?? Self.broken }
         // Connected is connected, also when the page was closed meanwhile: the list shows it.
@@ -181,7 +218,7 @@ final class ShareRun {
     }
 
     /// Answers with what went wrong, or nothing.
-    func remove(_ device: SwiftlyCore.SharedDevice) async -> String? {
+    func remove(_ device: ShareCore.Connected) async -> String? {
         guard let core else { return Self.failure.shown }
         guard core.removing(deviceId: device.id) else { return nil }
         devices = core.devices()
@@ -202,11 +239,11 @@ final class ShareRun {
         return String(code.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(codeLength))
     }
 
-    private static var failure: SwiftlyCore.ShareText {
-        SwiftlyCore.ShareText(text: String(localized: "Das hat nicht geklappt."), date: nil)
+    private static var failure: ShareCore.Text {
+        ShareCore.Text(text: String(localized: "Das hat nicht geklappt."), date: nil)
     }
 
-    private static var broken: SwiftlyCore.ShareStep { .failed(why: failure, again: .sameCode) }
+    private static var broken: ShareCore.Step { .failed(why: failure, again: .sameCode) }
 }
 
 #if os(iOS)
@@ -225,6 +262,11 @@ struct ConnectDeviceRoute: Hashable {
 final class ScannedCode {
     static let shared = ScannedCode()
 
+    /// Asks the service to keep a code while its owner buys.
+    @ObservationIgnored private let hold: (String) async -> Bool
+
+    init(hold: @escaping (String) async -> Bool = { await ShareRun.shared.hold($0) }) { self.hold = hold }
+
     private(set) var waiting: ConnectDeviceRoute?
     /// A code lives ten minutes at the service; one that waited longer than this for the end of a film is dropped.
     private static let life: TimeInterval = 5 * 60
@@ -232,6 +274,49 @@ final class ScannedCode {
     func came(_ url: URL) {
         guard let code = Self.code(url) else { return }
         waiting = ConnectDeviceRoute(code: code)
+    }
+
+    /// The code last handed to our other app, and when.
+    @ObservationIgnored private var handed: ConnectDeviceRoute?
+    /// A code that is back this soon was sent back by the other app: it stays here.
+    private static let back: TimeInterval = 30
+
+    /// Whether the support comes from our other app on this device alone; exchangeable for the tests, like the way there.
+    @ObservationIgnored var boughtThere: @MainActor () async -> Bool = {
+        await SupportModel.shared.lookAround()
+        guard SupportModel.shared.boughtInOtherApp else { return false }
+        return await ShareRun.shared.purchases().isEmpty
+    }
+    @ObservationIgnored var openOther: @MainActor (URL) async -> Bool = { await UIApplication.shared.open($0) }
+
+    /// Bought in our other app: only that one can prove the purchase, so it gets the code. `false`: the code stays here, also
+    /// when the system cannot open the other app (deleted since).
+    func handOver(_ route: ConnectDeviceRoute) async -> Bool {
+        if let handed, handed.code == route.code, route.came.timeIntervalSince(handed.came) < Self.back { return false }
+        guard await boughtThere(), let link = URL(string: "\(Self.otherScheme)://t#\(route.code)") else { return false }
+        handed = route
+        return await openOther(link)
+    }
+
+    /// Scanned by someone who has nothing to share yet: the code waits at the service while they buy.
+    private var buying: String?
+
+    /// Whether the support page comes first: always for someone without a purchase. The service is only asked to keep the
+    /// code meanwhile; when it does not (away, or the code ran out), the page after the purchase says why.
+    func buyFirst(_ route: ConnectDeviceRoute) async -> Bool {
+        buying = nil
+        await SupportModel.shared.lookAround()
+        guard SupportModel.sells, !SupportModel.shared.isSupporter, await ShareRun.shared.purchases().isEmpty else { return false }
+        buying = route.code
+        Task { _ = await hold(route.code) }
+        return true
+    }
+
+    /// The support page is gone. After a purchase the question about the scanned device comes, without scanning again.
+    func supportClosed() {
+        guard let code = buying else { return }
+        buying = nil
+        if SupportModel.shared.isSupporter { waiting = ConnectDeviceRoute(code: code) }
     }
 
     /// iPad and Mac: the page on its way into the right column of the profile (`PadProfile`), which takes it out.
@@ -244,11 +329,18 @@ final class ScannedCode {
         return waiting
     }
 
-    /// The code behind `swiftly://t#…` (or the address in the QR code, should the system ever hand it to the app); any other
+    /// The app's own scheme: what the page behind the QR code opens the app with (`/t` the Player, `/t/music` Music).
+    #if SWIFTLY_MUSIC
+    private static let scheme = "swiftlymusic", otherScheme = "swiftly"
+    #else
+    private static let scheme = "swiftly", otherScheme = "swiftlymusic"
+    #endif
+
+    /// The code behind `swiftly://t#…` or `swiftlymusic://t#…` (or the address in the QR code, should the system ever hand it to the app); any other
     /// link is not ours.
     static func code(_ url: URL) -> String? {
-        let ours = (url.scheme?.lowercased() == "swiftly" && url.host() == "t")
-            || (url.scheme?.lowercased() == "https" && url.host() == "swiftlyplayer.com" && url.path() == "/t")
+        let ours = (url.scheme?.lowercased() == scheme && url.host() == "t")
+            || (url.scheme?.lowercased() == "https" && url.host() == "swiftlyplayer.com" && ["/t", "/t/music"].contains(url.path()))
         guard ours, let text = url.fragment() else { return nil }
         let code = ShareRun.typed(text)
         return code.count == ShareRun.codeLength ? code : nil
@@ -256,7 +348,7 @@ final class ScannedCode {
 }
 #endif
 
-extension SwiftlyCore.ShareText {
+extension ShareCore.Text {
     /// The sentence with its day written the way the device writes days.
     var shown: String {
         guard let date else { return text }
@@ -268,18 +360,19 @@ extension SwiftlyCore.ShareText {
     }
 }
 
-extension SwiftlyCore.SharedDevice {
+extension ShareCore.Connected {
     /// What a list row is recognised by: a device stands in the list once.
     var rowKey: String { id }
 }
 
-extension SwiftlyCore.ShareDevice {
+extension ShareCore.Device {
     var symbol: String {
         switch self {
         case .iphone, .android: "iphone"
         case .ipad: "ipad"
         case .appleTv, .androidTv: "tv"
         case .mac, .linux, .windows: "laptopcomputer"
+        case .engine: "server.rack"
         }
     }
 }

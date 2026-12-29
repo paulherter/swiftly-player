@@ -116,7 +116,8 @@ impl<T: HttpTransport> JellyfinClient<T> {
     }
 
     /// `POST QuickConnect/Initiate` (Login.swift:74). 503 (older servers) or 401 (real Jellyfin,
-    /// `QuickConnectController`) means the server turned it off; Initiate is anonymous, so 401 is never a bad token.
+    /// `QuickConnectController`) means the server turned it off, unless it
+    /// says that it is starting; Initiate is anonymous, so 401 is never a bad token.
     pub async fn quick_connect_start(&self) -> Result<LoginCode, ErrorKind> {
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
@@ -127,7 +128,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
         let req = self.request("QuickConnect/Initiate", Method::Post, &Query::new(), None)?;
         let response = self.execute(req).await?;
         if response.status != 200 {
-            if matches!(response.status, 401 | 503) {
+            if matches!(response.status, 401 | 503) && !swiftly_net::says_starting(&response) {
                 return Err(ErrorKind::Transport(TransportReason::QuickConnectDisabled));
             }
             return Err(ErrorKind::Http {

@@ -1,13 +1,13 @@
 {
  "%s hat jetzt deine Looks und Icons.": "Ваши темы и значки теперь доступны здесь: %s.",
- "%s. Es ersetzt das Gerät, das du am %s verbunden hast.": "%s. Оно заменит устройство, подключённое %s.",
+ "%s. Zwei solche Geräte sind schon verbunden. Welches soll es ersetzen?": "%s. Два таких устройства уже подключены. Какое из них заменить?",
  "Android-Gerät": "Устройство Android",
  "Auf diesem Gerät gibt es keinen eigenen Kauf. Scann den Code mit dem Gerät, auf dem du gekauft hast.": "На этом устройстве нет собственной покупки. Отсканируйте код устройством, на котором вы совершили покупку.",
  "Computer": "Компьютер",
  "Das Gerät verliert dann seine Looks und Icons. Das kann bis zu 30 Tage dauern. Du kannst es jederzeit neu verbinden.": "Темы и значки на этом устройстве пропадут. Это может занять до 30 дней. Подключить его снова можно в любой момент.",
+ "Dein Abo ist abgelaufen.": "Подписка закончилась.",
+ "Dein Abo ist abgelaufen. Verlängerst du es, geht es hier von selbst weiter.": "Подписка закончилась. Продлите её, и здесь всё заработает само.",
  "Dein Kauf ließ sich nicht bestätigen. Stell ihn wieder her und versuch es noch mal.": "Не удалось подтвердить покупку. Восстановите её и попробуйте ещё раз.",
- "Dein Monatsabo ist abgelaufen.": "Месячная подписка закончилась.",
- "Dein Monatsabo ist abgelaufen. Verlängerst du es, geht es hier von selbst weiter.": "Месячная подписка закончилась. Продлите её, и здесь всё заработает само.",
  "Den Code gibt es nicht. Schau noch mal aufs andere Gerät.": "Такого кода нет. Посмотрите ещё раз на другое устройство.",
  "Der Code hat acht Zeichen. Schau noch mal aufs andere Gerät.": "В коде восемь символов. Посмотрите ещё раз на другое устройство.",
  "Der Code ist abgelaufen. Hol dir auf dem anderen Gerät einen neuen.": "Срок действия кода истёк. Получите новый на другом устройстве.",
@@ -29,12 +29,13 @@
  "Mit einem Testkauf geht das Verbinden nicht.": "С тестовой покупкой подключить устройство нельзя.",
  "Noch kein Gerät verbunden": "Пока нет подключённых устройств",
  "Scann den Code mit dem Handy, auf dem du Unterstützer bist. Oder tipp ihn dort im Profil unter „Verbundene Geräte“ ein.": "Отсканируйте код телефоном, на котором вы стали спонсором. Или введите его там в профиле, в разделе «Подключённые устройства».",
- "So ein Gerät ist schon verbunden. Entferne es unter „Verbundene Geräte“ oder tausch es ab dem %s.": "Такое устройство уже подключено. Удалите его в разделе «Подключённые устройства» или замените начиная с %s.",
+ "Scann den Code mit dem Handy.": "Отсканируйте код телефоном.",
  "Swiftly kommt nicht an den sicheren Speicher dieses Geräts. Starte das Gerät neu.": "Swiftly не может открыть защищённое хранилище устройства. Перезагрузите устройство.",
  "Tablet": "Планшет",
  "Tipp den Code ein, den dein anderes Gerät zeigt.": "Введите код с другого устройства.",
  "Verbinden geht gerade nicht. Prüf dein Internet und versuch es noch mal.": "Сейчас подключить не получится. Проверьте интернет и попробуйте ещё раз.",
  "Verbunden am %s": "Подключено %s",
  "Verbundene Geräte": "Подключённые устройства",
- "Zu viele Versuche. Warte ein paar Minuten.": "Слишком много попыток. Подождите несколько минут."
+ "Zu viele Versuche. Warte ein paar Minuten.": "Слишком много попыток. Подождите несколько минут.",
+ "Zwei solche Geräte sind schon verbunden. Entferne eins unter „Verbundene Geräte“ oder tausch es ab dem %s.": "Два таких устройства уже подключены. Удалите одно в разделе «Подключённые устройства» или замените начиная с %s."
 }

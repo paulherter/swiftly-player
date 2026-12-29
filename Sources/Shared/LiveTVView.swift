@@ -661,6 +661,9 @@ struct LiveNowShelf: View {
                     }
                     .padding(.horizontal, Theme.margin(wide: wide))
                 }
+                // As in `Rail`: with large text the heading grows and pushes the tiles down, and the row cut off their second line.
+                .swiftlyRailHoverRoom()
+                .railPaging(.landscape(wide: wide))
             }
             .frame(height: Theme.railBlockHeight(landscape: true, wide: wide), alignment: .top)
         }
@@ -672,12 +675,11 @@ struct LiveNowShelf: View {
                 Picture(url: nil, width: width, height: height, corner: Theme.cornerTile, progress: progress) {
                     Theme.area.overlay { LiveLogoImage(channel: channel, serverURL: nil, width: width * 0.5, height: height * 0.5) }
                 }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: title).growing(13, .medium).frame(minHeight: 16, alignment: .leading).foregroundStyle(Theme.font).lineLimit(1)
-                    Text(verbatim: sub).growing(12).monospacedDigit().frame(minHeight: 15, alignment: .leading)
-                        .foregroundStyle(Theme.fontVeryQuiet).lineLimit(1)
-                }
-                .frame(width: width, alignment: .leading)
+                // The caption of the rows around it: the block has one height, so text that grew with the system size ran into itself.
+                SwiftlyTileCaption(title: title, subtitle: sub, titleColor: Theme.font, subtitleColor: Theme.fontVeryQuiet,
+                                   fixedLines: true, monospacedSubtitle: true,
+                                   factor: SwiftlyTileMetrics.typeFactor(Theme.railTileSize(wide: wide)))
+                    .frame(width: width, alignment: .leading)
             }
         }
         .buttonStyle(Theme.PressButton())

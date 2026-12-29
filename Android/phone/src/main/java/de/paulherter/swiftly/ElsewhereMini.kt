@@ -291,7 +291,7 @@ private fun RemoteSheetContent(app: SwiftlyApplication, offering: Offering, calm
             Spacer(Modifier.weight(1f))
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Box(Modifier.heightIn(max = if (wide) 420.dp else 320.dp).aspectRatio(2f / 3f)
-                    .shadow(24.dp, smoothRoundedShape(Theme.cornerArea), ambientColor = Color.Black, spotColor = Color.Black)
+                    .shadow(24.dp, smoothRoundedShape(Theme.cornerArea), ambientColor = SwiftlyTokens.Colors.baseBlack.color, spotColor = SwiftlyTokens.Colors.baseBlack.color)
                     .clip(smoothRoundedShape(Theme.cornerArea)).background(Theme.area)) {
                     val poster = offering.poster ?: remember(offering.image) { posterOf(offering.image) }
                     if (poster != null) ServerPicture(poster, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -315,7 +315,7 @@ private fun RemoteSheetContent(app: SwiftlyApplication, offering: Offering, calm
                 )
             }
             Spacer(Modifier.weight(1f))
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = SwiftlyTokens.Spacing.lg.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
                 val until = max(duration, 1.0)
                 SwiftlyPlayerTimeRow(
                     elapsed = timeText(position), held = held != null, share = (position / until).coerceIn(0.0, 1.0),

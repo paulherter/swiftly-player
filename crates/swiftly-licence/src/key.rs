@@ -1,7 +1,7 @@
 //! The licence bound to this device (`SS3-...`), checked offline. The shop checks the same vectors
 //! (`tests/fixtures/ss3-vectors.json`).
 //!
-//! Before Base32: version (3), flags (bit 0 test, bits 4-7 id of the signing key), app (1 Swiftly), plan (1 monthly,
+//! Before Base32: version (3), flags (bit 0 test, bits 4-7 id of the signing key), app (1 Swiftly), plan (1 monthly, 3 yearly,
 //! 2 lifetime), source (1 website, 2 Apple, 3 Google Play), purchase day (2 bytes, big endian), last day (2 bytes,
 //! 0 = never; monthly = period end + grace), licence id (16), device id (16), name (UTF-8, 0 to 48 bytes), then the
 //! Ed25519 signature over "SS3" and everything before it.
@@ -74,6 +74,7 @@ impl Reason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Plan {
     Monthly,
+    Yearly,
     Lifetime,
 }
 
@@ -85,9 +86,9 @@ pub struct Licence {
     pub plan: Plan,
     /// The purchase day.
     pub since: i64,
-    /// The end of the paid period (monthly), rounded up to the day.
+    /// The end of the paid period (a subscription), rounded up to the day.
     pub period_end: Option<i64>,
-    /// When it stops counting (monthly: period end and grace).
+    /// When it stops counting (a subscription: period end and grace).
     pub expires: Option<i64>,
 }
 
@@ -129,6 +130,7 @@ pub fn read(
     let plan = match payload[3] {
         1 => Plan::Monthly,
         2 => Plan::Lifetime,
+        3 => Plan::Yearly,
         _ => return Err(Reason::Malformed),
     };
     let day = |at: usize| i64::from(u16::from_be_bytes([payload[at], payload[at + 1]])) * DAY;
@@ -137,7 +139,7 @@ pub fn read(
     if payload[2] != APP_SWIFTLY
         || name.len() > MAX_NAME
         || std::str::from_utf8(name).is_err()
-        || (plan == Plan::Monthly) != (last > 0)
+        || (plan == Plan::Lifetime) == (last > 0)
     {
         return Err(Reason::Malformed);
     }

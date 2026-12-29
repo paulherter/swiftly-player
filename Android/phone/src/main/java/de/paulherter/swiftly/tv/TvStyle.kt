@@ -221,8 +221,8 @@ object TvTheme {
     val focusArea = Color.White.copy(alpha = TvSpec.focusAreaOpacity)
     /**
      * **A focused white pill does not grow, and its white is calmer** („Die müssen nicht noch größer werden … das Weiß
-     * könnte man ein ganz bisschen abdimmen“). Both values live in `tv-spec.json` (`focusPillMagnifier` 1.0, `focusPillWhite` 1.0, Apple TV 1:1)
-     * so tvOS takes them over 1:1 next round.
+     * könnte man ein ganz bisschen abdimmen“). Both values live in `tv-spec.json` (`focusPillMagnifier` 1.0, `focusPillWhite` 0.88)
+     * and Apple TV reads the same two.
      * **The rule: whatever shows focus as white (pill, button, chip, key, row, season title, menu row, settings row, the white ring of a sign-in circle) uses
      * `focusPillMagnifier`; only things whose focus is the picture itself (posters, cast/watcher/profile avatars, look tiles, accent dots) keep the growth above.**
      */
@@ -448,7 +448,7 @@ fun tvFocusSurface(focus: Boolean): Color =
     if (focus) TvTheme.focusArea else Color.Transparent
 
 /** A row of a pick list (tvOS `.tvRow()`, `SwiftlyPlainRowTV`): white with dark type in focus, one weight in both states. */
-internal fun tvRowSurface(focus: Boolean): Color = if (focus) Color.White else Color.Transparent
+internal fun tvRowSurface(focus: Boolean): Color = if (focus) TvTheme.focusWhite else Color.Transparent
 internal fun tvRowInk(focus: Boolean, rest: Color = Theme.font): Color = if (focus) Theme.reason else rest
 internal fun tvRowQuiet(focus: Boolean): Color = if (focus) Theme.reason.copy(alpha = 0.7f) else Theme.fontQuiet
 
@@ -482,7 +482,7 @@ fun Modifier.tvGlass(level: de.paulherter.swiftly.design.parts.SwiftlyGlass.Leve
 /**
  * **Keeps the tab bar's band free of scrolled content** (tvOS: the results column ends at the bar's lower edge, `SearchView.results`):
  * what scrolls above [clearUntil] fades out over [fade] (the tvOS soft edge: [Modifier.tvFadeUnderBar] callers pass 35 dp below the bar's lower edge) instead of running under the tab labels. [clearUntil] is measured from the
- * top of the modified box, which must start at the screen's top. The soft shade (`TvHeaderHistory`) still lies under the bar.
+ * top of the modified box, which must start at the screen's top. The top veil (`SwiftlyEdgeBlur`) still lies under the bar.
  */
 fun Modifier.tvFadeUnderBar(clearUntil: Dp, fade: Dp = 59.dp): Modifier =
     this.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }.drawWithContent {
@@ -503,9 +503,19 @@ fun Modifier.tvFadeUnderBar(clearUntil: Dp, fade: Dp = 59.dp): Modifier =
         // Everything below the fade stays as it was.
     }
 
-/** Whether the Filme/Serien grid is scrolled under the tabs (`LibraryScroll` on tvOS); the soft shade shows only then. */
-object TvLibraryScroll {
-    var scrolled by mutableStateOf(false)
+/** Which sections stand scrolled under the tabs (`LibraryScroll` on tvOS); the soft shade shows only then. Pages report with [TvShadesTabs]. */
+internal object TvLibraryScroll {
+    var scrolled by mutableStateOf(emptySet<TvSection>()); private set
+    /** By section: the page that fades out must not take the shade of the one that came. */
+    fun set(section: TvSection, on: Boolean) { scrolled = if (on) scrolled + section else scrolled - section }
+}
+
+/** The tabs over [section] get their shade while [under] holds (tvOS `shadesTabs(_:)`); `null` for a page without tabs above it. */
+@Composable
+internal fun TvShadesTabs(section: TvSection?, under: () -> Boolean) {
+    val now by androidx.compose.runtime.rememberUpdatedState(under)
+    LaunchedEffect(section) { if (section != null) androidx.compose.runtime.snapshotFlow { now() }.collect { TvLibraryScroll.set(section, it) } }
+    androidx.compose.runtime.DisposableEffect(section) { onDispose { if (section != null) TvLibraryScroll.set(section, false) } }
 }
 
 /**
@@ -551,13 +561,13 @@ fun FocusArea(modifier: Modifier = Modifier, magnifier: Float = TvTheme.focusMag
     val place = remember { arrayOf(androidx.compose.ui.unit.IntRect.Zero) }
     val withinPanel = LocalWithinPanel.current
     val report = { FocusRemember.lastOne = ownFocus; FocusRemember.lastPlace = place[0] }
-    val locked = LocalFocusLocked.current
+    val lock = LocalFocusLockState.current
     /** The held OK has already opened the menu — repeats and the release no longer belong to the click. */
     val longPressed = remember { booleanArrayOf(false) }
     Box(modifier
-            .focusProperties { if (locked) canFocus = false }
+            .focusProperties { if (lock.value) canFocus = false }
             .focusRequester(ownFocus)
-            .onFocusChanged { if (focusNow != it.isFocused) { focusNow = it.isFocused; if (!hold) focus = it.isFocused; focusChanged(it.isFocused) } }
+            .onFocusChanged { if (focusNow != it.isFocused) { focusNow = it.isFocused; if (it.isFocused) FocusRemember.current = ownFocus; if (!hold) focus = it.isFocused; focusChanged(it.isFocused) } }
             .onGloballyPositioned { c ->
                 val at = c.positionInRoot()
                 val x = at.x.toInt(); val y = at.y.toInt()
@@ -630,6 +640,13 @@ object FocusRemember {
         set(value) { field = value; setAround = android.os.SystemClock.elapsedRealtime() }
     private var setAround = 0L
 
+    /** Whatever holds the focus now, for a page of its own over everything (the Discord notice) to give it back. */
+    var current: FocusRequester? = null
+
+    /** True while [backGive] asks for the trigger: a column that sends every way in to one row lets this one through. */
+    var givingBack = false
+        private set
+
     /** Where the trigger lay when it was pressed (root pixels), for a panel that opens under or beside it. */
     var lastPlace = androidx.compose.ui.unit.IntRect.Zero
 
@@ -652,7 +669,7 @@ object FocusRemember {
         val target = prePlayer ?: return
         prePlayer = null
         postPlayer = target
-        val met = runCatching { target.requestFocus() }.isSuccess
+        val met = target.findsTarget()
         AppLog.writeOut("[Fokus] nach dem Player ${if (met) "zurück am Auslöser" else "Auslöser nicht mehr da"}")
     }
 
@@ -661,7 +678,7 @@ object FocusRemember {
     fun reclaim(substitute: FocusRequester? = null) {
         val target = lastOne
         lastOne = null
-        val met = target != null && runCatching { target.requestFocus() }.isSuccess
+        val met = target != null && target.findsTarget()
         if (!met) substitute?.let { runCatching { it.requestFocus() } }
     }
 
@@ -677,8 +694,9 @@ object FocusRemember {
      */
     fun backGive(substitute: FocusRequester? = null): Boolean {
         val target = lastOne
-        if (target != null && runCatching { target.requestFocus() }.isSuccess) return true
-        return substitute != null && runCatching { substitute.requestFocus() }.isSuccess
+        givingBack = true
+        try { if (target != null && target.findsTarget()) return true } finally { givingBack = false }
+        return substitute != null && substitute.findsTarget()
     }
 }
 
@@ -693,6 +711,18 @@ val LocalWithinPanel = compositionLocalOf { false }
  * `FocusArea` takes the lock itself.
  */
 val LocalFocusLocked = compositionLocalOf { false }
+
+/** The same lock as a state every `FocusArea` reads for itself; set together with [LocalFocusLocked] by [TvFocusLock]. */
+private val LocalFocusLockState = staticCompositionLocalOf<State<Boolean>> { object : State<Boolean> { override val value = false } }
+
+/**
+ * **Locks all of [content] at once.** The value of [LocalFocusLocked] reaches the tiles of a lazy row one after the other. While it
+ * did, the focus ran from every tile that was just shut to the next one still open, and the page took the last stop for the tile the
+ * user had left: back from a title the focus was on another tile (F-550). The state is set before the first tile is asked.
+ */
+@Composable
+fun TvFocusLock(locked: Boolean, content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalFocusLocked provides locked, LocalFocusLockState provides rememberUpdatedState(locked), content = content)
 
 /**
  * Mirrors `ThemedButtonStyle`: the focused version is the iPhone primary button character for character,
@@ -1185,40 +1215,6 @@ fun TvRailsTitle(text: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * Mirrors `HeaderHistory`: darkens the top edge so the top bar stays legible over continuous
- * imagery. **Only on subpages of the sections**, not on Home: there a fixed hero zone sits above
- * the scrolling list and nothing slides under the bar, the same reason tvOS omits the gradient there.
- *
- * Point values from tvOS **halved to dp**, same stops as there (three would show a visible edge
- * where the slope changes).
- */
-@Composable
-fun TvHeaderHistory(modifier: Modifier = Modifier, headerHeight: Dp = 64.dp, outro: Dp = 110.dp,
-                    soft: Boolean = false, strength: Float = 1f) {
-    val total = if (soft) 150.dp else headerHeight + outro
-    fun point(y: Dp, coverage: Float) = (y.value / total.value).coerceIn(0f, 1f) to Theme.reason.copy(alpha = coverage * strength)
-    // `soft`: tvOS 1.1 `HeaderHistory(soft:)`: 300 pt (150 dp) high, .92 at the top, .6 at 55 %, 0 at the end.
-    val levels = if (soft) listOf(
-        0f to Theme.reason.copy(alpha = 0.92f * strength),
-        0.55f to Theme.reason.copy(alpha = 0.6f * strength),
-        1f to Theme.reason.copy(alpha = 0f),
-    ) else listOf(
-        point(0.dp, 0.92f),
-        point(headerHeight, 0.90f),
-        point(headerHeight + 9.dp, 0.72f),
-        point(headerHeight + 18.dp, 0.52f),
-        point(headerHeight + 27.dp, 0.34f),
-        point(headerHeight + 36.dp, 0.18f),
-        point(headerHeight + 43.dp, 0.09f),
-        point(headerHeight + 52.dp, 0.04f),
-        point(headerHeight + 66.dp, 0.015f),
-        point(total, 0f),
-    )
-    Box(modifier.fillMaxWidth().height(total)
-            .background(Brush.verticalGradient(colorStops = levels.toTypedArray())))
-}
-
-/**
  * Mirrors `Hinweisstreifen` in `Sources/tvOS/Style.swift`: warning band with triangle and text,
  * disappears after six seconds. Sizes halved against tvOS, like everywhere in `TvTheme`. Wired as on
  * the phone (`TitlePage.Hinweisstreifen`): its own `meldung` state per page, no shared place like
@@ -1247,28 +1243,6 @@ fun TvHintStrip(text: String, modifier: Modifier = Modifier, close: () -> Unit) 
 }
 
 /**
- * Mirrors the Discord notice on tvOS (`CodeSheet(target: .discord)`): **once per installation**, after
- * the fifth finished title (`Community.kickoff`). Instead of the QR code the invitation to type
- * in, since a QR image would need a library of its own here. Back closes.
- */
-@Composable
-fun TvDiscordHint(invitation: String, close: () -> Unit) {
-    androidx.activity.compose.BackHandler(onBack = close)
-    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    Box(Modifier.fillMaxSize().background(Theme.reason), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(translated("Swiftly hat einen Discord"), style = TvTheme.titleLarge, color = Theme.fontText)
-            Text(translated("Da kannst du Fragen stellen und Fehler melden. Neue Builds stehen da auch zuerst."),
-                 style = TvTheme.body.copy(textAlign = TextAlign.Center), color = Theme.fontQuiet,
-                 modifier = Modifier.widthIn(max = 550.dp).padding(top = 8.dp))
-            Text(invitation, style = TvTheme.titleLarge, color = Theme.fontText, modifier = Modifier.padding(top = 36.dp))
-            TvButton(translated("Zurück"), modifier = Modifier.padding(top = 36.dp).focusRequester(focus), perform = close)
-        }
-    }
-}
-
-/**
  * Mirrors `SettingsRowsStyle` (settings look) on tvOS: a row of the design, 84 pt (42 dp) at least, 30/500 white,
  * no surface at rest. In focus a white surface reaches 13 dp (26 pt) over the group on both sides, r8,
  * dark type, 1.03 larger, with the lift shadow. The group around it pads the same 13 dp horizontally.
@@ -1281,7 +1255,7 @@ fun TvSettingsRow(modifier: Modifier = Modifier, enabled: Boolean = true, focusC
         Box(Modifier.fillMaxWidth().heightIn(min = TvTheme.rowsHeight)) {
             if (focus) Box(Modifier.matchParentSize()
                 .layout { m, c -> val p = m.measure(c.copy(minWidth = c.maxWidth + 26.dp.roundToPx(), maxWidth = c.maxWidth + 26.dp.roundToPx())); layout(c.maxWidth, p.height) { p.place(-13.dp.roundToPx(), 0) } }
-                .clip(smoothRoundedShape(TvTheme.corner)).background(Color.White))
+                .clip(smoothRoundedShape(TvTheme.corner)).background(TvTheme.focusWhite))
             // tvOS `rowPadV`, 14 pt: only a row with two lines or a picture grows past its least height.
             Row(Modifier.fillMaxWidth().heightIn(min = TvTheme.rowsHeight).padding(vertical = tvDp(14f)).alpha(if (enabled) 1f else 0.4f),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing), content = { content(focus) })

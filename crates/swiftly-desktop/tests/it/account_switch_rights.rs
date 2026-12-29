@@ -157,4 +157,11 @@ fn nothing_of_the_account_before_stays_after_a_switch() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // The same account changes its Seerr, there and back: the desk goes along each time.
+    for at in ["http://127.0.0.1:5", ACCOUNTS[0].2] {
+        core.seerr_set(Some(&SeerrAccess::new(at, "connect.sid=anna", &[])));
+        run_for(&mut s, &mut now, 3000.0);
+        assert_eq!(s.report_speaks_to(), Some(at));
+    }
 }

@@ -28,11 +28,8 @@ import javax.net.ssl.SSLException
  * The core's HTTP on Android: `HttpURLConnection`, so the system trust store, user-installed CAs
  * (the app's network security config), proxies and the system's HTTP/2-less keep-alive pool apply and the APK
  * carries no TLS stack of its own. Counterpart of `URLSessionHttpClient` on Apple and behaves like it:
- * 15 s without data, a request's own timeout replaces that, redirects are followed (at most 10) and a target on
- * another origin gets only `Accept`, `User-Agent` and (with a body) `Content-Type`, so the token and the user's
- * gateway headers never leave the server they were meant for; no response cache; any status is an answer.
- * A request that was sent with content never moves from https to http, whatever the status: the 3xx answer is the result
- * (the same rule as in the core's own transport and on Apple).
+ * 15 s without data, a request's own timeout replaces that; no response cache; any status is an answer, a redirect too: the
+ * core leads the way itself, one address at a time (`swiftly_net::follow`).
  *
  * Failures use the `NSURLError` codes the core's rules know (-1001 timeout, -1003 no host, -1004 no connection,
  * -1005 lost, -1200 range for TLS).
@@ -66,73 +63,35 @@ class AndroidHttpClient(
         onPatchCall: (okhttp3.Call) -> Unit = {},
         cancelled: () -> Boolean,
     ): NetResponse {
-        var target = request.url
-        var method = request.method
-        var body = request.body
-        val withContent = request.body != null
-        var headers = request.headers.toMutableList()
+        val target = request.url
+        val headers = request.headers.toMutableList()
         // The way led over another server: nothing of the user's own goes out, also not back to the own one.
         if (!request.noOwnHeaders) prepare?.invoke(target, headers)
-        // HttpURLConnection refuses PATCH (ProtocolException on Android and the JVM): PATCH goes out through OkHttp, one hop, a 3xx is the answer.
-        if (method == NetMethod.PATCH) {
-            return try {
-                patch(request, target, headers, onPatchCall)
-            } catch (e: Exception) {
-                android.util.Log.w("Swiftly", "[Http] PATCH $target failed: $e")
-                throw failure(e, cancelled())
-            }
-        }
         try {
-            for (hop in 0..MAX_REDIRECTS) {
-                val c = openConnection(URL(target))
-                live[0] = c
-                try {
-                    val timeout = request.timeoutMs?.toLong()?.toInt() ?: DEFAULT_TIMEOUT_MS
-                    c.requestMethod = verb(method)
-                    c.instanceFollowRedirects = false
-                    c.connectTimeout = timeout
-                    c.readTimeout = timeout
-                    c.useCaches = false
-                    for (h in headers) c.addRequestProperty(h.name, h.value)
-                    if (body != null && method != NetMethod.GET) {
-                        c.doOutput = true
-                        c.outputStream.use { it.write(body!!) }
-                    }
-                    val status = c.responseCode
-                    val location = c.getHeaderField("Location")
-                    // A proof of purchase goes to one service: any 3xx is the result.
-                    if (request.noRedirects && status in REDIRECTS) return respond(c, status, target)
-                    if (status in REDIRECTS && location != null && hop < MAX_REDIRECTS) {
-                        val next = URL(URL(target), location)
-                        val hadBody = body != null
-                        val turnsIntoGet = status == 303 || ((status == 301 || status == 302) && method == NetMethod.POST)
-                        // The Seerr sign-in never turns its POST into a GET: the 3xx is the result.
-                        if (request.keepMethod && turnsIntoGet) return respond(c, status, target)
-                        if (contentLeavesHttps(withContent, URL(target), next)) return respond(c, status, target)
-                        if (status == 303 || ((status == 301 || status == 302) && method == NetMethod.POST)) {
-                            method = NetMethod.GET
-                            body = null
-                        }
-                        headers = if (!sameOrigin(URL(target), next)) {
-                            val kept = listOf("accept", "user-agent") + if (hadBody && body != null) listOf("content-type") else emptyList()
-                            headers.filter { it.name.lowercase() in kept }.toMutableList()
-                        } else if (body == null) {
-                            headers.filter { !it.name.equals("Content-Type", ignoreCase = true) }.toMutableList()
-                        } else headers
-                        target = next.toString()
-                        continue
-                    }
-                    return respond(c, status, target)
-                } finally {
-                    c.disconnect()
-                    live[0] = null
+            // HttpURLConnection refuses PATCH (ProtocolException on Android and the JVM): PATCH goes out through OkHttp.
+            if (request.method == NetMethod.PATCH) return patch(request, target, headers, onPatchCall)
+            val c = openConnection(URL(target))
+            live[0] = c
+            try {
+                val timeout = request.timeoutMs?.toLong()?.toInt() ?: DEFAULT_TIMEOUT_MS
+                c.requestMethod = verb(request.method)
+                c.instanceFollowRedirects = false
+                c.connectTimeout = timeout
+                c.readTimeout = timeout
+                c.useCaches = false
+                for (h in headers) c.addRequestProperty(h.name, h.value)
+                val body = request.body
+                if (body != null && request.method != NetMethod.GET) {
+                    c.doOutput = true
+                    c.outputStream.use { it.write(body) }
                 }
+                return respond(c, c.responseCode, target)
+            } finally {
+                c.disconnect()
+                live[0] = null
             }
-            throw HttpFailure.Network(-1005)
-        } catch (e: HttpFailure) {
-            throw e
         } catch (e: Exception) {
-            android.util.Log.w("Swiftly", "[Http] $method $target failed: $e")
+            android.util.Log.w("Swiftly", failed(request.method, target, e))
             throw failure(e, cancelled())
         }
     }
@@ -168,8 +127,6 @@ class AndroidHttpClient(
 
     companion object {
         const val DEFAULT_TIMEOUT_MS = 15_000
-        const val MAX_REDIRECTS = 10
-        private val REDIRECTS = setOf(301, 302, 303, 307, 308)
 
         private fun verb(m: NetMethod) = when (m) {
             NetMethod.GET -> "GET"
@@ -179,14 +136,9 @@ class AndroidHttpClient(
             NetMethod.PATCH -> "PATCH"
         }
 
-        /** Content sent over https stays there. */
-        fun contentLeavesHttps(hasContent: Boolean, from: URL, to: URL): Boolean =
-            hasContent && from.protocol.equals("https", true) && to.protocol.equals("http", true)
-
-        fun sameOrigin(a: URL, b: URL): Boolean {
-            fun port(u: URL) = if (u.port != -1) u.port else u.defaultPort
-            return a.protocol.equals(b.protocol, true) && a.host.equals(b.host, true) && port(a) == port(b)
-        }
+        /** The line of the device log: the address, also inside the reason, without what follows the `?` (it can carry the sign-in). */
+        internal fun failed(method: NetMethod, target: String, e: Exception): String =
+            "[Http] $method ${RedirectWay.shown(target)} failed: ${e.toString().replace(target, RedirectWay.shown(target))}"
 
         /** Maps what `HttpURLConnection` throws to the codes the core sorts (see `certificate_reason`). */
         fun failure(e: Exception, cancelled: Boolean = false): HttpFailure {

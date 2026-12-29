@@ -19,6 +19,7 @@
 
 pub mod auto;
 pub mod client;
+mod delete_way;
 pub mod discover;
 pub mod errors;
 pub mod https_move;
@@ -28,6 +29,7 @@ pub mod mapping;
 pub mod models;
 pub mod perms;
 pub mod requests;
+pub mod session_owner;
 pub mod setup;
 pub mod status;
 pub mod stray;
@@ -35,25 +37,28 @@ pub mod titles;
 pub mod types;
 
 pub use auto::{
-    AutoEvent, AutoRefused, AutoSignIn, auto_sign_in, is_account_name, legacy_password_slot,
-    password_slot, session_slot, session_time_slot,
+    AutoEvent, AutoRefused, AutoSignIn, auto_sign_in, auto_sign_in_for, is_account_name,
+    legacy_password_slot, own_account_slot, password_slot, session_slot, session_time_slot,
 };
 pub use client::{
     BodyStash, CookieJar, KeepPostRedirects, NoCookies, SeerrClient, SeerrLog, SeerrSessionState,
     error_to_show, is_replaying, replaying,
 };
+pub use delete_way::DELETE_FEATURE;
 pub use errors::AskError;
 pub use https_move::{
-    Deciding, HttpsMove, MOVE_WAIT, MoveEnd, MovedSessions, RefusedMoves, move_refused_slot,
-    move_to_https, needs_https_move,
+    Deciding, HttpsMove, MOVE_WAIT, MoveEnd, MovedSessions, RefusedMoves, Verdict,
+    move_refused_slot, move_to_engine, move_to_https, needs_engine_move, needs_https_move,
 };
 pub use link::{
-    LinkEvent, LinkReason, LinkRefused, SeerrLink, SeerrMode, has_scheme, is_leftover_of_search,
-    may_sign_in_by_itself, same_address,
+    LinkEvent, LinkReason, LinkRefused, SeerrLink, SeerrMode, config_at_engine, has_scheme,
+    is_found_next_to_engine, is_leftover_of_search, may_sign_in_at_engine, may_sign_in_by_itself,
+    same_address,
 };
 pub use mapping::Seerr;
 pub use models::{SeerrAccess, SeerrDetail, SeerrHit, SeerrPerson, SeerrSeason, SeerrState};
 pub use perms::Perms;
+pub use session_owner::{SessionAnswer, SessionOwner, session_owner};
 pub use setup::{
     AddressEntry, Attempt, SeerrServerConfig, SeerrSetup, SetupEvent, SetupRefused, SignInCause,
     SignInKind, SignInMethod, is_local_address,

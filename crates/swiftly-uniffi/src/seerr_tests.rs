@@ -178,13 +178,12 @@ impl HttpClient for World {
             }
             (NetMethod::Get, "request") => (
                 200,
-                String::from(
-                    r#"{"pageInfo":{"pages":1,"pageSize":50,"results":4,"page":1},"results":[
+                                    r#"{"pageInfo":{"pages":1,"pageSize":50,"results":4,"page":1},"results":[
                     {"id":50,"status":1,"mediaType":"movie","is4k":false,"requestedBy":{"id":2,"displayName":"demo"},"media":{"id":20,"tmdbId":2002,"mediaType":"movie","status":2}},
                     {"id":51,"status":2,"mediaType":"movie","is4k":false,"requestedBy":{"id":2,"displayName":"demo"},"media":{"id":21,"tmdbId":2001,"mediaType":"movie","status":3,"downloadStatus":[{"size":100,"sizeLeft":38}]}},
                     {"id":52,"status":3,"mediaType":"movie","is4k":false,"requestedBy":{"id":2,"displayName":"demo"},"media":{"id":22,"tmdbId":2003,"mediaType":"movie","status":1}},
-                    {"id":53,"status":5,"mediaType":"movie","is4k":false,"requestedBy":{"id":2,"displayName":"demo"},"media":{"id":23,"tmdbId":2008,"mediaType":"movie","status":5}}]}"#,
-                ),
+                    {"id":53,"status":5,"updatedAt":"TODAY","mediaType":"movie","is4k":false,"requestedBy":{"id":2,"displayName":"demo"},"media":{"id":23,"tmdbId":2008,"mediaType":"movie","status":5}}]}"#
+                        .replace("TODAY", &swiftly_vm::today_utc()),
             ),
             (NetMethod::Delete, p) if p.starts_with("request/") => {
                 if self.cut_after_delete.load(Ordering::SeqCst) {
@@ -247,11 +246,16 @@ fn hub_for(world: &Arc<World>, library: Option<Arc<dyn SeerrLibrary>>) -> Arc<Se
         cookie: "connect.sid=x".into(),
         headers: Vec::new(),
     };
-    SeerrHub::new(
+    let hub = SeerrHub::new(
         Some(SeerrModel::build(transport, connection, None)),
         "de".into(),
         library,
-    )
+    );
+    hub.set_media_server(
+        "https://media.test".into(),
+        swiftly_jellyfin::ServerKind::Plex,
+    );
+    hub
 }
 
 #[tokio::test]

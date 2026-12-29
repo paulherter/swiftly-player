@@ -114,6 +114,10 @@ class RustKern(private val app: SwiftlyApplication) {
         o.optJSONObject("plex")?.optBoolean("isLocal"),
     )
 
+    /** The session of a sign-in with the address it is recorded under; [refused]: the address of the row "sign in again" it came from. */
+    fun sessionSettled(json: String, refused: String?, bundle: String): String =
+        runCatching { login().sessionSettled(json, refused, bundle) }.onFailure { AppLog.writeOut("[Anmeldung] sessionSettled failed: $it") }.getOrDefault(json)
+
     /** Called whenever `Kern.sessionSet` is: the account the moved calls answer for. */
     fun sessionSet(json: String) {
         runCatching { login().sessionSet(json) }
@@ -151,8 +155,28 @@ class RustKern(private val app: SwiftlyApplication) {
     /** `Kern.can`: whether the current server can do this (`ServerCapability` raw value). */
     fun can(capability: String): Boolean = core().legacyCan(session?.serverKind ?: ServerKind.JELLYFIN, capability)
 
-    /** Whether the "Anfragen" area exists for this account ([requestsOffered]). */
-    fun requestsOffered(): Boolean = requestsOffered(core(), session)
+    /** Whether the "Anfragen" area exists for this account ([requestsOffered]); an Engine stored as Jellyfin counts as the Engine it is. */
+    fun requestsOffered(): Boolean = requestsOffered(core(), if (app.seerrAtEngine()) asEngine() ?: session else session) { app.seerrStored() != null }
+
+    /** The current account as its Engine's: stored accounts count as Jellyfin, and the core asks only an Engine for its facts. */
+    private fun asEngine(): AccountRef? = session?.takeIf { it.serverKind == ServerKind.JELLYFIN }?.copy(serverKind = ServerKind.SWIFTLY)
+
+    /** What the core last learned about the current account's Engine; asks nobody. */
+    fun engineFacts(): de.paulherter.swiftly.rustcore.ServerFacts? = asEngine()?.let { core().serverFacts(it) }
+
+    /** Asks the current account's Engine for its facts; without an answer the last ones, `null` without an account. */
+    suspend fun engineFactsAsk(): de.paulherter.swiftly.rustcore.ServerFacts? {
+        val account = asEngine() ?: return null
+        return try { core().probeServer(account) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { runCatching { core().serverFacts(account) }.getOrNull() }
+    }
+
+    /** Whether a Swiftly Engine answers at [address]; asked without any sign-in. `null`: no answer. */
+    suspend fun engineAt(address: String): Boolean? = serverCheck(address)?.let { it.kind == ServerKind.SWIFTLY }
+
+    /** What the server at [address] says about itself: an Engine with its own name and version, any other as Jellyfin. `null`: no answer. */
+    suspend fun serverCheck(address: String): de.paulherter.swiftly.rustcore.ServerCheck? = try {
+        core().accountsModel(app.store.devicesIdentifier().lowercase(), language).checkServer(address, ServerKind.JELLYFIN)
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
 
     /** `Kern.serverName`. */
     fun serverName(): CompletableFuture<String> = scope.future { try { core().legacyServerName(session ?: noCore("serverName")).ifEmpty { if (plex) plexServerName else "" } } catch (e: Throwable) { throw unwrap<Unit>(e) } }
@@ -847,15 +871,9 @@ class RustKern(private val app: SwiftlyApplication) {
     fun publicUser(newServer: Boolean): CompletableFuture<String> = loginCall { it.publicUser(newServer) }
     fun onboardingConnect(address: String, headers: String): CompletableFuture<String> = loginCall { it.onboardingConnect(address, headers) }
     fun onboardingCancel() { loginObject?.onboardingCancel() }
-    /** Seerr signs in with this account without asking: the password goes to the vault (one slot per server and user). */
+    /** Seerr signs in with this account without asking: the password waits for [SwiftlyApplication.sessionRecord], which knows the account's address. */
     private fun CompletableFuture<String>.remembering(user: String, password: String): CompletableFuture<String> = thenApply { session ->
-        runCatching {
-            val server = JSONObject(session).optString("serverURL")
-            if (server.isNotEmpty() && password.isNotEmpty()) {
-                de.paulherter.swiftly.VaultSeerrPassword(app.store, server, user).remember(password)
-                core().seerrMoveRetry(server.lowercase().trimEnd('/'), user)
-            }
-        }
+        app.typedPassword = if (password.isEmpty()) null else TypedPassword(session, user, password)
         session
     }
     fun onboardingSignIn(user: String, password: String): CompletableFuture<String> = loginCall { it.onboardingSignIn(user, password) }.remembering(user, password)
@@ -958,8 +976,10 @@ data class UnreadableAccounts(val notice: String?, val rows: List<SignInAgainRow
 data class SignInAgainRow(val kind: String, val address: String?, val user: String?, val under: String)
 
 /**
- * The profile's switch "Anfragen (Bereich)" stands when the server kind has Seerr and the server's admin has not switched requests off
- * (iPhone `ProfileGroups`: `model.can(.seerr), model.seerr.requestsEnabled`). Whether anyone is signed in to Seerr does not matter.
+ * The profile's switch "Anfragen (Bereich)" stands when the server kind has Seerr (iPhone `SeerrModel.requestsOffered`). A Swiftly
+ * Engine has it once it says that requests work there; until its first answer only with a Seerr of one's own ([own]). Elsewhere it
+ * does not matter whether anyone is signed in to Seerr.
  */
-internal fun requestsOffered(core: de.paulherter.swiftly.rustcore.Core, account: AccountRef?): Boolean =
-    core.legacyCan(account?.serverKind ?: ServerKind.JELLYFIN, "seerr") && (account == null || core.serverFacts(account).requestsEnabled)
+internal fun requestsOffered(core: de.paulherter.swiftly.rustcore.Core, account: AccountRef?, own: () -> Boolean = { false }): Boolean =
+    core.legacyCan(account?.serverKind ?: ServerKind.JELLYFIN, "seerr") &&
+        (account == null || core.serverFacts(account).let { it.requestsEnabled && (it.requestsKnown || own()) })

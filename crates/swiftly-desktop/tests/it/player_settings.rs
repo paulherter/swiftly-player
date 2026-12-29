@@ -271,6 +271,67 @@ fn a_quality_choice_is_still_marked_after_its_reload() {
     );
 }
 
+/// Plans every title; the limit is 8, and only the second title plays nothing within it.
+struct Limited(std::sync::Mutex<Vec<PlanAsk>>);
+impl Planner for Limited {
+    fn plan(&self, ask: PlanAsk) -> Pending<Result<Switched, String>> {
+        let (tx, rx) = Pending::channel();
+        let mut asked = self.0.lock().unwrap();
+        asked.push(ask.clone());
+        let mut spec = screen(PlayerScenario::Playing).vm().spec();
+        spec.item_id = ask.id;
+        spec.next.as_mut().unwrap().id = format!("next-{}", asked.len());
+        let mut title = Switched::bare(spec, ("Titel".into(), String::new()));
+        title.extra = Some(ReadyExtra {
+            without_limit: asked.len() == 2,
+            ..ReadyExtra::default()
+        });
+        let _ = tx.send(Ok(title));
+        rx
+    }
+    fn quality(&self) -> Quality {
+        EIGHT
+    }
+    fn save_quality(&self, _quality: Quality) {
+        panic!("nobody chose a quality");
+    }
+}
+
+const EIGHT: Quality = Quality {
+    direct_play: false,
+    limit: 8,
+};
+
+/// A title that had to start without the chosen limit says "Original" in the player, at its start as after a change of
+/// title; the title after it is asked with the limit again and says so.
+#[test]
+fn a_title_that_started_without_the_limit_says_original() {
+    let shown = |s: &PlayerScreen| s.vm().controls().quality.map(|q| q.direct_play);
+    let mut s = screen(PlayerScenario::Playing);
+    s.set_store(store("without-limit"), 0.0);
+    s.set_without_limit(true);
+    let plans = Arc::new(Limited(std::sync::Mutex::default()));
+    s.set_planner(Arc::clone(&plans) as Arc<dyn Planner>);
+    assert_eq!(shown(&s), Some(true));
+    // What the account says arrives later and changes nothing about it.
+    s.set_title_facts(None, None, Some(true));
+    assert_eq!(shown(&s), Some(true));
+    let mut now = 0.0;
+    for (n, original) in [(1, false), (2, true), (3, false)] {
+        now = frames(&mut s, now);
+        s.send_intent(PlayerIntent::NextEpisode, now);
+        now = frames(&mut s, now);
+        assert!(!s.switching(), "the plan has arrived");
+        picture_up(&mut s, now);
+        now = frames(&mut s, now);
+        let asked = plans.0.lock().unwrap().clone();
+        assert_eq!(asked.len(), n);
+        assert_eq!(asked[n - 1].quality, EIGHT, "{n}");
+        assert_eq!(s.vm().spec().item_id, asked[n - 1].id);
+        assert_eq!(shown(&s), Some(original), "{n}");
+    }
+}
+
 fn kept(st: &JsonFileStore) -> Option<Value> {
     st.get("bildformat")
 }

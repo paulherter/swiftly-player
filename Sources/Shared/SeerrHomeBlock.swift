@@ -118,6 +118,7 @@ struct SeerrHomeBlock: View {
             // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
             .swiftlyRailHoverRoom()
             .scrollIndicators(.hidden)
+            .railPaging(.posters(wide: wide))
         }
     }
 }
@@ -188,9 +189,9 @@ private struct ArrivalStack: View {
         .frame(height: height(count), alignment: .top)
         .frame(maxWidth: .infinity, alignment: .top)
         .overlay(alignment: .bottom) { if open { collapseButton } }
-        .contentShape(Rectangle())
-        // A tap anywhere on the closed stack opens it; the buttons of the front card keep their own taps.
-        .onTapGesture { if stacked, !open { setExpanded(true) } }
+        // A tap on the cards peeking out below opens the closed stack. Behind the cards, not around them: the buttons of the
+        // front card keep their own clicks.
+        .background { Color.clear.contentShape(Rectangle()).onTapGesture { if stacked, !open { setExpanded(true) } } }
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: Text("Alle Meldungen anzeigen")) { if stacked { setExpanded(true) } }
     }
@@ -242,10 +243,11 @@ private struct SwipeAwayCard: View {
     @State private var offset: CGFloat = 0
     @State private var phase: ScrollPhase = .idle
     @State private var left = false
-    /// The card has been seen in its place: before that the scroll area still reports offset 0 (the empty field), which
-    /// must not count as "the card went away".
-    @State private var seated = false
-    /// Where the area stands; set back to the card when the area changes width (see `onScrollGeometryChange`).
+    /// A finger (or the pointer) moved the card since it last stood in its place. **Only a hand takes a card away**: every
+    /// other offset comes from the layout (first frame, a new width, an area that was out of sight) and is put right.
+    @State private var moved = false
+    /// Where the area stands (see `seat`), and whether it was asked to go back to its place.
+    @State private var asked = false
     @State private var position = ScrollPosition(id: Field.card, anchor: .center)
     @Environment(\.wide) private var wide
 
@@ -272,36 +274,47 @@ private struct SwipeAwayCard: View {
         // would slide the card in from the side).
         .defaultScrollAnchor(.center)
         .scrollPosition($position)
-        .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentOffset.x, $0.containerSize.width] } action: { _, new in
-            // **A new width puts the card back in its place.** The area kept its old offset when it got narrower (the
-            // iPad's width cap, a relayout while scrolling the page), so the card stood off to the right with only its
-            // edge showing, and the stale offset
-            // could even count as swiped away.
-            if width > 0, abs(new[1] - width) > 1, phase != .interacting, !left {
-                width = new[1]
-                seated = false
-                position.scrollTo(id: Field.card, anchor: .center)
-                return
-            }
+        .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentOffset.x, $0.containerSize.width, $0.contentSize.width] } action: { _, new in
+            // A new width: the old offset says nothing about a hand any more.
+            if abs(new[1] - width) > 1, phase != .interacting { moved = false }
             offset = new[0]
             width = new[1]
             decide()
         }
         .onScrollPhaseChange { _, new in
             phase = new
+            if new == .interacting || new == .decelerating { moved = true }
             decide()
         }
         .accessibilityAction(named: Text("Ausblenden")) { close() }
     }
 
     private func decide() {
-        guard !left, width > 0 else { return }
-        if abs(offset - width) < 1 { seated = true }
-        guard seated, phase != .interacting else { return }
-        if abs(offset - width) > width * leaves {
+        guard !left, width > 0, phase != .interacting else { return }
+        if abs(offset - width) < 1 {
+            guard phase == .idle else { return }
+            moved = false
+            // In its place again: the request is done, so the next one is a change (the same request twice moves nothing).
+            if asked { asked = false; position = ScrollPosition(idType: Field.self) }
+        } else if moved, abs(offset - width) > width * leaves {
             left = true
             Theme.jerk(.lightweight)
             close()
+        } else if phase == .idle {
+            moved = false
+            seat()
+        }
+    }
+
+    /// **Puts the card back in its place.** The area keeps or loses its offset when its width changes (the iPad's width cap,
+    /// a turn, a layout without any width while the page is covered); at offset 0 the empty field shows and the card stands
+    /// off to the right with only its edge in the picture. After this layout, not in it: an area that just got its width back
+    /// has not laid out its three fields yet, and a move in the same pass ends at 0 again.
+    private func seat() {
+        DispatchQueue.main.async {
+            guard !left, !moved, phase == .idle, width > 0, abs(offset - width) >= 1 else { return }
+            asked = true
+            position.scrollTo(x: width)
         }
     }
 }
@@ -326,26 +339,30 @@ private struct ArrivalBanner: View {
                       hasPicture: arrival.poster.flatMap { URL(string: $0) } != nil,
                       picture: { Picture(url: arrival.poster.flatMap { URL(string: $0) }, corner: 0) },
                       actionTitle: "Abspielen", actionGlyph: Image(icon: "play.fill", size: 11), action: play,
-                      closeGlyph: Image(icon: "xmark", size: 13), closeLabel: "Ausblenden", close: close)
+                      closeGlyph: Image(icon: "xmark", size: 13), closeLabel: "Ausblenden", close: close,
+                      tapValue: badge.map { String(localized: "\($0) Meldungen") } ?? "", tap: tap)
             .appParts()
-            .contentShape(Rectangle())
-            .onTapGesture(perform: tap)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityValue(Text(verbatim: badge.map { String(localized: "\($0) Meldungen") } ?? ""))
-            .accessibilityAction(.default, tap)
             .background {
                 // Reduce Transparency: the stacked cards behind must not shine through.
                 if reduceTransparency {
-                    RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous).fill(Theme.groupsArea)
+                    RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous).fill(Theme.groupsArea)
                 }
             }
+            // Behind the front card a card shows its edge only: its poster reached down into that edge as a coloured strip.
             .overlay(
-                RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous)
+                RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous)
+                    .fill(Theme.reason)
+                    .overlay(RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous).fill(Theme.groupsArea))
+                    .opacity(depth > 0 ? 1 : 0)
+                    .allowsHitTesting(false)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous)
                     .fill(Color.black.opacity(SwiftlyTokens.State.stackStepDim * Double(depth)))
                     .allowsHitTesting(false)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous)
+                RoundedRectangle(cornerRadius: SwiftlyCorner.card, style: .continuous)
                     .strokeBorder(SwiftlyTokens.Colors.borderHairline.color.opacity(depth > 0 ? 1 : 0), lineWidth: SwiftlyPartsTheme.rowHairline)
                     .allowsHitTesting(false)
             )

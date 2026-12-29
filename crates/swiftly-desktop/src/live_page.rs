@@ -49,13 +49,13 @@ const LIST_ROW_H: f32 = 64.0;
 const GRID_MARGIN: u32 = 12;
 const RULER_H: f32 = 28.0;
 const NAME_W: f32 = 112.0;
-/// Where the chip row stands (the Catalyst page: the top row of the suite above it, chips 111 pt layout from the top) and
+/// Where the chip row stands (36 under the suite's top row, as on the iPad's picture of the same page) and
 /// the room under it up to the ruler (the status line's place, `LiveTVView.statusLine`).
-const CHIPS_TOP: f32 = 111.0;
+const CHIPS_TOP: f32 = 100.0;
 const CHIPS_H: f32 = 32.0;
 const BELOW_CHIPS: f32 = 38.0;
 /// The room between the header (the chips, or the bar row alone when there are none) and a page without a status line: the
-/// loading grid's ruler starts 156 and a status page's room 112 from the window's top on the Mac's pictures.
+/// loading grid's ruler starts 45 under the chips' top on the Mac's pictures.
 const HEADER_GAP: f32 = 13.0;
 /// The chips' own room above them (`Spacing.md`); it goes with them when there is no channel to choose.
 const CHIPS_PAD: f32 = 12.0;
@@ -63,6 +63,9 @@ const CHIPS_PAD: f32 = 12.0;
 const SEGMENT_MIN: u32 = 120;
 /// Room one ruler label needs (`LiveGuideSpec.tickLabel`).
 const TICK_LABEL: f32 = 44.0;
+/// How long (ms) the page keeps drawing after it asked the core for something, as the suite does after an input: the answer
+/// shows at once. A later one shows with the next look of the idle app (`Suite::live_idle`).
+const ANSWER_MS: f64 = 2500.0;
 /// Where the now line rests right of the channel column (`Spacing.guideNowLead`).
 const NOW_LEAD: f32 = 20.0;
 
@@ -499,8 +502,12 @@ pub struct LivePage {
     /// The rows on screen as last told to the core: first row, count, all rows, group and first built channel.
     told: Option<(u32, u32, u32, String, String)>,
     hub: HubSlot,
+    /// What the page was last built with ([`LivePage::parts`]).
+    drawn: Option<Parts>,
     /// The sideways offset ([`LivePage::guide_x`]) the page was last built with.
     drawn_x: i32,
+    /// Until when (ms, app clock) an answer of the core is waited for ([`ANSWER_MS`]).
+    answer_until: f64,
     scrolled: bool,
     /// The next scroll to the now line is the one of "Jetzt": it glides. The page opens at the line, and a day too.
     glides_to_now: bool,
@@ -565,7 +572,9 @@ impl LivePage {
             built: (0, 0),
             told: None,
             hub,
+            drawn: None,
             drawn_x: 0,
+            answer_until: 0.0,
             scrolled: false,
             glides_to_now: false,
             mode,
@@ -604,12 +613,17 @@ impl LivePage {
         self.mode
     }
 
-    fn sync(&mut self) {
-        let key = (
+    /// The versions of the core's list and guide and the minute: the snap is read again when one of them moves.
+    fn bells(&self) -> (u64, u64, i64) {
+        (
             self.tv.vm().channels().version(),
             self.tv.vm().guide().version(),
             self.tv.now_ms() / 60_000,
-        );
+        )
+    }
+
+    fn sync(&mut self) {
+        let key = self.bells();
         let (first, count) = self.rows_on_screen();
         let built = built_rows(first, count);
         if key != self.seen {
@@ -629,7 +643,14 @@ impl LivePage {
         }
         self.tell_rows(first, count);
         self.drawn_x = self.guide_x();
-        self.ui.set_parts(Parts {
+        let parts = self.parts();
+        self.drawn = Some(parts.clone());
+        self.ui.set_parts(parts);
+    }
+
+    /// What the page is built from as it stands now.
+    fn parts(&self) -> Parts {
+        Parts {
             snap: Arc::clone(&self.snap),
             pics: self.hub.stamp(),
             edit: self.edit,
@@ -668,7 +689,7 @@ impl LivePage {
                     state
                 }
             },
-            scroll_x: self.drawn_x,
+            scroll_x: self.guide_x(),
             covered: self
                 .ui
                 .scroll_of("live-scroll")
@@ -678,7 +699,7 @@ impl LivePage {
             field: self
                 .field
                 .view(swiftly_l10n::tr(PLACEHOLDER), false, self.now),
-        });
+        }
     }
 
     /// How far the guide is scrolled sideways, in whole points.
@@ -724,6 +745,7 @@ impl LivePage {
     fn search(&mut self) {
         let q = self.field.editor.text().to_owned();
         self.seen = (u64::MAX, u64::MAX, i64::MIN);
+        self.answer_until = self.now + ANSWER_MS;
         self.tv
             .vm()
             .send_channels(ChannelsIntent::Search(q.clone()));
@@ -1062,6 +1084,12 @@ impl LivePage {
             })
     }
 
+    /// The grid rows the snap has to hold for the rows on screen.
+    fn rows_to_build(&self) -> (u32, u32) {
+        let (first, count) = self.rows_on_screen();
+        built_rows(first, count)
+    }
+
     /// Tells the core which rows are on screen. The servers hand the programme out in pages of channels and the core fetches
     /// only the pages of the rows it is told about, for the guide and for the list alike.
     fn tell_rows(&mut self, first: u32, count: u32) {
@@ -1088,6 +1116,7 @@ impl LivePage {
             count: now.1,
         });
         self.told = Some(now);
+        self.answer_until = self.now + ANSWER_MS;
     }
 
     /// The scroll view with the channels, scrolled so grid row `row` is the first one (tests, scripts).
@@ -1133,7 +1162,8 @@ impl LivePage {
         self.hub.finish(&mut list);
         self.drain();
         self.start_at_now_line(now);
-        (list, true)
+        // The page that closed in this frame is followed by one without it.
+        (list, self.closed || self.wants_frame())
     }
     /// Shows the logos of the server through `hub`.
     #[must_use]
@@ -1164,10 +1194,25 @@ impl LivePage {
         }
     }
 
-    /// The page asks for the next frame while a picture loads, and otherwise polls the core's bells each frame. Once it is
+    /// The page asks for the next frame while something moves or loads, while an answer of the core is due, and while it
+    /// stands other than it was last built. At rest it asks for none: a change of the core and the next minute show with
+    /// the idle app's look at the page four times a second (`Suite::live_idle`), a logo wakes the window itself. Once it is
     /// closed it asks for none: the suite takes a closed page away only then, and an unseen page takes the clicks.
     pub fn wants_frame(&self) -> bool {
         !self.closed
+            && (self.hub.busy()
+                || self.ui.needs_frame()
+                || self.now < self.answer_until
+                || self.play.is_some()
+                || self.bells() != self.seen
+                || self.rows_to_build() != self.built
+                || self.drawn.as_ref() != Some(&self.parts()))
+    }
+
+    /// The next moment (ms, app clock) the page changes without an event: the caret of its search field toggles.
+    pub fn next_wake(&self, now: f64) -> Option<f64> {
+        self.wants_text()
+            .then(|| swiftly_ui::field::next_blink_at(now, self.field.last_input_ms))
     }
     /// What a screen reader gets.
     pub fn a11y_nodes(&self) -> Vec<A11yNode> {
@@ -1356,7 +1401,7 @@ const TILE_H: f32 = 32.0;
 fn tile_plate(hue: u16) -> Node {
     Node::rect(
         crate::home::hsb(f32::from(hue) / 360.0, 0.35, 0.35),
-        swiftly_design::tokens_generated::desktop::RADIUS_CONTROL,
+        swiftly_ui::corner::CONTROL,
     )
 }
 
@@ -1418,7 +1463,7 @@ fn loading_grid() -> Node {
                 crate::home::bone(
                     f32::from(*minutes) * PER_MIN - GAP,
                     TILE_ROW,
-                    swiftly_design::tokens_generated::touch::RADIUS_CONTROL,
+                    swiftly_ui::corner::CONTROL,
                 )
                 .key(format!("live-bone:{r}:{i}").as_str()),
             );
@@ -1444,13 +1489,7 @@ const EDIT_HEAD: f32 = 200.0;
 /// The rows of "Sender bearbeiten" before the channels are there.
 fn loading_rows(width: f32) -> Node {
     let rows = (0..8)
-        .map(|_| {
-            crate::home::bone(
-                width,
-                44.0,
-                swiftly_design::tokens_generated::touch::RADIUS_CONTROL,
-            )
-        })
+        .map(|_| crate::home::bone(width, 44.0, swiftly_ui::corner::CONTROL))
         .collect();
     Node::vstack(Align::Start, Some(8.0), rows)
         .a11y(A11yNode::new(
@@ -1621,7 +1660,7 @@ fn info_sheet(cx: &Cx, env: &Env, info: &Info) -> Node {
                 cx,
                 label,
                 swiftly_design::TextStyle {
-                    size: 17.0,
+                    size: swiftly_design::tokens_generated::desktop::TEXT_HEADING_CATEGORY.size,
                     weight: 600,
                     tracking: 0.15,
                     uppercase: false,
@@ -1688,7 +1727,7 @@ fn view(
             None => edit_page(&k, &p.snap, p.bar),
         }
     });
-    let page = crate::desk::over(page, deeper, Alignment::TOP_LEADING);
+    let page = crate::desk::lay(page, deeper, Alignment::TOP_LEADING);
     let sheet = p.info.as_ref().map(|i| info_sheet(cx, env, i));
     let page = crate::desk::over(page, sheet, Alignment::TOP_LEADING);
     crate::desk::over(page, p.menu.overlay(cx, env), Alignment::TOP_LEADING)
@@ -1706,7 +1745,7 @@ fn view_page(
     let f: Fm = forms::fm(env);
     let s = &p.snap;
     // The wide page margin of the Catalyst pages (`Theme.margin(wide: true)`), for the chips and the grid.
-    let edge = 28.0;
+    let edge = crate::desk::EDGE;
     // The Catalyst page (`LiveTVView.gridPage`): no title, no search and no mode switch here (the top row of the suite carries
     // the search field and the profile picture; the list is the phone's); the group chips with the day chip behind them
     // (`chips(days:)`, `AppParts.chip`), the status line's room under them, then the guide.
@@ -2040,7 +2079,7 @@ fn grid(
         ],
     );
     if !off_now {
-        return crate::desk::over(page, None, Alignment::BOTTOM_TRAILING);
+        return crate::desk::lay(page, None, Alignment::BOTTOM_TRAILING);
     }
     // "Jetzt" (`LiveGuideGrid`): a raised capsule at the bottom right, `labelActionSmall`, `Spacing.md` from the corner.
     let high = forms::onest_line(15.0) + 2.0 * 8.0;
@@ -2071,7 +2110,7 @@ fn grid(
         .opacity(1.0, feel::hover())
         .with_parent()
         .key("jetzt.in");
-    crate::desk::over(page, Some(pill), Alignment::BOTTOM_TRAILING)
+    crate::desk::lay(page, Some(pill), Alignment::BOTTOM_TRAILING)
 }
 
 /// Where a ruler label stands right of the channel column and how much of it shows. Past the left edge it sticks there until
@@ -2132,7 +2171,7 @@ fn guide_ruler(cx: &Cx, s: &Snap, now_x: f32, scroll_x: f32, covered: bool) -> N
     // from the top, centred on the line.
     if !s.now_label.is_empty() {
         let small = swiftly_text::TextStyle::from(swiftly_design::TextStyle {
-            size: 13.0,
+            size: swiftly_design::tokens_generated::touch::TEXT_CAPTION_DEFAULT.size,
             weight: 400,
             tracking: 0.09,
             uppercase: false,
@@ -2186,10 +2225,7 @@ fn guide_logo(
         onest_text(cx, initials, (11.0, 600, 0.0), color::TEXT_SECONDARY, false)
             .frame(Some(32.0), Some(24.0), Alignment::CENTER)
             .background(
-                Node::rect(
-                    color(color::SURFACE_CONTROL),
-                    swiftly_design::tokens_generated::desktop::RADIUS_CONTROL,
-                ),
+                Node::rect(color(color::SURFACE_CONTROL), swiftly_ui::corner::CONTROL),
                 Alignment::CENTER,
             )
     };
@@ -2272,7 +2308,7 @@ fn guide_tile(
     scroll_x: f32,
 ) -> Node {
     const MIN_TEXT: f32 = 56.0;
-    let corner = swiftly_design::tokens_generated::desktop::RADIUS_CONTROL;
+    let corner = swiftly_ui::corner::CONTROL;
     let fill = if c.gap {
         rgba(color::SURFACE_CONTROL, 0.3)
     } else if c.airing {
@@ -2333,7 +2369,7 @@ fn guide_tile(
             ))
     } else if show {
         let ts = swiftly_text::TextStyle::from(swiftly_design::TextStyle {
-            size: 13.0,
+            size: swiftly_design::tokens_generated::touch::TEXT_CAPTION_DEFAULT.size,
             weight: 400,
             tracking: 0.1,
             uppercase: false,
@@ -2396,7 +2432,7 @@ fn edit_page(k: &crate::detail_screen::Kit, s: &Snap, strength: u8) -> Node {
         ));
     }
     // `CardView`: `Theme.groupsArea`, `cornerCard`, the page margin on both sides.
-    let corner = swiftly_design::tokens_generated::touch::RADIUS_CARD;
+    let corner = swiftly_ui::corner::CARD;
     let card = crate::browse::wide(
         Node::vstack(Align::Start, Some(0.0), rows).clipped_rounded(corner),
         Alignment::TOP_LEADING,
@@ -2453,13 +2489,7 @@ fn sub_page(k: &crate::detail_screen::Kit, title: &str, body: Node, strength: u8
     let ground =
         Node::rect(color(color::SURFACE_BASE), 0.0).on_tap_silent(Action::from("sub-ground"));
     let page = fill_frame(scroll, Alignment::TOP_LEADING).overlay(
-        crate::detail_screen::top_bar_share(
-            k,
-            title,
-            crate::home::HeadBar::subpage(strength),
-            None,
-            false,
-        ),
+        crate::detail_screen::top_bar(k, title, crate::home::HeadBar::subpage(strength), None),
         Alignment::TOP,
     );
     fill_frame(
@@ -2607,10 +2637,7 @@ pub(crate) fn free_logo(cx: &Cx, hub: Option<&crate::hub::ImageHub>, r: &Row) ->
         )
         .frame(Some(W), Some(H), Alignment::CENTER)
         .background(
-            Node::rect(
-                color(color::SURFACE_CONTROL),
-                swiftly_design::tokens_generated::desktop::RADIUS_CONTROL,
-            ),
+            Node::rect(color(color::SURFACE_CONTROL), swiftly_ui::corner::CONTROL),
             Alignment::CENTER,
         )
     };
@@ -2810,20 +2837,20 @@ mod state_tests {
         assert!(!off, "{got:?} is not {want:?}");
     }
 
-    /// Measured on `mac-livetv-loading.png`: the first tile starts 116 right of the page's edge and 188 under the
-    /// window's top, 45 minutes wide and 76 high.
+    /// Measured on `mac-livetv-loading.png`: the first tile starts 116 right of the page's edge and 77 under the
+    /// chips' top ([`CHIPS_TOP`], 100 under the window's since the Mac's new top row), 45 minutes wide and 76 high.
     #[test]
     fn the_loading_grid_stands_where_the_mac_has_it() {
         for page in [None, Some(PageState::Loading)] {
             let ui = drawn(page, None);
             near(
                 ui.frame_of("live-bone:0:0").unwrap(),
-                [116.0, 188.0, 221.0, 76.0],
+                [116.0, 177.0, 221.0, 76.0],
                 0.5,
             );
             near(
                 ui.frame_of("live-bone:1:1").unwrap(),
-                [416.0, 268.0, 121.0, 76.0],
+                [416.0, 257.0, 121.0, 76.0],
                 0.5,
             );
             assert!(ui.frame_of("live-notice").is_none());
@@ -2839,7 +2866,7 @@ mod state_tests {
         assert!(ui.frame_of("live-chips").is_some());
         near(
             ui.frame_of("live-notice").unwrap(),
-            [0.0, 156.0, PAGE.0, 753.0],
+            [0.0, 145.0, PAGE.0, 764.0],
             0.5,
         );
 
@@ -2853,7 +2880,7 @@ mod state_tests {
             );
             near(
                 ui.frame_of("live-notice").unwrap(),
-                [0.0, 112.0, PAGE.0, 797.0],
+                [0.0, 101.0, PAGE.0, 808.0],
                 0.5,
             );
         }
@@ -3008,17 +3035,21 @@ mod state_tests {
                 cells: vec![cell("Eins", false), cell("", true), cell("Zwei", false)],
             }];
         });
-        assert!(ui.frame_of("back-button").is_some());
         let heart = ui.frame_of("prog.fav").unwrap();
         near(
             [heart[0] + heart[2], 0.0, 0.0, 0.0],
-            [PAGE.0 - 28.0, 0.0, 0.0, 0.0],
+            [PAGE.0 - crate::desk::EDGE, 0.0, 0.0, 0.0],
             0.5,
         );
         let play = ui.frame_of("prog.play").unwrap();
         near(
             play,
-            [28.0, heart[1] + 44.0 + 16.0, PAGE.0 - 56.0, 52.0],
+            [
+                crate::desk::EDGE,
+                heart[1] + 44.0 + 16.0,
+                PAGE.0 - 2.0 * crate::desk::EDGE,
+                52.0,
+            ],
             0.5,
         );
         let (one, two) = (
@@ -3045,7 +3076,6 @@ mod state_tests {
         for page in [None, Some(PageState::Loading)] {
             let ui = edit(page);
             assert!(ui.frame_of("edit-loading").is_some());
-            assert!(ui.frame_of("back-button").is_some());
         }
         let none = notice(NoticeKind::NoChannels, NoticeAction::Refresh, true);
         let failed = TroublePage {
@@ -3055,10 +3085,9 @@ mod state_tests {
         for page in [PageState::Empty(none), PageState::Error(failed)] {
             let mut ui = edit(Some(page));
             assert!(ui.frame_of("edit-loading").is_none());
-            assert!(ui.frame_of("back-button").is_some());
             let [x, y, w, h] = ui.frame_of("edit-notice").unwrap();
             assert!(y >= 0.0 && y + h <= PAGE.1, "whole in the window: {y} {h}");
-            assert!(x >= 28.0 && x + w <= PAGE.0 - 28.0);
+            assert!(x >= crate::desk::EDGE && x + w <= PAGE.0 - crate::desk::EDGE);
             // The button of this page, not the one of the page below.
             let [x, y, w, h] = ui.frame_of("retry").unwrap();
             ui.touch_down(x + w / 2.0, y + h / 2.0, 2_000.0);
@@ -3094,7 +3123,12 @@ mod state_tests {
         let card = ui.frame_of("edit-card").unwrap();
         near(
             [card[0], card[2], 0.0, 0.0],
-            [28.0, PAGE.0 - 56.0, 0.0, 0.0],
+            [
+                crate::desk::EDGE,
+                PAGE.0 - 2.0 * crate::desk::EDGE,
+                0.0,
+                0.0,
+            ],
             0.5,
         );
         let (one, two) = (
@@ -3300,5 +3334,322 @@ mod state_tests {
             "20:15\u{2013}21:45 \u{b7} Sport"
         );
         assert_eq!(detail_meta("", "Heute", ""), "Heute");
+    }
+}
+
+#[cfg(test)]
+mod rest_tests {
+    use super::*;
+
+    /// The page at rest asks for no frame, and the idle app's looks at it (four a second) ask for none either; what moves it
+    /// asks again.
+    #[test]
+    fn a_resting_page_asks_for_no_frame() {
+        let dir = std::env::temp_dir().join(format!("swiftly-live-rest-{}", std::process::id()));
+        let core = crate::store::open_in_config_dir(&dir, || {
+            crate::live::Core::open_with(Some(swiftly_net::MockTransport::new()))
+        })
+        .expect("the scripted core");
+        let tv = core
+            .live_tv(
+                &crate::home_data::account(),
+                Arc::new(crate::player_screen::SimEngine::default()),
+                Arc::new(crate::player_screen::NoReports),
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect("live tv");
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 800.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut page = LivePage::new(env, Cx::deterministic(), Arc::new(tv), Mode::Guide);
+        let mut now = 0.0;
+        let rest = |page: &mut LivePage, now: &mut f64| {
+            let began = std::time::Instant::now();
+            while page.frame(*now).1 {
+                assert!(began.elapsed().as_secs() < 20, "it goes on drawing");
+                *now += 1000.0 / 60.0;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        rest(&mut page, &mut now);
+        assert!(!page.wants_frame());
+        // A minute that passes meanwhile may ask for a few.
+        let asked = (0..20)
+            .filter(|_| {
+                now += 250.0;
+                page.frame(now).1
+            })
+            .count();
+        assert!(asked < 5, "{asked} of 20 looks asked for more");
+
+        rest(&mut page, &mut now);
+        page.tv.vm().send_channels(ChannelsIntent::Refresh);
+        assert!(page.wants_frame(), "the core's list moved");
+        rest(&mut page, &mut now);
+        page.open_edit();
+        assert!(page.wants_frame(), "another page of it opens");
+        rest(&mut page, &mut now);
+
+        // The caret of the search field is woken for when it toggles, not drawn for at every frame.
+        assert_eq!(page.next_wake(now), None);
+        page.focus_search();
+        assert!(page.wants_frame(), "the field opens");
+        rest(&mut page, &mut now);
+        assert!(page.next_wake(now).is_some_and(|at| at > now));
+
+        while page.is_open() {
+            page.back(now);
+        }
+        assert!(!page.wants_frame());
+        assert!(page.frame(now).1, "one more frame shows what was under it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A scripted server with two channels that have a logo each. On the first "Vorher" runs until `turn` (unix seconds) and
+    /// "Nachher" from then on, on the second "Lang" runs all the time.
+    fn server(turn: f64) -> swiftly_net::MockTransport {
+        let at = |s: f64| swiftly_model::timestamp_days_before(s, 0);
+        let show = |id: &str, channel: &str, name: &str, from: f64, to: f64| {
+            format!(
+                r#"{{"Id":"{id}","ChannelId":"{channel}","Name":"{name}","StartDate":"{}","EndDate":"{}"}}"#,
+                at(from),
+                at(to)
+            )
+        };
+        let shows = [
+            show("p1", "c1", "Vorher", turn - 1800.0, turn),
+            show("p2", "c1", "Nachher", turn, turn + 3600.0),
+            show("p3", "c2", "Lang", turn - 1200.0, turn + 2400.0),
+        ];
+        let shows = format!(r#"{{"Items":[{}],"TotalRecordCount":3}}"#, shows.join(","));
+        let channels = r#"{"Items":[{"Id":"c1","Name":"Eins","ChannelNumber":"1","ImageTags":{"Primary":"t1"}},{"Id":"c2","Name":"Zwei","ChannelNumber":"2","ImageTags":{"Primary":"t2"}}],"TotalRecordCount":2}"#;
+        let days = format!(
+            r#"{{"StartDate":"{}","EndDate":"{}"}}"#,
+            at(turn - 86_400.0),
+            at(turn + 86_400.0)
+        );
+        let info = r#"{"IsEnabled":true,"EnabledUsers":["demo-user"]}"#;
+        swiftly_net::MockTransport::new()
+            .route("LiveTv/Info", 200, info)
+            .route("LiveTv/GuideInfo", 200, &days)
+            .route("LiveTv/Channels", 200, channels)
+            .route("LiveTv/Programs/Recommended", 200, &shows)
+            .route("LiveTv/Programs", 200, &shows)
+    }
+
+    fn core_over(
+        name: &str,
+        server: swiftly_net::MockTransport,
+    ) -> (crate::live::Core, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("swiftly-live-{name}-{}", std::process::id()));
+        let core =
+            crate::store::open_in_config_dir(&dir, || crate::live::Core::open_with(Some(server)));
+        (core.expect("the scripted core"), dir)
+    }
+
+    /// The page in a window that is drawn as the app draws it: at once when the page asks for a frame, else with the look four
+    /// times a second, which shows its picture when that is another one than before.
+    struct Window {
+        page: LivePage,
+        now: f64,
+        more: bool,
+        list: swiftly_render::DrawList,
+    }
+
+    impl Window {
+        fn new(core: &crate::live::Core, cx: Cx, mode: Mode) -> Window {
+            let tv = core
+                .live_tv(
+                    &crate::home_data::account(),
+                    Arc::new(crate::player_screen::SimEngine::default()),
+                    Arc::new(crate::player_screen::NoReports),
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .expect("live tv");
+            let env = Env::new(
+                swiftly_layout::Size::new(1280.0, 800.0),
+                1.0,
+                swiftly_ui::Idiom::Desktop,
+            );
+            let mut page = LivePage::new(env, cx, Arc::new(tv), mode);
+            let (list, more) = page.frame(0.0);
+            Window {
+                page,
+                now: 0.0,
+                more,
+                list,
+            }
+        }
+
+        fn step(&mut self) {
+            self.now += if self.more { 1000.0 / 60.0 } else { 250.0 };
+            (self.list, self.more) = self.page.frame(self.now);
+        }
+
+        fn until(&mut self, what: &str, ok: impl Fn(&Window) -> bool) {
+            let began = std::time::Instant::now();
+            while !ok(self) {
+                assert!(began.elapsed().as_secs() < 20, "timed out: {what}");
+                self.step();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+
+        fn picture(&self) -> String {
+            format!("{:?}", self.list)
+        }
+
+        /// What runs on the first channel, by the list.
+        fn on_air(&self) -> Option<&str> {
+            self.page.snap.rows.first()?.now.as_deref()
+        }
+
+        /// Whether the guide's running cell of the first channel is `title`.
+        fn guide_airs(&self, title: &str) -> bool {
+            let row = self.page.snap.grid.first();
+            row.is_some_and(|g| g.cells.iter().any(|c| c.airing && c.title == title))
+        }
+
+        /// How far the programme of the second channel is.
+        fn share(&self) -> f32 {
+            self.page.snap.rows.get(1).map_or(0.0, |r| r.progress)
+        }
+    }
+
+    /// Nobody touches the resting page. With the next full minute the now line moves on, the bar of a running programme grows
+    /// and the next programme takes the place of one that ended, in the guide and in the list.
+    #[test]
+    fn the_resting_page_follows_the_clock_by_itself() {
+        // The next full minute, or the one after it when that is too near to have the page at rest before.
+        let wall = swiftly_vm::wall_secs();
+        let mut turn = (wall / 60.0).floor() * 60.0 + 60.0;
+        if turn - wall < 20.0 {
+            turn += 60.0;
+        }
+        let (core, dir) = core_over("minute", server(turn));
+        let mut guide = Window::new(&core, Cx::deterministic(), Mode::Guide);
+        let mut list = Window::new(&core, Cx::deterministic(), Mode::List);
+        guide.until("the guide", |w| w.guide_airs("Vorher"));
+        list.until("the list", |w| {
+            w.on_air() == Some("Vorher") && w.share() > 0.0
+        });
+        guide.until("the guide rests", |w| !w.more);
+        list.until("the list rests", |w| !w.more);
+        let line = (
+            guide.page.snap.now_min,
+            guide.page.snap.now_label.clone(),
+            guide.picture(),
+        );
+        let bar = (list.share(), list.picture());
+
+        let began = std::time::Instant::now();
+        // At midnight the guide begins anew: its minutes count from there, and the clock on the line starts over.
+        while !guide.guide_airs("Nachher")
+            || (guide.page.snap.now_min <= line.0 && guide.page.snap.now_label >= line.1)
+            || list.on_air() != Some("Nachher")
+            || list.share() <= bar.0
+        {
+            assert!(
+                began.elapsed().as_secs() < 100,
+                "at rest: guide {} {}, list {:?} {}",
+                guide.page.snap.now_min,
+                guide.guide_airs("Nachher"),
+                list.on_air(),
+                list.share()
+            );
+            guide.step();
+            list.step();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_ne!(guide.page.snap.now_label, line.1, "the time on the line");
+        assert_ne!(guide.picture(), line.2, "the guide is drawn anew");
+        assert_ne!(list.picture(), bar.1, "the list is drawn anew");
+        let said = list.page.a11y_nodes();
+        assert!(
+            said.iter().any(|n| n.label.contains("Nachher")),
+            "the list says what runs now"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The loader of the logos, whose answers are kept back until `open`.
+    struct Late {
+        inner: swiftly_images::ImageLoader<swiftly_images::fixture::FixtureImages>,
+        open: Rc<std::cell::Cell<bool>>,
+    }
+
+    impl crate::hub::Backend for Late {
+        fn request(
+            &self,
+            url: &swiftly_images::Url,
+            border: u32,
+            priority: swiftly_images::Priority,
+        ) -> swiftly_images::Slot {
+            let slot = self.inner.request(url, border, priority);
+            if self.open.get() {
+                slot
+            } else {
+                swiftly_images::Slot::Loading
+            }
+        }
+        fn cancel(&self, url: &swiftly_images::Url) {
+            self.inner.cancel(url);
+        }
+        fn poll(&self) -> Vec<String> {
+            if self.open.get() {
+                self.inner.poll()
+            } else {
+                Vec::new()
+            }
+        }
+        fn tones(&self, url: &swiftly_images::Url) -> Option<Vec<f64>> {
+            self.open.get().then(|| self.inner.tones(url)).flatten()
+        }
+        fn settle(&self) {
+            self.inner.settle();
+        }
+    }
+
+    /// Logos that come long after the page stands are drawn by themselves, and the page rests once they are in.
+    #[test]
+    fn late_logos_show_by_themselves() {
+        let (core, dir) = core_over("logos", server(swiftly_vm::wall_secs() + 1200.0));
+        let cx = Cx::deterministic();
+        let open = Rc::new(std::cell::Cell::new(false));
+        let device = swiftly_images::Device::Mac;
+        let late = Late {
+            inner: swiftly_images::ImageLoader::new(
+                Arc::new(swiftly_images::fixture::FixtureImages),
+                None,
+                device,
+            ),
+            open: Rc::clone(&open),
+        };
+        let hub = crate::hub::ImageHub::new(Box::new(late), &cx, 1.0, device);
+        let mut w = Window::new(&core, cx, Mode::List);
+        w.page = w.page.with_images(Rc::clone(&hub));
+        let logos = |w: &Window| {
+            let quads = w.list.quads().iter();
+            quads
+                .filter(|q| q.kind == swiftly_render::QuadKind::Image && hub.in_region(q.uv))
+                .filter(|q| q.color.a > 0.9)
+                .count()
+        };
+        w.until("the rows", |w| w.on_air() == Some("Vorher"));
+        w.until("the logos are asked for", |_| hub.image_counts().0 == 2);
+        for _ in 0..300 {
+            w.step();
+            assert!(w.more, "a logo is on its way");
+        }
+        assert_eq!(logos(&w), 0);
+        open.set(true);
+        w.until("both logos", |w| logos(w) >= 2);
+        w.until("rest", |w| !w.more);
+        assert!(logos(&w) >= 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

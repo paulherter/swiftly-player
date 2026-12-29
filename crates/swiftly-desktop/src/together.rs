@@ -15,14 +15,15 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use swiftly_images::{ImageAddress, ImageKind, ImageMetric, ImageSelection};
-use swiftly_jellyfin::{ForeignCommand, OwnHeaders, RemoteSession};
+use swiftly_jellyfin::{ForeignCommand, RemoteSession};
 use swiftly_model::Item;
 use swiftly_net::{ErrorKind, Url};
 use swiftly_playback::handoff_flow::{SETTLE_STEP_MS, SETTLE_TRIES, TICK_SECONDS};
 use swiftly_playback::takeover::{self, TakeoverEvent};
+use swiftly_settings::KeyValueStore;
 use swiftly_sync::{
-    CallResult, Effect, KEEP_ALIVE, KEEP_ALIVE_INTERVAL, LinkError, PlayOrder, PlayerAction,
-    PlayerView, RemoteCommand, RemoteControl, RemoteOutput, ServerCtx, SyncPlayCall,
+    CallResult, Effect, KEEP_ALIVE, KEEP_ALIVE_INTERVAL, LinkAbsence, LinkError, PlayOrder,
+    PlayerAction, PlayerView, RemoteCommand, RemoteControl, RemoteOutput, ServerCtx, SyncPlayCall,
     SyncPlayClient, SyncPlayPostDirection,
 };
 use swiftly_vm::{AccountRef, GroupHook, Shared, SharedIntent, SharedPart, SharedVm, TakeoverPart};
@@ -274,6 +275,11 @@ pub struct HandOver {
     pub subtitle: Option<i64>,
 }
 
+/// The stored switch Swiftly Connect, on by default.
+fn connect_on(core: &Core) -> bool {
+    core.settings.get_bool("swiftlyConnect").unwrap_or(true)
+}
+
 struct Inner {
     core: Arc<Core>,
     account: AccountRef,
@@ -289,6 +295,8 @@ struct Inner {
     seen_errors: Mutex<u64>,
     hint: Mutex<Option<(String, Instant)>>,
     player_open: AtomicBool,
+    /// Swiftly Connect as this hub last told the server.
+    connect: AtomicBool,
     stopped: AtomicBool,
     log: Mutex<Vec<String>>,
     /// Wakes the clock thread when the session may have set a new deadline.
@@ -311,18 +319,10 @@ impl Hub {
         self_name: Option<&str>,
     ) -> Result<Hub, ErrorKind> {
         let client = core.client_for(account)?;
-        let base = Url::parse(&account.base_url).ok();
-        let mut headers: Vec<(String, String)> = base
-            .as_ref()
-            .map(|u| {
-                OwnHeaders::of(u)
-                    .into_iter()
-                    .map(|h| (h.name, h.value))
-                    .collect()
-            })
-            .unwrap_or_default();
-        headers.push(("Authorization".into(), client.authorization_header()));
-        headers.push(("Accept".into(), "application/json".into()));
+        let headers = vec![
+            ("Authorization".into(), client.authorization_header()),
+            ("Accept".into(), "application/json".into()),
+        ];
         let ctx = ServerCtx {
             base: account.base_url.clone(),
             user_id: account.user_id.clone(),
@@ -334,6 +334,9 @@ impl Hub {
             &account.device_id,
             &account.user_id,
         );
+        // Before the first report: every one says whether the other devices may use this one.
+        let connect = connect_on(core);
+        swiftly_jellyfin::set_swiftly_connect(connect);
         let (jobs, queue) = channel();
         let inner = Arc::new(Inner {
             core: Arc::clone(core),
@@ -352,6 +355,7 @@ impl Hub {
             seen_errors: Mutex::new(0),
             hint: Mutex::new(None),
             player_open: AtomicBool::new(false),
+            connect: AtomicBool::new(connect),
             stopped: AtomicBool::new(false),
             log: Mutex::new(Vec::new()),
             wake: (Mutex::new(()), Condvar::new()),
@@ -808,6 +812,10 @@ impl Inner {
 
     /// The worker: serial server calls and the poll of the other devices.
     fn work(self: &Arc<Self>, queue: &Receiver<Job>) {
+        // Off since the last run: nobody is asked for, so the server hears it from here, with or without the control channel.
+        if !self.connect.load(Ordering::SeqCst) {
+            self.capabilities();
+        }
         let mut next_poll = Instant::now() + Duration::from_secs(1);
         loop {
             let wait =
@@ -832,6 +840,9 @@ impl Inner {
             }
             if self.stopped.load(Ordering::SeqCst) {
                 return;
+            }
+            if self.follow_connect() {
+                next_poll = Instant::now();
             }
             if Instant::now() >= next_poll {
                 // Also while a player is open: the devices of "Übergeben an …" must follow a TV that appears
@@ -924,6 +935,7 @@ impl Inner {
     /// The control channel: connect, read, keep alive, reconnect with the core's back-off, until stopped.
     fn socket(self: &Arc<Self>) {
         let mut ctl = RemoteControl::new();
+        let (began, mut absence) = (Instant::now(), LinkAbsence::default());
         while !self.stopped.load(Ordering::SeqCst) {
             let Some(url) = RemoteControl::socket_url(
                 &self.account.base_url,
@@ -942,7 +954,7 @@ impl Inner {
             let ended = match Link::connect(&url, &tls) {
                 Ok(mut link) => {
                     let _ = self.jobs.send(Job::Capabilities);
-                    let ended = self.read(&mut ctl, &mut link);
+                    let ended = self.read(&mut ctl, &mut link, &mut absence, began);
                     link.close();
                     ended
                 }
@@ -965,6 +977,7 @@ impl Inner {
                 "",
             );
             let _ = ctl.on_lost();
+            absence.lost(began.elapsed().as_secs_f64());
             let wait = Duration::from_secs_f64(ctl.next_reconnect_wait());
             let until = Instant::now() + wait;
             while Instant::now() < until && !self.stopped.load(Ordering::SeqCst) {
@@ -975,7 +988,13 @@ impl Inner {
 
     /// Reads one link until it ends; sends the keep-alive. Silence from the server is no sign of a dead link
     /// (a Jellyfin server stays quiet while the client reports); only a failed read or write ends it.
-    fn read(&self, ctl: &mut RemoteControl, link: &mut Link) -> LinkError {
+    fn read(
+        &self,
+        ctl: &mut RemoteControl,
+        link: &mut Link,
+        absence: &mut LinkAbsence,
+        began: Instant,
+    ) -> LinkError {
         let mut keep_every = Duration::from_secs_f64(KEEP_ALIVE_INTERVAL);
         let mut kept = Instant::now();
         loop {
@@ -988,6 +1007,7 @@ impl Inner {
                         keep_every = Duration::from_secs_f64(secs).min(keep_every);
                         kept = Instant::now();
                     }
+                    self.feed_cache(&text);
                     for out in ctl.process(&text) {
                         if let RemoteOutput::Send(reply) = &out {
                             if let Err(e) = link.send(reply) {
@@ -997,7 +1017,11 @@ impl Inner {
                         }
                         self.output(out, &text);
                     }
-                    if let Some(again) = ctl.on_received() {
+                    let again = ctl.on_received();
+                    if absence.received(began.elapsed().as_secs_f64(), now(), again.is_some()) {
+                        self.refresh_after_drop();
+                    }
+                    if let Some(again) = again {
                         self.output(again, "");
                     }
                 }
@@ -1009,7 +1033,25 @@ impl Inner {
                 if let Err(e) = link.send(KEEP_ALIVE) {
                     return e;
                 }
+                absence.kept_up(now());
             }
+        }
+    }
+
+    /// `LibraryChanged` / `UserDataChanged` make the cached lists and titles of the account stale: Start, the open lists and
+    /// title pages ask again by the core's own rule (as `RemoteChannel::feed_cache` for the other devices).
+    fn feed_cache(&self, raw: &str) {
+        if let (Some(cache), Some(event)) = (self.core.host().cache, swiftly_cache::parse_ws(raw)) {
+            cache.apply_event(&self.account, &event);
+        }
+    }
+
+    /// The link is back after a real outage, so messages may have been missed: every list of the account is stale and an open
+    /// title tries again (as `RemoteChannel::refresh_after_drop`).
+    fn refresh_after_drop(&self) {
+        if let Some(cache) = self.core.host().cache {
+            cache.lists_changed(&self.account);
+            cache.link_came_back();
         }
     }
 
@@ -1100,7 +1142,34 @@ impl Inner {
         }
     }
 
+    /// The switch Swiftly Connect (`AppModel.swiftlyConnect`): moved, it is told to the server at once, whatever was reported a
+    /// moment ago. Off, what the other devices showed goes away. Returns whether it was just turned on.
+    fn follow_connect(&self) -> bool {
+        let on = connect_on(&self.core);
+        if self.connect.swap(on, Ordering::SeqCst) == on {
+            return false;
+        }
+        swiftly_jellyfin::set_swiftly_connect(on);
+        if let Err(e) = self
+            .core
+            .client_for(&self.account)
+            .and_then(|c| futures_executor::block_on(c.report_capabilities()))
+        {
+            self.note(format!("swiftly connect: {e:?}"));
+        }
+        if !on {
+            lock(&self.targets).clear();
+            *lock(&self.hint) = None;
+            lock(&self.vm).sessions_polled(&[], now());
+        }
+        on
+    }
+
+    /// Asks for the other devices, only while Swiftly Connect is on.
     fn poll_sessions(&self) {
+        if !self.connect.load(Ordering::SeqCst) {
+            return;
+        }
         let Ok(c) = self.core.client_for(&self.account) else {
             return;
         };

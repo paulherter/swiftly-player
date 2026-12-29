@@ -626,3 +626,21 @@ fn syncplay_client_builds_the_requests() {
     assert_eq!(ping.url.as_str(), "http://h/SyncPlay/Ping");
     assert_eq!(ping.header("Content-Type"), Some("application/json"));
 }
+
+#[test]
+fn a_call_carries_the_own_headers_of_its_server() {
+    use swiftly_jellyfin::{OwnHeader, OwnHeaders};
+    let base = "https://sync-own-headers.test/jellyfin";
+    let url = swiftly_net::Url::parse(base).unwrap();
+    OwnHeaders::set_down(&[OwnHeader::new("X-Gate", "made-up")], &url);
+    let call = SyncPlayCall::List
+        .to_request(&ServerCtx {
+            base: base.into(),
+            user_id: "u".into(),
+            headers: vec![("Authorization".into(), "made-up-2".into())],
+        })
+        .unwrap();
+    OwnHeaders::set_down(&[], &url);
+    assert_eq!(call.header("X-Gate"), Some("made-up"));
+    assert_eq!(call.header("Authorization"), Some("made-up-2"));
+}

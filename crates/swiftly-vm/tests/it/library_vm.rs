@@ -1208,3 +1208,88 @@ fn the_empty_series_switch_changes_the_loaded_grid() {
     vm.send(LibraryIntent::Load);
     wait_for("the next load brings them", || has("m3"));
 }
+
+/// A series library on "Neueste" whose server counts no episode for the series `empty` names, opened and loaded.
+fn series_library(
+    total: usize,
+    empty: impl Fn(usize) -> bool + Send + Sync + 'static,
+) -> (Arc<Script>, LibraryVm<Script>) {
+    let net = Script::new(move |r| {
+        if !r.url.path().ends_with("/Items") {
+            return Some("{}".into());
+        }
+        let number =
+            |name: &str, or: usize| param(r, name).and_then(|v| v.parse().ok()).unwrap_or(or);
+        let page: Vec<_> = (0..total)
+            .map(|n| {
+                let mut m = movie(n);
+                m["Type"] = "Series".into();
+                // Every seventh full one comes without the two counts: that never hides it.
+                if empty(n) || n % 7 != 0 {
+                    let episodes = if empty(n) { 0 } else { 12 };
+                    m["ChildCount"] = episodes.into();
+                    m["RecursiveItemCount"] = episodes.into();
+                }
+                m
+            })
+            .skip(number("StartIndex", 0))
+            .take(number("Limit", 100))
+            .collect();
+        Some(list(&page, total))
+    });
+    let spec = LibrarySpec {
+        source: ShelfSource::new(Some("lib1"), Some("tvshows"), false, &[]),
+        genre: None,
+        remember_name: None,
+    };
+    let vm = vm(&net, &Arc::new(MemoryKeyValue::new()), spec);
+    vm.send(LibraryIntent::SetSorting {
+        sorting: Sorting::Latest,
+    });
+    (net, vm)
+}
+
+fn settled(vm: &LibraryVm<Script>) -> bool {
+    let s = vm.status();
+    s.status != LibraryStatus::Loading && !s.loading_more && !s.refreshing
+}
+
+/// F-598 (#111): 200 series, numbers 31 to 90 without an episode. The list ended after 30.
+#[test]
+fn a_run_of_empty_series_does_not_end_the_list() {
+    let (_, vm) = series_library(200, |n| (30..90).contains(&n));
+    wait_for("the first page", || settled(&vm));
+    for _ in 0..10 {
+        if vm.status().more_available {
+            vm.send(LibraryIntent::LoadMore);
+            wait_for("the next page", || settled(&vm));
+        }
+    }
+    let grid = vm.grid();
+    // The server says 200, it counts the 60 hidden ones too. The list is complete, so the number beside it is what is there.
+    assert_eq!((grid.tiles.len(), grid.total), (140, 140));
+    assert!(!vm.status().more_available);
+    let mut ids: Vec<_> = grid.tiles.iter().map(|t| t.id.clone()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 140, "no title twice");
+}
+
+/// F-598: the first 60 are empty. The page stayed empty for good; no tile could ask for the next one.
+#[test]
+fn empty_series_at_the_front_do_not_leave_the_page_empty() {
+    let (net, vm) = series_library(200, |n| n < 60);
+    wait_for("the first titles", || settled(&vm));
+    assert_eq!(vm.status().status, LibraryStatus::Ready);
+    assert_eq!(vm.grid().tiles.len(), 60);
+    assert_eq!(net.count("SortBy=DateCreated"), 2, "no more than needed");
+}
+
+#[test]
+fn a_library_of_empty_series_only_ends_empty() {
+    let (net, vm) = series_library(200, |_| true);
+    wait_for("the end", || settled(&vm));
+    assert_eq!(vm.status().status, LibraryStatus::Empty);
+    assert!(!vm.status().more_available);
+    assert_eq!(net.count("SortBy=DateCreated"), 4, "every part once");
+}

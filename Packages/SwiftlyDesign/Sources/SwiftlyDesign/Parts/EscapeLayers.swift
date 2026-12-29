@@ -7,12 +7,16 @@ import SwiftUI
 @MainActor
 public final class EscapeLayers {
     public static let shared = EscapeLayers()
-    private var layers: [(id: UUID, close: () -> Void)] = []
+    private var layers: [(id: UUID, card: Bool, close: () -> Void)] = []
 
-    public func add(_ id: UUID, _ close: @escaping () -> Void) {
+    public func add(_ id: UUID, card: Bool = false, _ close: @escaping () -> Void) {
         layers.removeAll { $0.id == id }
-        layers.append((id, close))
+        layers.append((id, card, close))
     }
+
+    /// The topmost layer is a card or menu box drawn inside its page. The system does not know it: a cover under it (the profile)
+    /// takes Esc for itself and goes with everything on it, unless the press is taken before (`PlayerEscape`, F-607).
+    public var cardOnTop: Bool { layers.last?.card ?? false }
 
     public func remove(_ id: UUID) { layers.removeAll { $0.id == id } }
 
@@ -26,11 +30,12 @@ public final class EscapeLayers {
 }
 
 private struct EscapeLayer: ViewModifier {
+    let card: Bool
     let close: () -> Void
     @State private var id = UUID()
     func body(content: Content) -> some View {
         content
-            .onAppear { EscapeLayers.shared.add(id, close) }
+            .onAppear { EscapeLayers.shared.add(id, card: card, close) }
             .onDisappear { EscapeLayers.shared.remove(id) }
 
     }
@@ -38,7 +43,8 @@ private struct EscapeLayer: ViewModifier {
 
 public extension View {
     /// This view is a layer Esc can close (see ``EscapeLayers``): registered while it is on screen.
-    func swiftlyEscapeLayer(_ close: @escaping () -> Void) -> some View {
-        modifier(EscapeLayer(close: close))
+    /// `card`: a card or menu box inside a page, see ``EscapeLayers/cardOnTop``.
+    func swiftlyEscapeLayer(card: Bool = false, _ close: @escaping () -> Void) -> some View {
+        modifier(EscapeLayer(card: card, close: close))
     }
 }

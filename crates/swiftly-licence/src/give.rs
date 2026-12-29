@@ -24,11 +24,12 @@ pub enum GiveState {
     #[default]
     Idle,
     Looking,
-    /// "Connect this device?" `replaces`: since when another device of this kind has the place it would take.
+    /// "Connect this device?" `replaces`: every place of its kind is taken, and one of these devices leaves for it. The
+    /// owner chooses which ([`Giver::confirm`]); empty = nobody has to.
     Confirm {
         class: DeviceClass,
         name: Option<String>,
-        replaces: Option<i64>,
+        replaces: Vec<Connected>,
     },
     Connecting {
         class: DeviceClass,
@@ -60,19 +61,17 @@ pub fn reduce_give(state: GiveState, event: GiveEvent) -> GiveState {
             Place::Free => S::Confirm {
                 class: p.platform,
                 name: p.name,
-                replaces: None,
+                replaces: Vec::new(),
             },
             Place::Taken {
-                since,
+                devices,
                 move_after: None,
             } => S::Confirm {
                 class: p.platform,
                 name: p.name,
-                replaces: Some(since),
+                replaces: devices,
             },
-            Place::Taken { since, move_after } => {
-                S::Failed(Problem::PlaceTaken { since, move_after })
-            }
+            Place::Taken { move_after, .. } => S::Failed(Problem::PlaceTaken { move_after }),
             Place::Wait { after } => S::Failed(Problem::PlaceWait { after }),
             Place::Reserved => S::Failed(Problem::PlaceReserved),
         },
@@ -238,28 +237,46 @@ impl<T: HttpTransport> Giver<T> {
         held.state.clone()
     }
 
+    /// Someone without a purchase scanned a code: it waits for half an hour while they buy, then [`Self::look`] goes on
+    /// with the same text. Answers with the kind of the device. The state of the sheet stays as it is.
+    pub async fn hold(&self, text: &str) -> Result<DeviceClass, Problem> {
+        let code = codes::from_text(text).ok_or(Problem::NotACode)?;
+        self.service
+            .call::<wire::Waits>(&self.device()?, &wire::hold(&code))
+            .await
+            .map(|w| w.platform)
+    }
+
     async fn peek(&self, code: &str, proof: &[Proof]) -> Result<wire::Peeked, Problem> {
         self.service
             .call(&self.device()?, &wire::peek(code, proof))
             .await
     }
 
-    /// The owner said yes to what [`GiveState::Confirm`] shows. In any other state nothing happens. Answers with what
-    /// came of it, also when the sheet was closed meanwhile: the device is connected all the same.
-    pub async fn confirm(&self) -> GiveState {
+    /// The owner said yes to what [`GiveState::Confirm`] shows; `replace` is the id of the device they chose from its
+    /// list. In any other state nothing happens, nor while a choice is missing. Answers with what came of it, also when
+    /// the sheet was closed meanwhile: the device is connected all the same.
+    pub async fn confirm(&self, replace: Option<&str>) -> GiveState {
         let (turn, code, proof, replace, asked) = {
             let mut held = self.held();
-            let GiveState::Confirm { replaces, .. } = held.state else {
+            let GiveState::Confirm { replaces, .. } = &held.state else {
                 return held.state.clone();
             };
+            let replace = replaces
+                .iter()
+                .map(|d| d.device_id.clone())
+                .find(|id| Some(id.as_str()) == replace);
+            if replace.is_none() && !replaces.is_empty() {
+                return held.state.clone();
+            }
             let Some((code, proof)) = held.asked.take() else {
                 return held.state.clone();
             };
             held.state = reduce_give(std::mem::take(&mut held.state), GiveEvent::Confirm);
             let turn = self.turn.load(Ordering::SeqCst);
-            (turn, code, proof, replaces, held.state.clone())
+            (turn, code, proof, replace, held.state.clone())
         };
-        let replace = replace.is_some();
+        let replace = replace.as_deref();
         let mut answer = self.approve(&code, &proof, replace).await;
         if answer == Err(Problem::Unreachable) {
             // The answer may have been lost after the device was connected; asking again is safe.
@@ -278,7 +295,12 @@ impl<T: HttpTransport> Giver<T> {
         outcome
     }
 
-    async fn approve(&self, code: &str, proof: &[Proof], replace: bool) -> Result<(), Problem> {
+    async fn approve(
+        &self,
+        code: &str,
+        proof: &[Proof],
+        replace: Option<&str>,
+    ) -> Result<(), Problem> {
         self.service
             .call::<wire::Done>(&self.device()?, &wire::approve(code, proof, replace))
             .await

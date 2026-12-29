@@ -328,7 +328,7 @@ public struct SwiftlyLookCard: View {
     // MARK: Current
 
     private var current: some View {
-        let shape = RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.area, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: SwiftlyCorner.area, style: .continuous)
         return Button { action?() } label: {
             HStack(spacing: SwiftlyLookMetric.currentGap) {
                 leadView
@@ -388,7 +388,7 @@ public struct SwiftlyLookCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             // The standard card, flat: the same fill as every other card on the page, no gradient, no live blur.
             .background(colors.surface, in: shape)
-            .contentShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.area, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: SwiftlyCorner.area, style: .continuous))
         }
         .buttonStyle(SwiftlyTileButtonStyle())
         .accessibilityElement(children: .combine)

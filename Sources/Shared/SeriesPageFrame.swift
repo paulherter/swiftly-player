@@ -105,6 +105,7 @@ struct SeriesPageFrame<Proof: View, Action: View, Description: View, Tabs: View,
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, new in
                 distance.setDown(new, until: Theme.heroHeightValue + MoodReason.runOut)
             }
+            .pointerCalm()
             .ignoresSafeArea(edges: [.top, .trailing])
             .heroEdgeFree()
             .accessibilityHidden(hidden)

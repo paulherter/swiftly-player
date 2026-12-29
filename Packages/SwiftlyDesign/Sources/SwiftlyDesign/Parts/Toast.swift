@@ -32,6 +32,13 @@ enum SwiftlyToastRules {
         return min(SwiftlyPartsTheme.toastMax, max(SwiftlyPartsTheme.toastMin, Double(text.count) / SwiftlyPartsTheme.toastCharsPerSecond))
     }
 
+    /// With a button ("Undo") at least five seconds: it has to be read, decided and reached.
+    /// - Parameter spoken: VoiceOver is on, and the button has to be found by ear.
+    static func seconds(for text: String, device: SwiftlyDevice, hasAction: Bool, spoken: Bool = false) -> Double {
+        let time = seconds(for: text, device: device)
+        return hasAction ? max(time, spoken ? SwiftlyPartsTheme.toastMinActionSpoken : SwiftlyPartsTheme.toastMinAction) : time
+    }
+
     /// Closes after `time`, again and again until the toast is gone (its task ends then). Once was not enough: the same text
     /// set anew in the moment of closing keeps the toast on screen, no new time began, and it stood for good (F-367).
     @MainActor static func close(every time: Duration, _ close: () -> Void) async {
@@ -46,6 +53,11 @@ enum SwiftlyToastRules {
 /// Where a touch toast floats.
 public enum SwiftlyToastPlacement: Sendable, Equatable {
     case bottom, top
+}
+
+/// The TV's toast: a warning card with its symbol, or a calm capsule with the words alone.
+public enum SwiftlyToastTone: Sendable, Equatable {
+    case warning, calm
 }
 
 /// A button at the end of a toast ("Undo"). The label is the caller's own string.
@@ -66,14 +78,17 @@ public struct SwiftlyToast: View {
     private let close: (() -> Void)?
     private let placement: SwiftlyToastPlacement
     private let action: SwiftlyToastAction?
+    private let tone: SwiftlyToastTone
 
     /// - Parameters:
     ///   - close: called when the time is up; `nil` keeps the toast until its holder removes it (the Mac's, tap to clear).
     ///   - placement: where the touch toast floats; the Mac's and the TV's are placed by the page.
     ///   - action: an optional button after the text (touch and Mac); a tap runs it and then closes the toast.
+    ///   - tone: how the TV draws it; the other devices are always calm.
     public init(text: String, device: SwiftlyDevice = .current, placement: SwiftlyToastPlacement = .top,
-                action: SwiftlyToastAction? = nil, close: (() -> Void)? = nil) {
+                action: SwiftlyToastAction? = nil, tone: SwiftlyToastTone = .warning, close: (() -> Void)? = nil) {
         self.placement = placement
+        self.tone = tone
         self.action = action
         self.text = text
         self.device = device
@@ -85,7 +100,7 @@ public struct SwiftlyToast: View {
             switch device {
             case .phone, .pad: floating
             case .mac: capsuleWithEdge
-            case .tv: card
+            case .tv: if tone == .calm { capsule } else { card }
             }
         }
         .rowTypeface(look.typeface)
@@ -97,7 +112,14 @@ public struct SwiftlyToast: View {
             AccessibilityNotification.Announcement(text).post()
             #endif
             guard let close else { return }
-            await SwiftlyToastRules.close(every: .seconds(SwiftlyToastRules.seconds(for: text, device: device)), close)
+            #if canImport(UIKit)
+            let spoken = UIAccessibility.isVoiceOverRunning
+            #elseif canImport(AppKit)
+            let spoken = NSWorkspace.shared.isVoiceOverEnabled
+            #else
+            let spoken = false
+            #endif
+            await SwiftlyToastRules.close(every: .seconds(SwiftlyToastRules.seconds(for: text, device: device, hasAction: action != nil, spoken: spoken)), close)
         }
     }
 
@@ -111,10 +133,13 @@ public struct SwiftlyToast: View {
                     .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
+                    // What can be undone stands at the end ("… entfernt"): the title gives way, not the word.
+                    .truncationMode(action == nil ? .tail : .middle)
                 actionButton
             }
             .padding(.horizontal, SwiftlyPartsTheme.toastPadH)
-            .padding(.vertical, SwiftlyPartsTheme.toastPadV)
+            // The button brings its own height (a finger's 44 pt), so the capsule does not grow by its padding too.
+            .padding(.vertical, action == nil ? SwiftlyPartsTheme.toastPadV : 0)
             .background(SwiftlyTokens.Colors.surfaceControl.color, in: Capsule())
             .padding(placement == .bottom ? .bottom : .top,
                      placement == .bottom ? SwiftlyPartsTheme.toastBottom : SwiftlyTokens.Size.toastEdgeTop)
@@ -134,6 +159,8 @@ public struct SwiftlyToast: View {
             } label: {
                 action.label.partText(SwiftlyPartsTheme.toastText)
                     .foregroundStyle(SwiftlyTokens.Colors.accentSelection.color)
+                    .frame(minWidth: device == .mac ? nil : SwiftlyTokens.Size.controlHeight,
+                           minHeight: device == .mac ? nil : SwiftlyTokens.Size.controlHeight)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.swiftlyPress)
@@ -153,6 +180,18 @@ public struct SwiftlyToast: View {
             .frame(height: SwiftlyPartsTheme.toastMacHeight)
             .background(SwiftlyTokens.Colors.surfaceRaised.color, in: Capsule())
             .overlay(Capsule().strokeBorder(SwiftlyTokens.Colors.borderEdge.color, lineWidth: SwiftlyPartsTheme.rowHairline))
+    }
+
+    /// TV, calm: a flat capsule with the words.
+    private var capsule: some View {
+        Text(verbatim: text)
+            .partText(SwiftlyPartsTheme.toastTextTV)
+            .foregroundStyle(SwiftlyTokens.Colors.textPrimary.color)
+            .lineLimit(1)
+            .padding(.horizontal, SwiftlyPartsTheme.toastPadHTV)
+            .frame(height: SwiftlyPartsTheme.toastHeightTV)
+            .background(SwiftlyTokens.Colors.surfaceRaised.color, in: Capsule())
+            .frame(maxWidth: SwiftlyPartsTheme.toastWidthTV)
     }
 
     /// TV: a warning card with its symbol and a thin edge in the warning colour.

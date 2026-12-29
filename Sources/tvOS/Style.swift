@@ -107,8 +107,8 @@ extension Theme {
     /// So the safe area: 60 on top, 80 on the sides. That is the ratio the margin is
     /// meant for on tvOS anyway, with more at the sides because of overscan.
     static let barTop: CGFloat = edgeTop
-    static let stripHeight: CGFloat = TVSpec.stripHeight
-    /// The glyph before a tab's word and the watchlist symbol at the right: the size of the tab word (30).
+    static let stripHeight: CGFloat = SwiftlyTVLook.barHeight
+    /// The top bar takes `SwiftlyTVLook.tabGlyph` (32) instead.
     /// Tab glyph, set as type. Measured, not taken from the token: the iPad sidebar's glyph draws about 1.2 × the cap
     /// height of its name; these symbols draw at about 0.91 × their point size, so 1.2 × 23 (cap of the 32 name) / 0.91
     /// ≈ 30.
@@ -283,11 +283,16 @@ extension Theme {
     /// still 12 more headspace than the earlier value.
     static let contentTop: CGFloat = 220
 
+    /// The top edge of a list page, measured from the screen edge: the filters of Filme, Serien and the watchlist, the
+    /// keyboard of the search.
+    static let listTop: CGFloat = SwiftlyTokens.TV.Spacing.contentTop
     /// Where the grid below the chip row begins, measured from the safe edge where
-    /// the scroll area starts. The loading placeholder sits exactly where the first
+    /// the scroll area starts (324 on the screen). The loading placeholder sits exactly where the first
     /// posters will stand.
-    static var gridTop: CGFloat { contentTop - edgeTop + chipHeight + capsuleRailPadding }
-    /// Between the chip row and the grid below.
+    static var gridTop: CGFloat { listTop - edgeTop + chipHeight + listChipGap }
+    /// Between the filters of a list page and its grid.
+    static let listChipGap: CGFloat = SwiftlyTokens.TV.Spacing.railGap
+    /// Between the chip row and the grid of a page that carries its name above (collection, playlist, one library).
     static let capsuleRailPadding: CGFloat = 48
 
     // MARK: Info row
@@ -346,6 +351,8 @@ extension Theme {
     static let detailWidth: CGFloat = 1040
     /// Title block to Play, Play to description: the iPad's `Spacing.lg` at the TV factor.
     static let spacingAboveButtons: CGFloat = SwiftlyPartsTheme.tvSpaced(SwiftlyTokens.Spacing.lg)
+    /// Facts to description, the same on Start and on a detail page: the text starts at 382.
+    static let descriptionGap: CGFloat = SwiftlyTokens.TV.Spacing.titleGap
 
     static var infoHeight: CGFloat { infoHeight(secondLine: false) }
 
@@ -362,7 +369,7 @@ extension Theme {
     static func infoHeight(secondLine: Bool) -> CGFloat {
         // Fixed slots for every kind of title: title, facts, badges, description.
         titleSlot + detailsPadding + SwiftlyChipTheme.tvBadgeHeight
-        + spacingAboveButtons + descriptionHeight(descriptionRows)
+        + descriptionGap + descriptionHeight(descriptionRows)
     }
 
     /// Head zone of a detail page, **calculated, not set.**
@@ -440,8 +447,8 @@ extension Theme {
     /// **Design "Neu": gap 40, posters fixed 208 × 312**, so the 7 columns are 1696 wide and
     /// the grid is left-aligned at 80 (the alphabet rail sits in the free right strip).
     static let gridColumn: CGFloat = 40
-    /// Row 1 top 300, row 2 top 722: 722 − 300 − (312 + captionTop 18 + captionLine 34) = 58.
-    static let latticeRow: CGFloat = 58
+    /// Row 1 top 324, row 2 top 728: 404 − (312 + the caption's gap 16 and two 16 high steps of its line) = 44.
+    static let latticeRow: CGFloat = 44
 
     /// Design caption: mt 18, one 34 high line; focused it drops 14.
     static let captionTop: CGFloat = 18
@@ -473,7 +480,7 @@ extension Theme {
     ///
     ///     Level               Value   longest side   Examples                        Growth
     ///     focusMagnifierSmall      1.10    up to 120      profile circle 60, icon button 88   +6 … +9
-    ///     focusMagnifier           1.06    120 to 500     chip 180, button 250,
+    ///     focusMagnifier           1.06    120 to 500     free-standing profile picture,
     ///                                                poster 312, landscape tile 448  +11 … +27
     ///     focusMagnifierWide      1.03    from 500       bar row 620,
     ///                                                device row 760                  +19 … +23
@@ -491,8 +498,8 @@ extension Theme {
     /// No shadow, no parallax, no flash: Apple's card jumps much further and visually
     /// pushes the neighbors away in a dense row.
     static let focusMagnifierSmall: CGFloat = TVSpec.focusMagnifierSmall
-    /// The base value: tiles, posters, buttons, chips, tabs, everything between 120
-    /// and 500 pt longest side. On a tile it is the only thing that marks focus: no
+    /// The base value: everything between 120 and 500 pt longest side that does not turn
+    /// white on focus (that uses `focusPillMagnifier`). On a tile it is the only thing that marks focus: no
     /// ring, no surface, no shadow.
     static let focusMagnifier: CGFloat = TVSpec.focusMagnifier
     /// Rows and boards from 500 pt wide. Three percent is already twenty points
@@ -502,6 +509,11 @@ extension Theme {
     /// chips, episode rows. White is reserved for action buttons, where it is the
     /// iPhone's primary button.
     static let focusArea = Color.white.opacity(TVSpec.focusAreaOpacity)
+    /// **The white of a focused button, chip, tab, key or row**, a calmer 88 %, the same as in the package's parts
+    /// (`SwiftlyPartsTheme.tvFocusWhite`) and on Android TV. Only the surface: the dark ink on it stays opaque.
+    static let focusWhite = Color.white.opacity(TVSpec.focusPillWhiteOpacity)
+    /// **What turns white on focus does not grow** (1). Pictures and surfaces that stay dark keep the steps above.
+    static let focusPillMagnifier: CGFloat = TVSpec.focusPillMagnifier
 
     /// Focus changes should take effect immediately; the remote is slow enough
     /// already.
@@ -749,14 +761,18 @@ struct DisturbState: View {
     let model: AppModel
     var address: String?
     var trouble: Trouble = .unreachable
+    /// A retry is on its way: the symbol breathes, the button waits instead of vanishing.
+    var loads = false
     var retry: (() -> Void)?
 
     var body: some View {
-        let copy = trouble.copy(server: address ?? model.serverAddress ?? String(localized: "Der Server"))
+        let copy = trouble.copy(server: address ?? model.serverAddress ?? String(localized: "Der Server"),
+                                at: address == nil ? model.session?.serverURL : nil)
         SwiftlyStatusPage(
             .offline, symbol: "externaldrive.badge.xmark",
             title: copy.title,
             text: copy.text,
+            loads: loads,
             primary: retry.map { perform in (title: LocalizedStringKey("Erneut versuchen"), perform: perform) })
     }
 }
@@ -772,7 +788,7 @@ struct DisturbNotice: View {
     let retry: () -> Void
 
     var body: some View {
-        let copy = trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"))
+        let copy = trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"), at: model.session?.serverURL)
         HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.sm) {
             Image(icon: "externaldrive.badge.xmark")
                 .font(.app(size: 88))
@@ -904,7 +920,7 @@ final class LibraryScroll {
         #endif
     }
     /// How far down the grid page must be before the veil shows: past the 40 pt it rests at on the chip row (see `LibraryView`).
-    static let veilFrom: CGFloat = 90
+    static let veilFrom: CGFloat = 64
 }
 
 extension View {

@@ -69,6 +69,10 @@ extension EnvironmentValues {
     /// Which level of the box a row belongs to ("" is the root); the live level registers its keys.
     @Entry public var swiftlyMenuLevelID: String = ""
     @Entry public var swiftlyMenuNavigator: SwiftlyMenuNavigator? = nil
+    /// Rows (by id) whose words and glyph stand in the accent: what is on or chosen in a menu that says so by colour.
+    @Entry public var swiftlyMenuLit: Set<String> = []
+    /// A glyph in front of rows that lead to a level (by id): they have none of their own.
+    @Entry public var swiftlyMenuSymbols: [String: String] = [:]
 }
 
 // MARK: - Look
@@ -122,10 +126,10 @@ public enum SwiftlyMenuMetric {
     public static var width: CGFloat { SwiftlyTokens.Size.menuWidth }
     /// The width of the box by size.
     public static func width(for size: SwiftlyMenuSize) -> CGFloat { size == .tv ? TV.width : SwiftlyTokens.Size.menuWidth }
-    public static var radius: CGFloat { SwiftlyTokens.Radius.menu }
+    public static var radius: CGFloat { SwiftlyCorner.menu }
     /// Concentric with the box: the box's corner less the inset the rows sit in, so a pressed row follows the box's curve
-    /// (the press "nicht so abgerundet ... wie das Element da drum"; was `radius.menu-row` 10 inside 20 - 6).
-    public static var rowRadius: CGFloat { SwiftlyTokens.Radius.menu - boxPad }
+    /// (16 inside 24 - 8).
+    public static var rowRadius: CGFloat { SwiftlyCorner.menu - boxPad }
     public static var pad: CGFloat { SwiftlyTokens.Spacing.md }
     /// Free space from the screen edge.
     public static var margin: CGFloat { SwiftlyTokens.Spacing.md }
@@ -136,7 +140,17 @@ public enum SwiftlyMenuMetric {
     /// A box shorter than this uses compact rows; a safe height shorter than `shortScreen` lets the box use all of it.
     public static let compactBelow: CGFloat = 250
     public static let shortScreen: CGFloat = 480
+    #if os(tvOS)
     public static let boxPad: CGFloat = 6
+    #else
+    public static let boxPad: CGFloat = 8
+    #endif
+    /// The two step buttons at the foot of a level.
+    #if os(tvOS)
+    public static var stepRadius: CGFloat { rowRadius + 2 }
+    #else
+    public static var stepRadius: CGFloat { rowRadius }
+    #endif
     /// Gap between the button and the box.
     public static let gap: CGFloat = 6
     /// A level slides this far when it comes or goes.
@@ -167,8 +181,8 @@ public enum SwiftlyMenuMetric {
         static let listMaxWithBottom: CGFloat = 560
         public static let section: CGFloat = 56
         static let checkSlot: CGFloat = 36
-        static let focusRow: CGFloat = 1.03
-        static let focusPill: CGFloat = 1.06
+        static let focusRow: CGFloat = SwiftlyPartsTheme.tvButtonFocusScale
+        static let focusPill: CGFloat = SwiftlyPartsTheme.tvButtonFocusScale
         static let enter: CGFloat = 0.96
         static let raisedBlur: CGFloat = 28
         static let raisedDrop: CGFloat = 12

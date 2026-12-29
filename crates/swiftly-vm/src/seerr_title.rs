@@ -254,7 +254,7 @@ pub fn ask_text(t: &Translator, error: &AskError) -> String {
 /// True when the answer means "Seerr is not reachable" (the offline state), not a refusal.
 pub fn is_offline(error: &AskError) -> bool {
     matches!(error, AskError::Network(_))
-        || matches!(error, AskError::Failed { status, .. } if *status >= 500)
+        || matches!(error, AskError::Failed { status, .. } if *status >= 500 || *status == 429)
 }
 
 /// The quota of `art` as a line, and whether it is the warning (nothing left). `None` when the
@@ -298,6 +298,30 @@ pub fn quota_line(t: &Translator, art: &str, part: &QuotaPart) -> Option<(String
 /// Today as `yyyy-mm-dd` (UTC).
 pub fn today_utc() -> String {
     date_utc(crate::host::wall_secs())
+}
+
+/// Days from `then` to `today` (both start with `yyyy-mm-dd`; the rest is ignored). `None`: one is no date.
+pub(crate) fn days_between(then: &str, today: &str) -> Option<i64> {
+    Some(day_number(today)? - day_number(then)?)
+}
+
+/// Days since 1970-01-01 of a text that starts with `yyyy-mm-dd` (Howard Hinnant).
+fn day_number(date: &str) -> Option<i64> {
+    let mut parts = date.get(..10)?.split('-').map(str::parse::<i64>);
+    let (y, m, d) = (
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    );
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + d - 1;
+    Some(era * 146_097 + doe - 719_468)
 }
 
 /// `yyyy-mm-dd` (UTC) of seconds since 1970.

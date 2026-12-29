@@ -120,6 +120,8 @@ final class SeerrTitleFlow {
     private(set) var similar: [SwiftlyCore.SeerrTileCard] = []
     /// Seerr answered (connected, session valid). Before that every screen draws nothing.
     private(set) var ready = false
+    /// "Erneut versuchen" is on its way.
+    private(set) var retrying = false
     /// The quota line of the account for this kind of title ("Noch 1 von 3 Staffeln frei diese Woche").
     private(set) var quota: String?
     var sheetOpen = false
@@ -191,6 +193,17 @@ final class SeerrTitleFlow {
             await settle()
             similar = more
         }.value
+    }
+
+    /// "Erneut versuchen": the notice stays and shows that something happens until Seerr answered or failed again. A refusal
+    /// can come back in a few milliseconds, so the sign stands long enough to be seen.
+    func retry() async {
+        guard !retrying else { return }
+        retrying = true
+        async let seen: Void? = try? Task.sleep(for: .milliseconds(600))
+        await start()
+        _ = await seen
+        retrying = false
     }
 
     /// The own server's seasons changed (a scan found one).

@@ -52,6 +52,29 @@ licences() { # <folder>: the licence texts of the app and of everything in it
 }
 build_note() { (cd "$OUT"; { echo "commit $COMMIT"; echo "version $PV ($B)"; sha256sum -- *.tar.gz *.deb *.rpm *.zip *.exe 2>/dev/null || true; } > BUILD.txt; cat BUILD.txt); }
 row_check() { LC_ALL=C grep -aqF "$ROW" "$1" || { echo "the binary $1 does not carry the Settings row '$ROW'" >&2; exit 1; }; }
+# The folders of the build machine; the Windows program names none of them (the Linux one is built in a container and stripped).
+BUILD_DIRS=("$PWD" "${CARGO_TARGET_DIR:-$PWD/target}" "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustup}" "$HOME")
+path_check() { # <file>: as bytes and as UTF-16, the way Windows programs keep text
+  python3 -I - "$1" "${BUILD_DIRS[@]}" <<'PY' || { echo "the binary $1 names folders of the build machine" >&2; exit 1; }
+import re, sys
+data = open(sys.argv[1], "rb").read().lower()
+bad = 0
+for d in sorted({d.rstrip("/") for d in sys.argv[2:]}):
+    if len(d) < 4: sys.exit("no usable folder to look for: %r" % d)
+    for text in {d, d.replace("/", "\\")}:
+        for enc in ("utf-8", "utf-16-le"):
+            n = len(re.findall(re.escape(text.lower().encode(enc)), data))
+            if n: bad = 1; print("  %s (%s): %d times" % (text, enc, n), file=sys.stderr)
+sys.exit(bad)
+PY
+}
+# A fresh Windows has no Visual C++ runtime: neither the program nor a library next to it may ask for one.
+runtime_check() { # <exe or dll>
+  local names bad; names=$(LC_ALL=C objdump -p "$1" | sed -n 's/^[[:space:]]*DLL Name: //p')
+  [ -n "$names" ] || { echo "no imported libraries could be read from $1" >&2; exit 1; }
+  bad=$(grep -iE '^(vcruntime|msvcp|concrt|vcomp|libgcc|libstdc|libwinpthread)' <<<"$names" || true)
+  [ -z "$bad" ] || { echo "$1 needs libraries a fresh Windows does not have:" $bad >&2; exit 1; }
+}
 # The Linux packages keep the name of the released app's packages ("swiftly-jellyfin"), so apt/dnf treat them as the
 # update of the installed 1.0.x and replace it; the new binary and launcher have their own names.
 PKG=swiftly-jellyfin
@@ -81,7 +104,7 @@ if [ -z "${SWIFTLY_NATIVE_LINUX_BUILD:-}" ] && command -v podman >/dev/null; the
   CACHE=${SWIFTLY_BUILD_CACHE:-$HOME/.cache/swiftly-linux-build}
   mkdir -p "$CACHE/cargo" "$CACHE/rustup" "$CACHE/target"
   flock "$CACHE/lock" podman run --rm -v "$PWD":/src -v "$CACHE":/cache -w /src \
-    -e SWIFTLY_BUILD_NUMBER -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup -e CARGO_TARGET_DIR=/cache/target -e CARGO_TERM_COLOR=never \
+    -e SWIFTLY_BUILD_NUMBER -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup -e CARGO_TARGET_DIR=/cache/target -e CARGO_INCREMENTAL=0 -e CARGO_TERM_COLOR=never \
     "$IMAGE" bash -c '
       set -e
       if ! command -v cc >/dev/null || ! dpkg -s libfontconfig1-dev >/dev/null 2>&1; then
@@ -100,6 +123,7 @@ fi
 bash Werkzeuge/glibc-check.sh "$BIN" "$GLIBC_BASELINE"
 row_check "$BIN"
 STRIPPED="$OUT/swiftly-player"; cp "$BIN" "$STRIPPED"; strip "$STRIPPED"
+python3 -I Werkzeuge/machine-paths-check.py "$STRIPPED"
 bash Werkzeuge/glibc-check.sh "$STRIPPED" "$GLIBC_BASELINE"
 
 # tar.gz
@@ -180,16 +204,29 @@ if [ -n "${SWIFTLY_LINUX_ONLY:-}" ]; then   # SWIFTLY_LINUX_ONLY=1: tar.gz, deb 
 fi
 fi
 echo "== Windows build (cargo xwin)"
-cargo xwin build -q --release --target x86_64-pc-windows-msvc -p swiftly-desktop --features mpv
+# crt-static: the C runtime is linked into the program (and its C parts), see runtime_check.
+REMAP="-C link-arg=/PDBALTPATH:%_PDB%"
+# rustc takes the last one that fits, so the folders inside the home folder come after it.
+for d in "$HOME=/build" "${RUSTUP_HOME:-$HOME/.rustup}=/rustup" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$PWD=/src" "${CARGO_TARGET_DIR:-$PWD/target}=/target"; do
+  REMAP+=" --remap-path-prefix=$d"
+done
+# The C parts name their files too; clang-cl reads CL whoever calls it. Not _CL_: that one is added behind the "--" of the call and taken for files. sccache must not hand out objects made without it.
+CMAP=""
+for d in "$HOME=/build" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "${CARGO_TARGET_DIR:-$PWD/target}=/target"; do CMAP+=" /clang:-ffile-prefix-map=$d"; done
+CL="${CL:-}$CMAP" SCCACHE_C_CUSTOM_CACHE_BUSTER=paths RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static $REMAP" cargo xwin build -q --release --target x86_64-pc-windows-msvc -p swiftly-desktop --features mpv
 EXE=${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-msvc/release/swiftly-desktop.exe
 row_check "$EXE"
+path_check "$EXE"
+python3 -I Werkzeuge/machine-paths-check.py "$EXE"
+runtime_check "$EXE"
 S="$OUT/win/Swiftly Player"; mkdir -p "$S"
 cp "$EXE" "$S/Swiftly Player.exe"; echo "$README" > "$S/README.txt"
 licences "$S/licenses"
 if [ -f "$MPVDLL" ]; then
+  runtime_check "$MPVDLL"
   cp "$MPVDLL" "$S/libmpv-2.dll"
   (cd "$OUT/win" && zip -q -r "../Swiftly-Player-$V-win-x64-portable.zip" "Swiftly Player")
-  "$NSISDIR/bin/makensis" -V1 -DVERSION="$V" -DSTAGE="$PWD/$S" -DOUTFILE="$PWD/$OUT/Swiftly-Player-$V-win-x64-Setup.exe" \
+  "$NSISDIR/bin/makensis" -V1 -DVERSION="$V" -DBUILD="$B" -DSTAGE="$PWD/$S" -DOUTFILE="$PWD/$OUT/Swiftly-Player-$V-win-x64-Setup.exe" \
     -DICON="$PWD/crates/swiftly-desktop/assets/swiftly-player.ico" "$A/swiftly-player.nsi"
 else
   echo "libmpv-2.dll missing at $MPVDLL: Windows Setup and portable zip skipped"

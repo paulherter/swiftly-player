@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use swiftly_jellyfin::ServerKind;
 use swiftly_sync::{
-    KEEP_ALIVE, KEEP_ALIVE_INTERVAL, LinkError, PlayOrder, RemoteCommand, RemoteControl,
-    RemoteOutput, SyncPlayPostDirection,
+    KEEP_ALIVE, KEEP_ALIVE_INTERVAL, LinkError, PlayOrder, REFRESH_AFTER_OUTAGE, RemoteCommand,
+    RemoteControl, RemoteOutput, SEND_LIMIT, SyncPlayPostDirection,
 };
 use swiftly_vm::{AccountRef, Host};
 use tokio::sync::{Notify, mpsc};
@@ -201,8 +201,8 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             keep_alive: Duration::from_secs_f64(KEEP_ALIVE_INTERVAL),
-            refresh_after_outage: Duration::from_secs(5),
-            send_limit: Duration::from_secs(20),
+            refresh_after_outage: Duration::from_secs_f64(REFRESH_AFTER_OUTAGE),
+            send_limit: Duration::from_secs_f64(SEND_LIMIT),
         }
     }
 }

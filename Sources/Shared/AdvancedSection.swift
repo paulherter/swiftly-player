@@ -123,6 +123,8 @@ struct OwnHeadersPage: View {
 
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
+    /// In the Mac's settings the page is as wide as the other areas.
+    @Environment(\.settingsWindow) private var settingsWindow
     @State private var rows: [HeaderRow] = []
     @State private var secured: [OwnHeader] = []
 
@@ -130,7 +132,7 @@ struct OwnHeadersPage: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
+            PageGround()
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -148,7 +150,7 @@ struct OwnHeadersPage: View {
                     }
                     .padding(.horizontal, Theme.margin(wide: wide))
                     .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
-                    .frame(maxWidth: Theme.formWidth, alignment: .leading)
+                    .frame(maxWidth: !settingsWindow ? Theme.formWidth : .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: wide ? .center : .leading)
                 }
                 .scrollIndicators(.hidden)

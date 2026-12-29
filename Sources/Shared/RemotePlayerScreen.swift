@@ -85,8 +85,9 @@ struct RemotePlayerScreen: View {
     }
 
     private var cover: some View {
-        NetworkImage(url: session.running.flatMap { model.imageURL(for: $0, maxHeight: 900, portrait: true) })
+        Color.clear
             .aspectRatio(2 / 3, contentMode: .fit)
+            .overlay { NetworkImage(url: session.running.flatMap { model.imageURL(for: $0, maxHeight: 900, portrait: true) }) }
             .clipShape(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
             .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
             .frame(height: 640)
@@ -160,8 +161,11 @@ struct RemotePlayerScreen: View {
     /// The film's own picture, large, like the cover in a music player.
     private var cover: some View {
         let url = session.running.flatMap { model.imageURL(for: $0, maxHeight: 900, portrait: true) }
-        return NetworkImage(url: url)
+        // The frame decides, not the picture: an episode without a poster brings a landscape still, which filled the height
+        // and made the whole screen wider than the phone.
+        return Color.clear
             .aspectRatio(2 / 3, contentMode: .fit)
+            .overlay { NetworkImage(url: url) }
             .clipShape(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
             .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
             .frame(maxHeight: wide ? 420 : 320)

@@ -83,6 +83,24 @@ final class AccountsHost {
         }
     }
 
+    /// Every launch, also with nobody signed in, a moment after it: what an earlier version left, or a sign-out the app did not live
+    /// to finish. Call it only once the accounts were read; the core keeps everything too while they cannot be.
+    func keepSeerrAnswersAfterLaunch() {
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if model == nil { model = try? AppCore.shared.accounts() }
+            guard let model else { return }
+            Task.detached(priority: .utility) { _ = model.keepSeerrAnswers(names: KeychainSeerrNames()) }
+        }
+    }
+
+    /// What Seerr answered to somebody who signed out goes, everybody else's stays (the core's rule). Call it once the account and
+    /// its Seerr session have left the Keychain.
+    func keepSeerrAnswers() {
+        guard let model = try? fresh() else { return }
+        Task.detached(priority: .utility) { _ = model.keepSeerrAnswers(names: KeychainSeerrNames()) }
+    }
+
     private func fresh() throws -> AccountsModel {
         Self.adoptSingleSession()
         let m: AccountsModel

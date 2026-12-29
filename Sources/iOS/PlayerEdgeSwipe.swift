@@ -86,7 +86,7 @@ private struct PlayerEdgeSwipe: ViewModifier {
         let span = max(size.height - SwiftlyPending.edgeClearTop - SwiftlyPending.edgeClearBottom, 1)
         let leading = side == .brightness
         ZStack(alignment: .bottom) {
-            Capsule().fill(.white.opacity(0.28))
+            Capsule().fill(SwiftlyTokens.Colors.progressTrack.color)
             Capsule().fill(.white).frame(height: span * level)
         }
         .frame(width: SwiftlyPending.edgeLineWidth, height: span)

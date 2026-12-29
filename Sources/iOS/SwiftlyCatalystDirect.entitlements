@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The Mac app outside the App Store (Werkzeuge/mac-dmg.sh): no sandbox, so Discord's local socket can be reached.
+	     The same keychain group as the store app, so the sign-in is there after a switch between the two. The script puts
+	     these in as they are: the team's prefix is written out. -->
+	<key>com.apple.application-identifier</key>
+	<string>63L6TSM2Y9.de.paulherter.swiftly</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>63L6TSM2Y9</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>63L6TSM2Y9.de.paulherter.swiftly</string>
+	</array>
+</dict>
+</plist>

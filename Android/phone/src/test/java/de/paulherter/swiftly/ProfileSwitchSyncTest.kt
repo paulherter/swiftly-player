@@ -9,10 +9,18 @@ import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import de.paulherter.swiftly.rustcore.Core
+import de.paulherter.swiftly.rustcore.HttpClient
+import de.paulherter.swiftly.rustcore.HttpFailure
+import de.paulherter.swiftly.rustcore.NetHeader
+import de.paulherter.swiftly.rustcore.NetRequest
+import de.paulherter.swiftly.rustcore.NetResponse
 import de.paulherter.swiftly.rustcore.SettingsFacts
 import de.paulherter.swiftly.rustcore.SettingsIntent
 import de.paulherter.swiftly.rustcore.SettingsPlatform
 import de.paulherter.swiftly.rustcore.SyncKind
+import de.paulherter.swiftly.rustcore.host.AndroidKeyValueStore
+import de.paulherter.swiftly.rustcore.host.AndroidPlatform
 import de.paulherter.swiftly.rustcore.host.AndroidSecretStore
 import de.paulherter.swiftly.rustcore.host.GcmSealer
 import de.paulherter.swiftly.rustcore.host.SharedStringPrefs
@@ -25,8 +33,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -67,6 +77,27 @@ class ProfileSwitchSyncTest {
 
     private val server = MockWebServer()
     private lateinit var app: SwiftlyApplication
+    private lateinit var secrets: AndroidSecretStore
+
+    /**
+     * Seerr at a name of its own; the answers are the [server]'s. At `localhost` the automatic mode takes a stored address for what a
+     * test run left in the sync, and drops the session with it.
+     */
+    private class SeerrByName(private val server: MockWebServer) : HttpClient {
+        override suspend fun send(request: NetRequest): NetResponse = withContext(Dispatchers.IO) {
+            val url = request.url.replaceFirst(SEERR, server.url("/requests").toString())
+            val call = java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection
+            try {
+                call.requestMethod = request.method.name
+                for (h in request.headers) call.addRequestProperty(h.name, h.value)
+                request.body?.let { call.doOutput = true; call.outputStream.use { o -> o.write(it) } }
+                val status = call.responseCode
+                val headers = call.headerFields.flatMap { (name, values) -> if (name == null) emptyList() else values.map { NetHeader(name, it) } }
+                val body = (if (status < 400) call.inputStream else call.errorStream)?.use { it.readBytes() } ?: ByteArray(0)
+                NetResponse(status.toUShort(), headers, body, request.url)
+            } catch (_: java.io.IOException) { throw HttpFailure.Network(-1004) } finally { call.disconnect() }
+        }
+    }
 
     private fun doc(language: String) =
         """{"CustomPrefs":{"swiftly.tonSprache":"$language","swiftly.changed":"1000000"}}"""
@@ -89,7 +120,13 @@ class ProfileSwitchSyncTest {
                     return MockResponse().setResponseCode(204)
                 }
                 if (path.startsWith("/System/Info")) return MockResponse().setBody("""{"ServerName":"Test","Version":"10.11.0","Id":"s1"}""")
+                if ("m1" in path) {
+                    val item = """{"Id":"m1","Name":"Glas","Type":"Movie","RunTimeTicks":600000000,"MediaSources":[{"Id":"m1","Container":"mkv","Size":1000,"MediaStreams":[]}]}"""
+                    return MockResponse().setHeader("Content-Type", "application/json")
+                        .setBody(if (request.requestUrl!!.queryParameterNames.any { it.equals("ids", true) }) """{"Items":[$item],"TotalRecordCount":1}""" else item)
+                }
                 if (path.startsWith("/Sessions/Logout")) return MockResponse().setResponseCode(204)
+                if (path.startsWith("/requests/api/v1/")) return seerr(path)
                 return MockResponse().setResponseCode(404)
             }
         }
@@ -111,7 +148,7 @@ class ProfileSwitchSyncTest {
         android.content.ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
             .apply { isAccessible = true }.invoke(app, context)
         val store = Store(context)
-        val secrets = AndroidSecretStore(SharedStringPrefs(context.getSharedPreferences("swiftly", Context.MODE_PRIVATE)),
+        secrets = AndroidSecretStore(SharedStringPrefs(context.getSharedPreferences("swiftly", Context.MODE_PRIVATE)),
             GcmSealer { SecretKeySpec(ByteArray(32), "AES") })
         store.put("secrets", secrets); store.put("stored", StoredAccounts(secrets) { true })
         app.put("store", store)
@@ -209,6 +246,135 @@ class ProfileSwitchSyncTest {
             assertTrue("write $n for ${w.user} carries $language", language in chosen.getValue(w.user))
         }
         for (user in docs.keys) assertTrue("$user holds ${onServer(user)}", onServer(user).getString("swiftly.tonSprache") in chosen.getValue(user))
+    }
+
+    /** What the Seerr at `/requests` answers to `auth/me`; `null`: 503. */
+    @Volatile private var me: Pair<Int, String>? = 401 to "{}"
+    private fun seerr(path: String): MockResponse = when {
+        path.endsWith("/status") -> MockResponse().setBody("""{"version":"2.0.0"}""")
+        path.endsWith("/auth/me") -> me.let { if (it == null) MockResponse().setResponseCode(503) else MockResponse().setResponseCode(it.first).setBody(it.second) }
+        path.endsWith("/auth/jellyfin") -> MockResponse().setBody("{}").setHeader("Set-Cookie", "connect.sid=s%3Anew; Path=/")
+        else -> MockResponse().setResponseCode(404)
+    }
+    private fun seerrSignIns() = log.count { "/requests/api/v1/auth/jellyfin" in it }
+    private fun account(theirs: String) = 200 to """{"id":7,"userType":3,"jellyfinUserId":$theirs}"""
+    /** A session as an earlier version left it: at an address a person typed, and nobody noted whose it is. */
+    private fun anOldSeerrSession(): String {
+        val address = SEERR
+        app.rk.put("core", Core(AndroidPlatform("Test", null) { }, secrets, AndroidKeyValueStore(SharedStringPrefs(
+            RuntimeEnvironment.getApplication().getSharedPreferences("swiftly-core", Context.MODE_PRIVATE))), SeerrByName(server)))
+        app.store.remember("seerrServer|" + app.settings.serverKey(), JSONObject().put("address", address).put("source", "typed").toString())
+        VaultSeerrPassword(app.store, app.activeServer()!!, "anna").remember("made-up")
+        app.store.forget(ownAccountSlot())
+        val session = JSONObject().put("adresse", address).put("keks", "connect.sid=old").toString()
+        app.store.vaultWrite(app.seerrKey(), session); app.seerrState()
+        return session
+    }
+    private fun ownAccountSlot() = seerrOwnAccountSlot(app.seerrServer(), "anna")
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun done(what: suspend () -> Unit) {
+        val job = app.applicationRun.async { what() }
+        var rounds = 0
+        while (!job.isCompleted && rounds++ < 2000) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        assertTrue("never ended", job.isCompleted); job.getCompleted()
+    }
+
+    /**
+     * Seerr says whose the old session is with the answer it gives anyway; an answer that does not say it, or none, notes nothing (F-490).
+     * Red without the `seerrOwnerLearn` in `seerrAnswer`.
+     */
+    @Test fun aWorkingSeerrSessionSaysWhoseItIs() {
+        for ((answer, noted) in listOf(account("\"anna\"") to "false", account("\"ben\"") to "true", account("null") to "true",
+            (200 to "<html>Sign in</html>") to null, null to null)) {
+            val session = anOldSeerrSession()
+            me = answer
+            val asked = log.size
+            done { app.seerrOpened(signedIn = false, silent = false) }
+            assertEquals("$answer", noted, app.store.rememberValue(ownAccountSlot()))
+            // A 503 is asked again twice by the transport.
+            assertEquals("$answer: one question", if (answer == null) 3 else 1, log.drop(asked).count { "/requests/" in it })
+            assertEquals(session, app.seerrStored())
+        }
+        for (w in writes) assertTrue("the mark went out", "seerrOwnAccount" !in w.prefs.toString())
+    }
+
+    /** Another profile is in front by the time Seerr answers: nothing is noted, for nobody. Red without the look back in `seerrAnswer`. */
+    @Test fun anAnswerAboutTheProfileBeforeNotesNothing() {
+        anOldSeerrSession()
+        me = account("\"anna\"")
+        hold { it.path.orEmpty().endsWith("/auth/me") }
+        val job = app.applicationRun.async { app.seerrOpened(signedIn = false, silent = false) }
+        waitUntilHeld()
+        switchTo("ben")
+        release()
+        var rounds = 0
+        while (!job.isCompleted && rounds++ < 2000) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        assertTrue(job.isCompleted)
+        assertEquals(null, app.store.rememberValue(ownAccountSlot()))
+        assertEquals(null, app.store.rememberValue(seerrOwnAccountSlot(app.seerrServer(), "ben")))
+    }
+
+    /**
+     * The old session has ended before anybody could say whose it was: opening Seerr signs nobody in, the page asks. Signed in once with the
+     * media server account it goes by itself again. Red with `seerrOwnAccount` instead of `seerrAsksFirst()` in `SeerrPages.kt`.
+     */
+    @Test fun anEndedSeerrSessionOfNobodyKnowsWhomAsksOnce() {
+        val session = anOldSeerrSession()
+        done { app.seerrLookUp() }
+        assertEquals(0, seerrSignIns())
+        assertEquals("it is still there", session, app.seerrStored())
+        assertEquals("the page asks", false, app.seerrConnected.value)
+        assertEquals("the password stays", "made-up", app.seerrPasswordSource()?.password())
+
+        val host = SeerrSetupHost(app, app.applicationRun)
+        done { host.openLinked(de.paulherter.swiftly.rustcore.SeerrMode.AUTO) }
+        assertEquals(0, seerrSignIns())
+        var signedIn = false
+        host.signInAuto(SEERR, "") { signedIn = true }
+        var rounds = 0
+        while (!signedIn && rounds++ < 100) pump(100)
+        assertTrue("signed in by hand", signedIn)
+        assertEquals("false", app.store.rememberValue(ownAccountSlot()))
+        assertEquals(1, seerrSignIns())
+        done { app.seerrLookUp() }
+        assertEquals("it goes on by itself", 2, seerrSignIns())
+        assertTrue(app.seerrConnected.value)
+    }
+
+    /**
+     * What Seerr said while the session worked counts when it ends: the account's own signs in by itself, another one does not.
+     * Red: `perl -pi -e 's/(seerrOwnAccount = owner) ==/$1 !=/' Android/phone/src/main/java/de/paulherter/swiftly/SwiftlyApplication.kt`
+     */
+    @Test fun whatSeerrSaidCountsWhenTheSessionEnds() {
+        for ((theirs, signIns) in listOf("\"ben\"" to 0, "\"anna\"" to 1)) {
+            anOldSeerrSession()
+            me = account(theirs)
+            done { app.seerrOpened(signedIn = false, silent = false) }
+            me = 401 to "{}"
+            done { app.seerrLookUp() }
+            assertEquals(theirs, signIns, seerrSignIns())
+        }
+    }
+
+    /**
+     * The app gives such a session up at the move to https: the device does not look like a new one afterwards. A device that never had a
+     * session signs in as ever. Red without the first line of `seerrDrop`.
+     */
+    @Test fun aSessionGivenUpIsNotForgotten() {
+        assertEquals("a new device", false, app.seerrAsksFirst())
+        anOldSeerrSession()
+        assertTrue("the move signs nobody in", app.seerrMoveState.ownAccount)
+        app.seerrDrop()
+        assertEquals(null, app.seerrStored())
+        assertTrue(app.seerrAsksFirst())
+        // A session the account made itself, given up later: it may sign in again.
+        app.store.forget(ownAccountSlot())
+        app.seerrRemember("""{"adresse":"https://seerr.example","keks":"connect.sid=itself"}""", byApp = true)
+        app.seerrDrop()
+        assertEquals(false, app.seerrAsksFirst())
+        // "Verbindung trennen" and a new start: nothing is noted.
+        app.seerrDisconnect()
+        assertEquals(null, app.store.rememberValue(ownAccountSlot()))
     }
 
     private fun hold(match: (RecordedRequest) -> Boolean) { held = match }
@@ -513,6 +679,66 @@ class ProfileSwitchSyncTest {
         everyWriteCarriesItsOwnProfile()
     }
 
+    /** F-496: the TV home screen lets go of an account when it is signed out, not when the server has answered. */
+    @Test fun theHomeScreenRowGoesBeforeTheServerAnswers() {
+        app.put("isTv\$delegate", lazyOf(true))
+        val table = de.paulherter.swiftly.tv.WatchNextTable.install()
+        val rows = listOf(Rail("w", "Weiterschauen", false, listOf(Tile(id = "m1", name = "Glas", type = "Movie", subline = null, poster = null, landscape = null, progress = null))))
+        val before = app.tvShelfTurn()!!
+        app.tvShelf.update(before, rows)
+        assertEquals(1, table.rows.size)
+        switchTo("ben"); settle()
+        assertEquals("a switch", 0, table.rows.size)
+        app.tvShelf.update(before, rows)
+        assertEquals("a load of the one before", 0, table.rows.size)
+        switchTo("anna"); settle()
+        val late = app.tvShelfTurn()!!
+        app.tvShelf.update(late, rows)
+        assertEquals(1, table.rows.size)
+        hold { it.path.orEmpty().startsWith("/Sessions/Logout") }
+        app.signOff()
+        waitUntilHeld()
+        var rounds = 0
+        while (table.rows.isNotEmpty() && rounds++ < 200) pump(10)
+        assertEquals("the server has not answered yet", 0, table.rows.size)
+        app.tvShelf.update(late, rows)
+        assertEquals("a load from before", 0, table.rows.size)
+        assertEquals("a load over the session that is leaving", null, app.tvShelfTurn())
+        release(); settle()
+        assertEquals("ben", app.accountId())
+        val next = app.tvShelfTurn()!!
+        app.tvShelf.update(next, rows)
+        assertEquals(1, table.rows.size)
+    }
+
+    /** F-496, at the start: what an earlier version wrote goes, the row of the account in front stays, also while the accounts cannot be read. */
+    @Test fun theHomeScreenRowAtTheStart() {
+        app.put("isTv\$delegate", lazyOf(true))
+        val table = de.paulherter.swiftly.tv.WatchNextTable.install()
+        val rows = listOf(Rail("w", "Weiterschauen", false, listOf(Tile(id = "m1", name = "Glas", type = "Movie", subline = null, poster = null, landscape = null, progress = null))))
+        fun start(left: Int, why: String) {
+            app.tvShelfStart()
+            var rounds = 0
+            while (rounds++ < 200 && (table.rows.size != left || rounds < 50)) pump(10)
+            assertEquals(why, left, table.rows.size)
+        }
+        table.insert(androidx.tvprovider.media.tv.TvContractCompat.WatchNextPrograms.CONTENT_URI, android.content.ContentValues())
+        start(0, "an entry nobody noted an owner for")
+        app.tvShelf.update(app.tvShelfTurn()!!, rows)
+        start(1, "the account in front")
+        val readable = Store::class.java.getDeclaredField("stored").apply { isAccessible = true }.get(app.store)!!
+        app.store.put("stored", StoredAccounts(object : de.paulherter.swiftly.rustcore.SecretStore {
+            override fun get(name: String): String? = throw de.paulherter.swiftly.rustcore.SecretException.Unreadable("locked")
+            override fun set(name: String, value: String) {}
+            override fun remove(name: String) {}
+        }))
+        start(1, "accounts that cannot be read are not nobody")
+        assertEquals("and no load is theirs", null, app.tvShelfTurn())
+        app.store.put("stored", readable)
+        app.store.accounts = null
+        start(0, "nobody is signed in")
+    }
+
     /** A further account is stored at once, but taken in only when the picture has flown: the write falls into that gap. */
     @Test fun anAccountIsAddedWhileAChangeWaits() {
         AccountSwitchTransition.screen = GraphicsContext(FrameLayout(app)).createGraphicsLayer()
@@ -531,6 +757,113 @@ class ProfileSwitchSyncTest {
         connect(); settle()
         everyWriteCarriesItsOwnProfile()
         assertEquals("ita", app.settings.audioLanguage)
+    }
+
+    private fun loaded(id: String, account: String) =
+        DownloadItem(id, account, "film", "Glas", null, null, null, null, null, "mkv", null, 1, 1, "fertig", null, false, 0.0, true)
+
+    /** What the player looks its loaded titles up in. */
+    private fun playerKnows(): String = RustKern::class.java.getDeclaredField("downloadsList").apply { isAccessible = true }.get(app.rk) as String
+
+    /** The start page of the next person asks for the loaded titles at once: they must not be the ones of the person before. */
+    @Test fun theLoadedTitlesOfThePersonBeforeAreGoneAtOnce() {
+        val id = app.accountId()
+        app.downloads.accountSet(id)
+        settle()
+        app.downloads.show(listOf(loaded("m1", id)))
+        assertTrue("m1" in playerKnows())
+        app.downloads.accountSet(id)
+        assertEquals("the same person keeps them", listOf("m1"), app.downloads.entries.value.map { it.id })
+        app.downloads.accountSet("somebody-else")
+        assertEquals(emptyList<String>(), app.downloads.entries.value.map { it.id })
+        assertTrue("the player still knows them", "m1" !in playerKnows())
+        app.downloads.show(listOf(loaded("m1", id)))
+        assertEquals("a list read before the switch comes late", emptyList<String>(), app.downloads.entries.value.map { it.id })
+        app.downloads.show(listOf(loaded("m2", "somebody-else")))
+        assertEquals(listOf("m2"), app.downloads.entries.value.map { it.id })
+        assertTrue("m2" in playerKnows())
+    }
+
+    /** The start page reads the titles on this device as soon as it is built anew: by then they are the next person's. */
+    @Test fun aSwitchTakesTheLoadedTitlesAwayBeforeThePagesAreBuiltAnew() {
+        val id = app.accountId()
+        app.downloads.accountSet(id)
+        settle()
+        app.downloads.show(listOf(loaded("m1", id)))
+        val before = app.accountSwitch.intValue
+        app.applicationRun.launch { app.switchAccountNow(identifier("ben")) }
+        var rounds = 0
+        while (app.accountSwitch.intValue == before && rounds++ < 400) pump(20)
+        assertEquals(before + 1, app.accountSwitch.intValue)
+        assertEquals(emptyList<String>(), app.downloads.entries.value.map { it.id })
+    }
+
+    /** "Laden" asks the server first. When somebody else is in front by the time it answers, no loading sheet opens for them. */
+    @Test fun aDownloadAskedForByThePersonBeforeOpensNoSheet() {
+        app.downloadsCreate(listOf("m1"), "Glas")
+        settle()
+        assertTrue("no sheet without a switch", app.sheet.value != null)
+        app.sheet.value = null
+        held = { "m1" in it.path.orEmpty() }
+        app.downloadsCreate(listOf("m1"), "Glas")
+        var rounds = 0
+        while (reached.count > 0 && rounds++ < 400) pump(20)
+        assertEquals("the server was not asked", 0L, reached.count)
+        app.applicationRun.launch { app.switchAccountNow(identifier("ben")) }
+        rounds = 0
+        while (app.accountId() != "ben" && rounds++ < 400) pump(20)
+        assertEquals("ben", app.accountId())
+        held = null; gate.countDown()
+        settle()
+        assertEquals(null, app.sheet.value)
+    }
+
+    /** The server answers from https by now. The core keeps the known address, and list, running session and the row "sign in again" all get that one. */
+    @Test fun aSignInIsRecordedWhereTheCoreSaysEverywhere() {
+        // The test server under its other name: a second server next to the one of anna and ben.
+        val known = "http://" + (if (server.hostName == "127.0.0.1") "localhost" else "127.0.0.1") + ":" + server.port
+        val fresh = JSONObject(session("carla")).put("serverURL", "https://moved.test").toString()
+        val asked = CopyOnWriteArrayList<Triple<String, String?, String>>()
+        app.settled = { s, refused, bundle -> asked += Triple(s, refused, bundle); JSONObject(s).put("serverURL", known).toString() }
+        app.typedPassword = TypedPassword(fresh, "carla", "word")
+        app.rk.markRevoked("jellyfin", known, "carla")
+        assertEquals(listOf(known), app.rk.unreadableAccounts().rows.map { it.address })
+        app.applicationRun.launch { app.sessionRecord(fresh, refused = known) }
+        var rounds = 0
+        while (app.accountId() != "carla" && rounds++ < 400) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        settle(8000)
+        assertEquals(1, asked.size)
+        assertEquals(fresh, asked[0].first)
+        assertEquals(known, asked[0].second)
+        assertTrue("the core does not see the accounts there are", "anna" in asked[0].third && "ben" in asked[0].third)
+        assertEquals(known, app.activeServer())
+        val running = RustKern::class.java.getDeclaredField("sessionJson").apply { isAccessible = true }.get(app.rk) as String
+        assertEquals(known, JSONObject(running).getString("serverURL"))
+        assertTrue("the new address came into the list", "moved.test" !in app.store.accounts!!)
+        // Seerr signs in with the password of the account in front: it is where that account looks for it, and nowhere else.
+        assertEquals("word", app.seerrPasswordSource()?.password())
+        assertEquals(null, VaultSeerrPassword(app.store, "https://moved.test", "carla").password())
+        assertEquals(null, app.typedPassword)
+        assertEquals(emptyList<String>(), app.rk.unreadableAccounts().rows.map { it.address })
+    }
+
+    /** Dora's sign-in ran out and her Seerr waits: nobody else at the device gets it, and it goes when Carla signs in there instead of her. */
+    @Test fun whatWaitsAtSeerrIsOnlyForTheOneWhoWaits() {
+        val here = server.url("/").toString().trimEnd('/')
+        val slot = de.paulherter.swiftly.rustcore.seerrSessionSlot(here.lowercase(), "dora")
+        app.store.vaultWrite(slot, "waits"); VaultSeerrPassword(app.store, here, "dora").remember("word")
+        app.rk.markRevoked("jellyfin", here, "dora")
+        assertEquals(null, app.seerrStored()); assertEquals(null, app.seerrPasswordSource()?.password())
+        app.settled = { s, _, _ -> s }
+        app.applicationRun.launch { app.sessionRecord(session("carla"), refused = here) }
+        var rounds = 0
+        while (app.accountId() != "carla" && rounds++ < 400) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        settle(8000)
+        assertEquals("carla", app.accountId())
+        assertEquals(null, app.seerrStored()); assertEquals(null, app.seerrPasswordSource()?.password())
+        rounds = 0
+        while (app.store.vaultRead(slot) != null && rounds++ < 400) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        assertEquals(null, app.store.vaultRead(slot)); assertEquals(null, VaultSeerrPassword(app.store, here, "dora").password())
     }
 
     /** The store as 1.1.1.1 left it: one change time for all profiles, [synced] synced last, [values] in the settings of [holder]. */
@@ -616,6 +949,277 @@ class ProfileSwitchSyncTest {
         for (w in writes) assertTrue("the cookie went out", "annasecret" !in w.prefs.toString())
         nowhereReadable("annasecret", "seerr-anna.example", "seerr-ben.example")
         everyWriteCarriesItsOwnProfile()
+    }
+
+    /** Signed in to Seerr with a Seerr account of its own, and another device disconnects: the mark goes with the session. */
+    @Test fun aDisconnectOnAnotherDeviceEndsTheOwnSeerrAccount() {
+        app.seerrRemember("""{"adresse":"https://seerr-anna.example","keks":"connect.sid=annasecret"}""")
+        app.seerrOwnAccount = true
+        settle()
+        assertTrue("a run alone changes nothing", app.seerrOwnAccount)
+        val prefs = onServer("anna").put("swiftly.seerr", "").put("swiftly.seerrChanged", "${System.currentTimeMillis() + 60_000}")
+        docs["anna"] = JSONObject().put("CustomPrefs", prefs).toString()
+        app.settingsSync.request(null); settle()
+        assertEquals(null, app.seerrStored())
+        assertEquals(false, app.seerrOwnAccount)
+    }
+
+    /**
+     * A device on 1.1.1 sends its session along: nobody knows whose that one is, so the mark of the one before goes (F-490). With an
+     * address alone the session here stays, and so does its mark.
+     * Red: `perl -pi -e 's/if \(another\) store\.forget.+//' Android/phone/src/main/java/de/paulherter/swiftly/SettingsSyncRun.kt`,
+     * and for the second half `s/theirs\.isNotEmpty\(\) && //` there.
+     */
+    @Test fun onlyASessionFromAnotherDeviceEndsTheMark() {
+        for ((round, own) in listOf(false, true).withIndex()) for ((cookie, noted) in listOf("" to own.toString(), "connect.sid=theirs$round" to null)) {
+            app.seerrRemember("""{"adresse":"https://seerr-anna.example","keks":"connect.sid=here"}""")
+            app.seerrOwnAccount = own
+            settle()
+            // The header shows that it has arrived. The other device's clock is ahead: the next round's sign-in by hand is the newer one
+            // all the same (F-620). Red with `known + 1` replaced by `0` in `seerrChanged`.
+            val theirs = JSONObject().put("adresse", "https://seerr-anna.example").put("keks", cookie)
+                .put("koepfe", org.json.JSONArray().put(JSONObject().put("name", "X-Gate").put("wert", "round$round")))
+            val prefs = onServer("anna").put("swiftly.seerr", theirs.toString()).put("swiftly.seerrChanged", "${System.currentTimeMillis() + 3_000}")
+            docs["anna"] = JSONObject().put("CustomPrefs", prefs).toString()
+            app.settingsSync.request(null); settle()
+            val held = SeerrScreens.connectionOf(app.seerrStored()!!)!!
+            assertEquals("it arrived", 1, held.headers.size)
+            assertEquals(cookie.ifEmpty { "connect.sid=here" }, held.cookie)
+            assertEquals("$own, '$cookie'", noted, app.store.rememberValue(ownAccountSlot()))
+        }
+    }
+
+    /** Nothing is connected here and another device disconnected: the password goes, although the address is known, and nothing is sent. */
+    @Test fun aDisconnectOnAnotherDeviceEndsTheSignInByItself() {
+        VaultSeerrPassword(app.store, app.activeServer()!!, "anna").remember("made-up")
+        assertEquals("made-up", app.seerrPasswordSource()?.password())
+        assertEquals(false, app.seerrDisconnected())
+        val prefs = onServer("anna").put("swiftly.seerr", "").put("swiftly.seerrChanged", "900000")
+            .put("swiftly.seerrServer", """{"address":"https://seerr.example","source":"typed"}""")
+        docs["anna"] = JSONObject().put("CustomPrefs", prefs).toString()
+        app.settingsSync.request(null); settle()
+        assertEquals(null, app.seerrPasswordSource()?.password())
+        assertTrue(app.seerrDisconnected())
+        assertEquals(null, app.seerrStored())
+        assertEquals("", onServer("anna").getString("swiftly.seerr"))
+        // Signed in by hand it is over.
+        app.seerrRemember("""{"adresse":"https://seerr.example","keks":"connect.sid=made-up"}""")
+        assertEquals(false, app.seerrDisconnected())
+    }
+
+    /** Two profiles of one server sign out: the first takes only its own Seerr session along, the last one everything of the server. */
+    @Test fun theLastSignOutLeavesNothingOfTheServer() {
+        val address = app.activeServer()!!; val key = app.settings.serverKey()
+        fun held() = app.store.plain.keys().filter { "seerr" in it.lowercase() && key in it }
+        fun signOff(next: String) {
+            app.signOff()
+            var rounds = 0
+            while (rounds++ < 500 && (app.accountId() != next || app.rk.account()?.userId.orEmpty() != next)) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10) }
+            settle()
+            assertEquals(next, app.accountId())
+        }
+        app.ownHeadersSafe("""[{"name":"X-Gate","wert":"made-up-gate"}]""", address)
+        app.seerrRemember("""{"adresse":"https://seerr-anna.example","keks":"connect.sid=annasecret"}""")
+        settle()
+        val anna = app.seerrKey()
+        switchTo("ben"); settle()
+        app.store.remember("seerrServer|$key", """{"adresse":"https://seerr.example"}""")
+        app.seerrRemember("""{"adresse":"https://seerr-ben.example","keks":"connect.sid=bensecret"}""")
+        val ben = app.seerrKey()
+        settle()
+
+        signOff("anna")
+        assertEquals("ben's went", null, app.store.vaultRead(ben))
+        assertTrue("anna's stays", "annasecret" in app.store.vaultRead(anna).orEmpty())
+        assertTrue("the server's headers stay", "made-up-gate" in app.ownHeaders(address))
+        assertTrue("Seerr stays connected elsewhere", "seerr-ben.example" in onServer("ben").getString("swiftly.seerr"))
+
+        signOff("")
+        assertEquals("[]", app.ownHeaders(address))
+        assertEquals(null, app.store.vaultRead(SwiftlyApplication.OwnHeaders))
+        assertEquals(emptyList<String>(), held())
+        assertTrue("and anna's too", "seerr-anna.example" in onServer("anna").getString("swiftly.seerr"))
+    }
+
+    /** The last account signs out and in again: both sides have the same change time, and the typed Seerr address comes back all the same. */
+    @Test fun theTypedSeerrAddressComesBackAfterTheLastSignOut() {
+        val address = "seerrServer|" + app.settings.serverKey(); val mode = "seerrModus|" + app.settings.serverKey()
+        val typed = """{"address":"https://seerr.example","source":"typed"}"""
+        app.store.accountsAfterSignOut(identifier("ben"))
+        app.store.remember(mode, "manual"); app.store.remember(address, typed)
+        settle()
+        assertEquals(typed, onServer("anna").getString("swiftly.seerrServer"))
+        app.signOff()
+        var rounds = 0
+        while (rounds++ < 500 && (app.accountId() != "" || app.rk.account() != null)) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10) }
+        settle()
+        assertEquals("nothing left to find later", listOf(null, null), listOf(address, mode).map(app.store::rememberValue))
+        val before = writes.size
+
+        app.settled = { s, _, _ -> s }
+        app.applicationRun.launch { app.sessionRecord(session("anna")) }
+        rounds = 0
+        while (!(app.accountId() == "anna" && app.settingsSync.isFront("anna")) && rounds++ < 400) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        connect(); settle()
+        assertEquals(typed, app.store.rememberValue(address))
+        assertEquals("manual", app.store.rememberValue(mode))
+        assertEquals("nothing was written over the server's", before, writes.size)
+        everyWriteCarriesItsOwnProfile()
+    }
+
+    /** The last account signs out and in again while the server is away, and [here] is Seerr's address before the first answer. */
+    private fun anAddressBeforeTheFirstAnswer(here: String, wins: String, signIn: () -> Unit = {}) {
+        val address = "seerrServer|" + app.settings.serverKey(); val mode = "seerrModus|" + app.settings.serverKey()
+        app.store.accountsAfterSignOut(identifier("ben"))
+        app.store.remember(mode, "manual"); app.store.remember(address, """{"address":"https://seerr.example","source":"typed"}""")
+        app.seerrRemember("""{"adresse":"https://seerr.example","keks":"connect.sid=before"}""")
+        settle()
+        app.signOff()
+        var rounds = 0
+        while (rounds++ < 500 && (app.accountId() != "" || app.rk.account() != null)) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10) }
+        settle()
+        assertEquals("nothing left to find later", listOf(null, null), listOf(address, mode).map(app.store::rememberValue))
+        val before = writes.size
+
+        away = true
+        app.settled = { s, _, _ -> s }
+        app.applicationRun.launch { app.sessionRecord(session("anna")) }
+        rounds = 0
+        while (!(app.accountId() == "anna" && app.settingsSync.isFront("anna")) && rounds++ < 400) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        assertEquals("anna", app.accountId())
+        // The account is stored off the main thread and taken up after that: until then there is no page to type or sign in on.
+        assertTrue("the sign-in was never taken up", app.settingsSync.isFront("anna"))
+        app.store.remember(address, here)
+        signIn()
+        settle()
+        away = false
+        connect(); settle()
+        assertEquals(wins, app.store.rememberValue(address))
+        assertEquals("manual", app.store.rememberValue(mode))
+        assertEquals(wins, onServer("anna").getString("swiftly.seerrServer"))
+        assertEquals("manual", onServer("anna").getString("swiftly.seerrModus"))
+        for (w in writes.drop(before)) assertEquals("on the way", wins, w.prefs.getString("swiftly.seerrServer"))
+        everyWriteCarriesItsOwnProfile()
+    }
+
+    /** The automatic search was faster than the server: what it found gives way to the typed address and is never sent. */
+    @Test fun aFoundSeerrAddressNeverReplacesTheTypedOne() =
+        anAddressBeforeTheFirstAnswer("""{"address":"https://found.example","source":"found"}""", wins = """{"address":"https://seerr.example","source":"typed"}""")
+
+    private val found = """{"address":"https://found.example","source":"found"}"""
+    private val foundSession = """{"adresse":"https://found.example","keks":"connect.sid=made-up"}"""
+
+    /** The app signed in by itself at the address the search found: the server's connection takes its place, and nothing of it goes out. */
+    @Test fun aConnectionTheAppMadeGivesWayToTheServers() {
+        val before = writes.size
+        anAddressBeforeTheFirstAnswer(found, wins = """{"address":"https://seerr.example","source":"typed"}""") { app.seerrRemember(foundSession, byApp = true) }
+        assertEquals("https://seerr.example", JSONObject(app.seerrStored()!!).getString("adresse"))
+        assertTrue("no cookie of another address", "made-up" !in app.seerrStored()!! && "before" !in app.seerrStored()!!)
+        assertTrue("seerr.example" in onServer("anna").getString("swiftly.seerr"))
+        for (w in writes.drop(before)) assertTrue("sent: ${w.prefs}", "found.example" !in w.prefs.toString() && "made-up" !in w.prefs.toString())
+    }
+
+    /** A person signed in there by hand: the connection stays, goes out without its cookie, and its address is theirs. */
+    @Test fun aConnectionMadeByHandStaysAndIsSent() {
+        anAddressBeforeTheFirstAnswer(found, wins = """{"address":"https://found.example","headers":[],"source":"typed"}""") { app.seerrRemember(foundSession) }
+        assertTrue("its own cookie", "made-up" in app.seerrStored()!!)
+        assertTrue("found.example" in onServer("anna").getString("swiftly.seerr"))
+        for (w in writes) assertTrue("the cookie went out", "made-up" !in w.prefs.toString())
+    }
+
+    /** Ben is on this device for the first time and the server is away; the app signs in to Seerr by itself where the search found it. */
+    private fun aFirstRunAfterTheAppsOwnSignIn(there: Map<String, String>) {
+        val prefs = onServer("ben"); there.forEach { (name, value) -> prefs.put("swiftly.$name", value) }
+        docs["ben"] = JSONObject().put("CustomPrefs", prefs).toString()
+        away = true
+        switchTo("ben")
+        assertTrue("no run has met his server's copy", app.settingsSync.awaitsSeerrSettings())
+        app.store.remember("seerrServer|" + app.settings.serverKey(), found)
+        app.seerrRemember(foundSession, byApp = true)
+        settle()
+        away = false
+        connect(); settle()
+        assertEquals(false, app.settingsSync.awaitsSeerrSettings())
+        for (w in writes) assertTrue("the cookie went out", "made-up" !in w.prefs.toString())
+        everyWriteCarriesItsOwnProfile()
+    }
+
+    /** A profile that never synced here: the server's connection and address win, and nothing the app found goes out. */
+    @Test fun aNewProfileTakesTheServersSeerrFirst() {
+        val typed = """{"address":"https://seerr.example","source":"typed"}"""
+        aFirstRunAfterTheAppsOwnSignIn(mapOf("seerrServer" to typed, "seerr" to """{"adresse":"https://seerr.example","keks":""}""", "seerrChanged" to "900000"))
+        assertEquals("https://seerr.example", JSONObject(app.seerrStored()!!).getString("adresse"))
+        assertEquals(typed, app.store.rememberValue("seerrServer|" + app.settings.serverKey()))
+        for (w in writes) assertTrue("sent: ${w.prefs}", "found.example" !in w.prefs.toString())
+    }
+
+    /** Where the server knows nothing of Seerr the first profile tells it. */
+    @Test fun aFirstProfileTellsTheServerOfItsSeerr() {
+        aFirstRunAfterTheAppsOwnSignIn(emptyMap())
+        assertTrue("made-up" in app.seerrStored()!!)
+        for (name in listOf("seerr", "seerrServer")) assertTrue(name, "found.example" in onServer("ben").getString("swiftly.$name"))
+    }
+
+    /** A person was faster than the server: what they typed stays and is sent. */
+    @Test fun aSeerrAddressTypedBeforeTheFirstAnswerIsSent() =
+        """{"address":"https://typed.example","source":"typed"}""".let { anAddressBeforeTheFirstAnswer(it, wins = it) }
+
+    /** The app ends while the server has not answered the sign-out: the Seerr session is gone already, the headers go at the next start. */
+    @Test fun aSignOutThatNeverEndsStillDeletes() {
+        val address = app.activeServer()!!
+        app.ownHeadersSafe("""[{"name":"X-Gate","wert":"made-up-gate"}]""", address)
+        app.seerrRemember("""{"adresse":"https://seerr-anna.example","keks":"connect.sid=annasecret"}""")
+        val anna = app.seerrKey()
+        settle()
+        app.store.accountsAfterSignOut(identifier("ben"))
+        hold { it.path.orEmpty().startsWith("/Sessions/Logout") }
+        app.signOff()
+        waitUntilHeld()
+        assertEquals(null, app.store.vaultRead(anna))
+        assertTrue("the sign-out still needs them", "made-up-gate" in app.ownHeaders(address))
+        app.headersOfNobody()
+        assertEquals("[]", app.ownHeaders(address))
+        release(); settle()
+        assertEquals("", app.accountId())
+    }
+
+    /** Whether the files of the core's cache still hold anything of the Seerr at `/seerr-gone`. */
+    private fun seerrAnswersOnDisk() = app.cacheDir.walk().filter { it.isFile && it.name.startsWith("core-cache") }
+        .any { "seerr-of:" + server.url("/seerr-gone") in it.readText(Charsets.ISO_8859_1) }
+
+    /**
+     * What Seerr answered to somebody an earlier version signed out goes at a start with nobody signed in, and stays while the accounts
+     * cannot be read. Red without the `keepSeerr` in `seerrAnswersOfNobody`; the part with the locked list red without the
+     * `accounts.readable()` in `SeerrStray.kt`.
+     */
+    @Test fun aStartWithNobodyTakesTheSeerrAnswers() {
+        val gone = de.paulherter.swiftly.rustcore.SeerrConnection(server.url("/seerr-gone").toString(), "connect.sid=token-gone", emptyList())
+        val model = app.rk.core().seerrModel(gone, null)
+        kotlinx.coroutines.runBlocking { de.paulherter.swiftly.rustcore.SeerrHub(model, "de", null).warmUp() }
+        assertTrue("premise", seerrAnswersOnDisk())
+        val readable = Store::class.java.getDeclaredField("stored").apply { isAccessible = true }.get(app.store)!!
+        app.store.put("stored", StoredAccounts(object : de.paulherter.swiftly.rustcore.SecretStore {
+            override fun get(name: String): String? = throw de.paulherter.swiftly.rustcore.SecretException.Unreadable("locked")
+            override fun set(name: String, value: String) {}
+            override fun remove(name: String) {}
+        }))
+        assertEquals("the start sees nobody", "", app.accountId())
+        app.seerrAnswersOfNobody()
+        repeat(100) { pump(10) }
+        assertTrue("accounts that cannot be read are not nobody", seerrAnswersOnDisk())
+        app.store.put("stored", readable)
+        app.store.accounts = null
+        app.seerrAnswersOfNobody()
+        var rounds = 0
+        while (seerrAnswersOnDisk() && rounds++ < 500) pump(10)
+        assertTrue("nobody is signed in", !seerrAnswersOnDisk())
+    }
+
+    /** Rows an earlier version kept hold the token in plain text, also those of the profile that is not in front. */
+    @Test fun keptRowsLoseTheirTokenAtTheStart() {
+        val files = listOf("anna", "ben").map { java.io.File(app.noBackupFilesDir, "startseite-vorschau-$it.json").apply { writeText("""{"p":"http://a/?ApiKey=token-$it"}""") } }
+        StartPreview.clean(app)
+        for (f in files) assertTrue(f.readText(), "token-" !in f.readText().replace("~swiftly-token~", ""))
     }
 
     /** The hidden Live TV channels as the Live TV pages keep them; [old] is what 1.1.1.1 left in the pages' own file. */
@@ -713,3 +1317,6 @@ class ProfileSwitchSyncTest {
         everyWriteCarriesItsOwnProfile()
     }
 }
+
+/** Where [ProfileSwitchSyncTest]'s Seerr is, as a person typed it. */
+private const val SEERR = "http://seerr.home.test/requests"

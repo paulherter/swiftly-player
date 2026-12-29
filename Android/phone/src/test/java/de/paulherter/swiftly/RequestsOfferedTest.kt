@@ -12,6 +12,7 @@ import de.paulherter.swiftly.rustcore.host.AndroidSecretStore
 import de.paulherter.swiftly.rustcore.host.GcmSealer
 import de.paulherter.swiftly.rustcore.host.StringPrefs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import javax.crypto.spec.SecretKeySpec
@@ -38,7 +39,14 @@ class RequestsOfferedTest {
     }
 
     @Test fun aServerKindWithoutSeerrOffersNone() {
-        for (kind in ServerKind.entries)
+        for (kind in ServerKind.entries - ServerKind.SWIFTLY)
             assertEquals("$kind", core.legacyCan(kind, "seerr"), requestsOffered(core, AccountRef("http://$kind.example.test", "u1", "TOKEN", kind, "device")))
+    }
+
+    /** Red with `it.requestsEnabled` alone in `requestsOffered`. */
+    @Test fun anEngineThatHasNotAnsweredOffersOnlyASeerrOfOnesOwn() {
+        val engine = AccountRef("http://engine.example.test", "u1", "TOKEN", ServerKind.SWIFTLY, "device")
+        assertFalse(requestsOffered(core, engine))
+        assertTrue(requestsOffered(core, engine) { true })
     }
 }

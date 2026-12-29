@@ -35,9 +35,11 @@ struct SupportStoreKitConfigTests {
     @Test func productsMatchTheCode() throws {
         let found = try entries()
         #expect(Set(found.keys) == Set(SupportProductID.all))
-        #expect(found[SupportProductID.monthly]?.price == "1.99")
+        #expect(found[SupportProductID.monthly]?.price == "2.99")
         #expect(found[SupportProductID.monthly]?.type == "RecurringSubscription")
-        #expect(found[SupportProductID.lifetime]?.price == "19.99")
+        #expect(found[SupportProductID.lifetime]?.price == "49.99")
+        #expect(found[SupportProductID.yearly]?.price == "19.99")
+        #expect(found[SupportProductID.yearly]?.type == "RecurringSubscription")
         #expect(found[SupportProductID.lifetime]?.type == "NonConsumable")
         #expect(found[SupportTip.coffee.productID]?.price == "1.99")
         #expect(found[SupportTip.cake.productID]?.price == "4.99")

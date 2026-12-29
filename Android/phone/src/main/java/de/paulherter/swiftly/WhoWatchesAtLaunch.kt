@@ -71,6 +71,9 @@ internal object WhoWatches {
 
     private fun wallFile(app: SwiftlyApplication) = File(app.cacheDir, "launch-ground-wall.png")
 
+    /** The wall shows titles of the account that was signed out. */
+    fun wallForget(app: SwiftlyApplication) { wallFile(app).delete() }
+
     /** Only ever the stored picture, in the first frame, else the colour fields. */
     fun wall(app: SwiftlyApplication): Bitmap = LaunchGroundImage.stored(wallFile(app)) ?: LaunchGroundImage.fields(
         listOf(Theme.accent, SwiftlyPending.launchField1.color, SwiftlyPending.launchField2.color, SwiftlyPending.launchField3.color))

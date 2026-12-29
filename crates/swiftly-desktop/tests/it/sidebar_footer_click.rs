@@ -1,5 +1,5 @@
 //! The Mac has no account footer in the sidebar: the profile is the round avatar at the right end of the top row. A click
-//! anywhere on the avatar opens the profile, and its accessibility bounds are the click area.
+//! anywhere on the avatar opens the menu that leads to the settings, and its accessibility bounds are the click area.
 #![allow(clippy::expect_used)]
 #![allow(clippy::unwrap_used)]
 
@@ -29,16 +29,19 @@ fn flat(nodes: &[A11yNode], out: &mut Vec<A11yNode>) {
 }
 
 fn avatar(s: &Shell) -> [f32; 4] {
+    named(s, "Profil").expect("the profile avatar is announced")
+}
+
+fn named(s: &Shell, label: &str) -> Option<[f32; 4]> {
     let mut v = Vec::new();
     flat(&s.a11y_nodes().1, &mut v);
     v.into_iter()
-        .find(|n| n.label == "Profil")
+        .find(|n| n.label == label)
         .and_then(|n| n.bounds)
-        .expect("the profile avatar is announced")
 }
 
 #[test]
-fn a_click_anywhere_on_the_profile_avatar_opens_the_profile() {
+fn a_click_anywhere_on_the_profile_avatar_leads_to_the_settings() {
     // Fractions of the avatar's width and height.
     for (fx, long) in [0.2_f32, 0.5, 0.8]
         .into_iter()
@@ -63,10 +66,17 @@ fn a_click_anywhere_on_the_profile_avatar_opens_the_profile() {
         let p = (b[0] + b[2] * fx, b[1] + b[3] / 2.0);
         s.tap_at(p, now + 50.0);
         now += 200.0;
+        run(&mut s, &mut now, 400.0);
+        let row = named(&s, "Einstellungen").unwrap_or_else(|| {
+            panic!("a click at {fx} of the avatar ({p:?}, box {b:?}) opens its menu")
+        });
+        s.tap_at((row[0] + row[2] / 2.0, row[1] + row[3] / 2.0), now);
+        now += 200.0;
         run(&mut s, &mut now, 300.0);
-        assert!(
-            s.suite_mut().unwrap().form_open().is_some(),
-            "a click at {fx} of the avatar ({p:?}, box {b:?}) opens the profile"
+        assert_eq!(
+            s.suite_mut().unwrap().form_open(),
+            Some("settings"),
+            "at {fx}"
         );
     }
 }

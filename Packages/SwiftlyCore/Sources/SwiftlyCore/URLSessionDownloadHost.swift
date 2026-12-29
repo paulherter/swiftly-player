@@ -583,7 +583,7 @@ enum DownloadWay {
     /// Whether the headers of `request` hold more than what every request says.
     static func headersCarryAccess(_ request: URLRequest) -> Bool {
         let plain = ["accept", "accept-encoding", "accept-language", "content-type", "if-range", "range", "user-agent"]
-        return (request.allHTTPHeaderFields ?? [:]).keys.contains { !plain.contains($0.lowercased()) }
+        return (request.allHTTPHeaderFields ?? [:]).contains { !plain.contains($0.key.lowercased()) || AddressAccess.isOwnHeader($0.key, $0.value) }
     }
 
     /// A server that cannot be reached is asked again until it answers or the run is cancelled: the background session would

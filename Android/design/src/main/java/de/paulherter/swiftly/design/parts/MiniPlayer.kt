@@ -211,6 +211,9 @@ internal fun Modifier.miniGlass(shape: Shape, pressed: Boolean, tint: Color? = n
     m.border(SwiftlyPartsTheme.rowHairline.dp, SwiftlyTokens.Colors.glassMiniEdge.color, shape)
 }
 
+/** The capsule's glass for a player of the app's own (the tablet's bar of the Music app). */
+fun Modifier.swiftlyMiniGlass(shape: Shape, tint: Color? = null): Modifier = miniGlass(shape, pressed = false, tint)
+
 /** Touch-down feedback on the whole part; it watches the touch before the buttons inside and never takes it from them. */
 private fun Modifier.miniPressFeedback(onPressed: (Boolean) -> Unit): Modifier = pointerInput(Unit) {
     awaitEachGesture {

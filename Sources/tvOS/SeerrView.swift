@@ -24,6 +24,9 @@ struct SeerrConnectView: View {
     @State private var method: SwiftlyCore.SignInMethod?
     /// The core's sign-in screen (not connected / signing in / failed with words / connected), one per page visit.
     @State private var flow: SeerrSetupFlow?
+    /// The form shows instead of the session in use, until a sign-in there worked: Seerr moved, or "Adresse ändern" next to what the
+    /// Swiftly Engine answers itself.
+    @State private var moving = false
     /// The profile's mode for this server, as the settings page of the other devices stores it (`seerrModus`, synced).
     private var mode: SwiftlyCore.SeerrMode {
         SwiftlyCore.seerrModeFromSetting(
@@ -45,7 +48,12 @@ struct SeerrConnectView: View {
                     .frame(width: 900, alignment: .leading)
                     .padding(.top, SwiftlyTokens.TV.Spacing.sm)
 
-                if seerr.connected { connected } else { formSheet }
+                if seerr.connected, !moving { connected } else { formSheet }
+
+                // Next to the offered address the old session is still stored: it can be ended here too.
+                if seerr.connected, moving, !seerr.answeredByEngine {
+                    disconnectButton.padding(.top, SwiftlyTokens.TV.Spacing.md)
+                }
 
                 HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                     Button("Fertig") { close() }
@@ -65,11 +73,15 @@ struct SeerrConnectView: View {
             if seerr.connected, flow != nil { flow = nil; return }
             // This page itself dropped a session of no use: its form stands, nothing to look up a second time.
             if !seerr.connected, let flow, flow.takeDropped() { return }
+            moving = false
             if method == nil, model.session?.kind == .plex { method = .plex }
             let fresh = SeerrSetupFlow(seerr: seerr)
             flow = fresh
             await fresh.openLinked(mode: mode)
             guard !Task.isCancelled, seerr.connected else { return }
+            // "Adresse ändern" was pressed while the page was still looking.
+            if moving { fresh.editAddress(); return }
+            if fresh.offersMove { moving = true; return }
             flow = nil
             await seerr.lookUp()
         }
@@ -87,13 +99,35 @@ struct SeerrConnectView: View {
                  : seerr.sessionState == .invalid ? "Sitzung abgelaufen" : "Seerr nicht erreichbar")
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontQuiet)
-            // "Disconnect", not "Sign out": nothing changes on Seerr itself, only this one access.
-            Button("Verbindung trennen") {
-                seerr.disconnect(); address = ""; password = ""
+            if seerr.answeredByEngine {
+                Button("Adresse ändern") { Task { await changeAddress() } }
+                    .buttonStyle(.tv())
+            } else {
+                disconnectButton
             }
-            .buttonStyle(.tv())
         }
         .padding(.top, SwiftlyTokens.TV.Spacing.xl)
+    }
+
+    /// "Disconnect", not "Sign out": nothing changes on Seerr itself, only this one access.
+    private var disconnectButton: some View {
+        Button("Verbindung trennen") {
+            seerr.disconnect(); address = ""; password = ""
+            // The Engine answers again: nothing is left of the form.
+            if seerr.answeredByEngine { flow = nil; moving = false }
+        }
+        .buttonStyle(.tv())
+    }
+
+    /// The form for a Seerr of one's own. Nothing is disconnected: "Fertig" leaves everything as it is.
+    private func changeAddress() async {
+        moving = true
+        // Still opening: the page's own task goes on to the form.
+        if let flow, !flow.opened { return }
+        let form = flow ?? SeerrSetupFlow(seerr: seerr)
+        flow = form
+        if !form.opened { await form.openLinked(mode: mode) }
+        form.editAddress()
     }
 
     @ViewBuilder
@@ -192,7 +226,8 @@ struct SeerrConnectView: View {
 
     private func signIn(_ row: SwiftlyCore.SetupMethodRow, _ flow: SeerrSetupFlow) async {
         await flow.signIn(row.method, address: address, headers: headers, name: user, password: password)
-        if seerr.connected { password = "" }
+        // Next to an offered address the old session is still stored: only the sign-in itself says that it worked.
+        if flow.info.phase == .connected { password = ""; moving = false }
     }
 }
 
@@ -256,20 +291,23 @@ struct SeerrDetailView: View {
                         RailTitle(text: "Besetzung")
                     } content: {
                         strip {
-                            ForEach(Array(cast.prefix(12).enumerated()), id: \.offset) { _, person in
-                                NavigationLink(value: PersonRoute(seerrCast: person, origin: info?.title)) {
-                                    SwiftlyTile(person: person.image.flatMap { URL(string: $0) },
-                                             name: person.name, role: person.role)
+                            // Not lazy, as `CastStrip`: the row is as high as its longest name.
+                            HStack(alignment: .top, spacing: Theme.tileSpacing) {
+                                ForEach(Array(cast.prefix(12).enumerated()), id: \.offset) { _, person in
+                                    NavigationLink(value: PersonRoute(seerrCast: person, origin: info?.title)) {
+                                        SwiftlyTile(person: person.image.flatMap { URL(string: $0) },
+                                                 name: person.name, role: person.role)
+                                    }
+                                    .buttonStyle(TileStyle())
                                 }
-                                .buttonStyle(TileStyle())
                             }
                         }
                     }
                 }
                 if flow == nil || info?.load == .offline || info?.load == .failed {
                     // Seerr's address, not the user's own server's: that one runs, or we wouldn't be on this page.
-                    DisturbState(model: model, address: model.seerr.address,
-                                 retry: { Task { await load() } })
+                    DisturbState(model: model, address: model.seerr.address, loads: flow?.retrying ?? false,
+                                 retry: { Task { await retry() } })
                         // The person page's notice (F-449): never cut at a row's height, drawn a little higher so the button ends inside
                         // the safe area. Once Seerr has been asked its button takes the focus, unless the page has something else for it.
                         .fixedSize(horizontal: false, vertical: true)
@@ -293,13 +331,13 @@ struct SeerrDetailView: View {
         .disabled(seasonsOpen || episodeSeasonsOpen)
         // Below the request button, at its edge; see `PanelAnchor`.
         .panel(under: seasonsOpen ? "staffeln" : nil) {
-            requestPanel.transition(.opacity)
+            requestPanel.transition(.tvPanel)
         }
         .panel(under: episodeSeasonsOpen ? "staffel" : nil) {
             if let flow {
                 ActionPanel(actions: episodeSeasonActions(flow), opened: $episodeSeasonsOpen,
                             start: flow.episodeSeasons.firstIndex { $0.number == flow.episodeSeasonRow?.number } ?? 0)
-                    .transition(.opacity)
+                    .transition(.tvPanel)
             }
         }
         .animation(Theme.focusAnimation, value: seasonsOpen)
@@ -323,6 +361,10 @@ struct SeerrDetailView: View {
                 flow.pickEpisodeSeason(season.number)
             }
         }
+    }
+
+    private func retry() async {
+        if let flow { await flow.retry() } else { await load() }
     }
 
     private func load() async {
@@ -400,14 +442,14 @@ struct SeerrDetailView: View {
                                 guard row.selectable else { return }
                                 flow?.toggle(row.number)
                             } label: { seasonRow(row) }
-                            .buttonStyle(.tvRow())
+                            .buttonStyle(TVMenuRowStyle())
                             .accessibilityAddTraits(row.selected ? [.isButton, .isSelected] : .isButton)
                             .focused($firstRow, equals: row.number)
                         }
                     }
                 }
                 .scrollIndicators(.hidden)
-                .frame(height: CGFloat(max(min(rows.count, 4), 1)) * Theme.rowsHeight)
+                .frame(height: CGFloat(max(min(rows.count, 4), 1)) * TVMenuRowStyle.height)
                 Rectangle().fill(Theme.margin).frame(height: 1)
             }
 
@@ -429,13 +471,16 @@ struct SeerrDetailView: View {
                 }
                 .tvRowInk(enabled ? Theme.font : Theme.fontVeryQuiet)
             }
-            .buttonStyle(.tvRow())
+            .buttonStyle(TVMenuRowStyle())
             .focused($atJob)
         }
         .frame(width: ActionPanel.width - 2 * ActionPanel.inset)
         .modifier(PanelCard())
         .task {
-            if let first = sheet?.rows.first(where: \.selectable) { firstRow = first.number } else { atJob = true }
+            // Asked for until it is in: the card counts as absent in the first frame of its fade (see `ActionPanel`).
+            await swiftlyTakeFocus(free: { firstRow == nil && !atJob }) {
+                if let first = sheet?.rows.first(where: \.selectable) { firstRow = first.number } else { atJob = true }
+            }
         }
         .onExitCommand { flow?.close() }
     }
@@ -507,6 +552,6 @@ struct SeerrDetailView: View {
             .foregroundStyle(Theme.fontQuiet)
             .frame(width: 900, alignment: .leading)
             .padding(.vertical, SwiftlyTokens.TV.Spacing.sm).padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
-            .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+            .background(Theme.area, in: RoundedRectangle(cornerRadius: SwiftlyTVLook.button, style: .continuous))
     }
 }

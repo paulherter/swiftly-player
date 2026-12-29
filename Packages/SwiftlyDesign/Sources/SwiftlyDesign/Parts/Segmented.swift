@@ -47,6 +47,7 @@ public struct SwiftlySegmented<ID: Hashable>: View {
     private let fit: Bool
     private let onCard: Bool
     private let round: Bool
+    private let onPicture: Bool
     private let wrap: (ID, AnyView) -> AnyView
     private let onSelect: (ID) -> Void
 
@@ -55,10 +56,11 @@ public struct SwiftlySegmented<ID: Hashable>: View {
     /// - `fit`: every segment as wide as its own label (a long label next to short ones, in a row without room for equal shares).
     /// - `onCard`: the control lies on a card that is itself grey, so it steps one surface up.
     /// - `round`: track and thumb in the chips' capsule shape (phone, iPad) instead of the menu-row corner.
+    /// - `onPicture`: the glass lies on a picture (the music player); the track is the mini player's glass, the thumb a shade lighter.
     /// - `wrap`: wraps each segment (the TV menu hangs its focus tag on it).
     public init(items: [Item], selection: ID, device: SwiftlyDevice = .current,
                 segmentHeight: CGFloat = SwiftlyTokens.Size.segment - 2 * SwiftlyPartsTheme.segmentInset,
-                group: String? = nil, segmentWidth: CGFloat? = nil, fit: Bool = false, onCard: Bool = false, round: Bool = false,
+                group: String? = nil, segmentWidth: CGFloat? = nil, fit: Bool = false, onCard: Bool = false, round: Bool = false, onPicture: Bool = false,
                 wrap: @escaping (ID, AnyView) -> AnyView = { $1 }, onSelect: @escaping (ID) -> Void) {
         self.items = items
         self.selection = selection
@@ -69,6 +71,7 @@ public struct SwiftlySegmented<ID: Hashable>: View {
         self.fit = fit
         self.onCard = onCard
         self.round = round
+        self.onPicture = onPicture
         self.wrap = wrap
         self.onSelect = onSelect
     }
@@ -101,6 +104,7 @@ public struct SwiftlySegmented<ID: Hashable>: View {
     }
     private var thumbFill: Color {
         if device == .tv { return SwiftlyTokens.Colors.surfaceFocus.color }
+        if onPicture { return SwiftlyPending.miniGlassChosen.color }
         return (onCard ? SwiftlyTokens.Colors.surfacePressed : SwiftlyTokens.Colors.surfaceRaised).color
     }
     private var token: TypeToken { device == .tv ? SwiftlyChipTheme.tvLabel : SwiftlyTokens.TypeScale.labelGroup }
@@ -117,7 +121,7 @@ public struct SwiftlySegmented<ID: Hashable>: View {
             }
         }
         .padding(rowInset)
-        .modifier(SegmentedTrack(glass: device.isTouch && !onCard, capsule: capsule, radius: trackRadius,
+        .modifier(SegmentedTrack(glass: device.isTouch && !onCard, picture: onPicture, capsule: capsule, radius: trackRadius,
                                  fill: trackFill, shape: trackShape))
         .overlay {
             // The keyboard's focus shows as a surface, not as a ring.
@@ -146,7 +150,7 @@ public struct SwiftlySegmented<ID: Hashable>: View {
         } label: {
             SwiftlySegmentCell(label: item.label, on: on, hovered: hovered == item.id, device: device, token: token,
                                width: segmentWidth, height: cellHeight, thumb: thumbFill, thumbRadius: thumbRadius, capsule: capsule,
-                               glide: glide, fit: fit, onGlass: device.isTouch && !onCard)
+                               glide: glide, fit: fit, onGlass: onPicture || device.isTouch && !onCard, onPicture: onPicture)
         }
         .buttonStyle(SwiftlySegmentPress(device: device))
         #if !os(tvOS)
@@ -180,6 +184,7 @@ private struct SwiftlySegmentCell: View {
     var fit = false
     /// The track is glass: every word on it is pure white (`text.on-glass`); the thumb alone shows the choice.
     var onGlass = false
+    var onPicture = false
     @Environment(\.isFocused) private var focused
 
     private var isFocused: Bool { device == .tv && focused }
@@ -201,11 +206,11 @@ private struct SwiftlySegmentCell: View {
             .background {
                 let shape = capsule ? AnyShape(Capsule()) : AnyShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
                 if isFocused {
-                    shape.fill(SwiftlyTokens.Colors.stateFocusFill.color)
+                    shape.fill(SwiftlyPartsTheme.tvFocusWhite)
                 } else if on {
                     shape.fill(thumb).matchedGeometryEffect(id: "thumb", in: glide)
                 } else if hovered {
-                    shape.fill(SwiftlyTokens.Colors.surfaceHover.color)
+                    shape.fill((onPicture ? SwiftlyPending.miniGlassHover : SwiftlyTokens.Colors.surfaceHover).color)
                 }
             }
             .contentShape(Rectangle())
@@ -215,13 +220,16 @@ private struct SwiftlySegmentCell: View {
 /// The control's track: the app's chip glass on touch devices (when it lies on the page, not on a card), the flat surface elsewhere.
 private struct SegmentedTrack: ViewModifier {
     let glass: Bool
+    let picture: Bool
     let capsule: Bool
     let radius: CGFloat
     let fill: Color
     let shape: AnyShape
 
     @ViewBuilder func body(content: Content) -> some View {
-        if glass && capsule {
+        if picture {
+            if capsule { content.swiftlyMiniGlass(in: Capsule()) } else { content.swiftlyMiniGlass(in: RoundedRectangle(cornerRadius: radius, style: .continuous)) }
+        } else if glass && capsule {
             content.swiftlyGlass(.chip, in: Capsule())
         } else if glass {
             content.swiftlyGlass(.chip, in: RoundedRectangle(cornerRadius: radius, style: .continuous))

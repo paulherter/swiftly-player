@@ -1,12 +1,12 @@
-//! The profile panel lists every account one under the other (the signed-in one as the header, the others as switch
-//! rows) and a plus row at the end (the Mac's account card); a tap on a switch row picks that account.
+//! "Konto" of the settings window lists every account one under the other and the buttons that add one below them, as on the
+//! Mac; a tap on another account picks it.
 
 use swiftly_desktop::settings_screen::SettingsScreen;
 use swiftly_layout::Size;
 use swiftly_ui::{Cx, Env, Idiom};
 
 #[test]
-fn accounts_stand_under_each_other_with_a_plus_row_last() {
+fn accounts_stand_under_each_other_with_the_add_buttons_last() {
     let env = Env::new(Size::new(1280.0, 800.0), 2.0, Idiom::Desktop);
     let mut s = SettingsScreen::new(env, Cx::deterministic(), false);
     s.set_accounts(vec![
@@ -19,7 +19,7 @@ fn accounts_stand_under_each_other_with_a_plus_row_last() {
         now += 16.0;
         let _ = s.frame(now);
     }
-    let f: Vec<[f32; 4]> = ["go:acct:1", "go:acct:2", "go:server"]
+    let f: Vec<[f32; 4]> = ["acct:current:0", "go:acct:1", "go:acct:2"]
         .iter()
         .map(|k| s.frame_of(k).unwrap_or_else(|| panic!("no row {k}")))
         .collect();
@@ -33,11 +33,18 @@ fn accounts_stand_under_each_other_with_a_plus_row_last() {
             "rows do not share a left edge: {w:?}"
         );
     }
+    for key in ["go:account-add", "go:server"] {
+        let add = s.frame_of(key).unwrap_or_else(|| panic!("no {key}"));
+        assert!(
+            add[1] >= f[2][1] + f[2][3],
+            "{key} under the accounts: {add:?}"
+        );
+    }
     assert!(
         s.frame_of("go:accounts").is_none(),
         "the old 'switch account' row is gone"
     );
-    let (x, y) = (f[0][0] + f[0][2] / 2.0, f[0][1] + f[0][3] / 2.0);
+    let (x, y) = (f[1][0] + f[1][2] / 2.0, f[1][1] + f[1][3] / 2.0);
     s.touch_down(x, y, now);
     s.touch_up(x, y, now + 60.0);
     for _ in 0..10 {

@@ -51,6 +51,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
+      # The certificate tests of the sign-in need a name that is not a home-network address and leads to this machine.
+      # Linux answers every name under .localhost by itself, this macOS does not.
+      - name: Name of the certificate tests (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          echo "127.0.0.1 tv.swiftly-fixture.localhost" | sudo tee -a /etc/hosts
+          python3 -c 'import socket; print(socket.gethostbyname("tv.swiftly-fixture.localhost"))' | grep -qx 127.0.0.1
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy (warnings are errors)
@@ -87,7 +94,7 @@ jobs:
       # only fails on the Mac. This generates it from the host library and fails when the committed file differs.
       - name: Swift bindings are up to date
         if: runner.os == 'Linux'
-        run: cargo run --locked -p xtask -- swift-bindings --check
+        run: cargo run --locked -p xtask -- swift-bindings --features share --check
 
   supply-chain:
     name: cargo-audit and cargo-deny

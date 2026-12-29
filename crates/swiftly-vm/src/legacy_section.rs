@@ -871,10 +871,10 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
         loop {
             let answer = page(offset, amount).await?;
             new.extend(filter_ref.sift(&answer.items));
-            offset += i64::try_from(answer.items.len()).unwrap_or(0);
+            offset += i64::try_from(answer.delivered).unwrap_or(0);
             raw = answer.total_record_count;
             amount = count;
-            if answer.items.is_empty()
+            if answer.delivered == 0
                 || !(i64::try_from(new.len()).unwrap_or(0) < count / 2 && offset < raw)
             {
                 break;

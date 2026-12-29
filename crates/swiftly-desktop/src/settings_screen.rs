@@ -15,10 +15,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use swiftly_design::tokens_generated::color;
 use swiftly_jellyfin::{OwnHeader, OwnHeaders};
-use swiftly_layout::{Align, Alignment, EdgeInsets};
-use swiftly_library::StartRail;
+use swiftly_layout::{Align, Alignment};
 use swiftly_library::start_libraries::StartLibrary;
-use swiftly_render::Color;
 use swiftly_settings::{KeyValueStore, MemoryStore, StoreError, Value};
 use swiftly_support::licenses::LicenseData;
 use swiftly_support::subtitle::{
@@ -31,6 +29,11 @@ use swiftly_vm::{
     Capabilities, Confirm, Platform, RowControl, SectionsPart, SettingsContext, SettingsIntent,
     SettingsStatusPart, SettingsVm,
 };
+
+/// The desktop's settings: a window over the app.
+#[path = "settings_window.rs"]
+mod window;
+use window::Area;
 
 /// Where a row of the profile hub leads, to be pushed by the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +50,7 @@ pub enum Dest {
     SignInAgain(String),
     /// Approve the code another device shows (`QuickConnectView`).
     QuickShare,
-    /// The Support Swiftly sheet (`SupportModel.open`).
+    /// The support page.
     Support,
     /// The looks panel over Start (`GiftFlow.openLooksOnHome`).
     Looks,
@@ -154,7 +157,7 @@ impl Page {
         )
     }
 
-    /// The page of the list's row that is open: this page, or the one it was opened from.
+    /// The page of the hub this page belongs to: this one, or the one it was opened from.
     fn of_row(self) -> Page {
         match self {
             Page::Profile => Page::Profile,
@@ -216,12 +219,17 @@ struct Parts {
     /// The texts of the page that can be marked, and the menu of a right click on them.
     mark: crate::server_admin_pages::log_text::TextMark,
     text_menu: crate::desk::Pop,
+    /// The downloaded titles stand in the window and can be chosen (`true` while they are).
+    list_edit: Option<bool>,
     sections: Arc<SectionsPart>,
     status: Arc<SettingsStatusPart>,
     page: Page,
     /// The page was opened without the profile (the key page from Start): nothing stands beside it.
-    alone: bool,
     choice: Option<String>,
+    /// The button the open menu of the settings window belongs to.
+    menu: Option<[f32; 4]>,
+    /// The slider that is held (its row) and the step it shows.
+    slide: Option<(String, usize)>,
     ask: Option<swiftly_vm::settings_tree::ConfirmKind>,
     /// Where the click was that opened the question.
     ask_at: Option<(f32, f32)>,
@@ -288,8 +296,6 @@ struct Parts {
     /// What the server offers on "Bibliothek hinzufügen" / "Genre hinzufügen".
     /// Desktop toolbar strength of the page's scroll offset (`forms::bar_for`).
     header: u8,
-    /// How far the profile list under its pinned "Profil" title has scrolled, as the head veil's strength 0...1.
-    list_veil: f32,
     /// The look's glow and the scroll it counts (the profile draws it, `ProfileView.lookGlow`).
     glow: (crate::look_glow::Glow, u16),
 }
@@ -302,6 +308,7 @@ struct LookRow {
     season_end: Option<String>,
     effects: bool,
     /// The person wears a look of their own (a supporter, or a picked-up gift): the card says "Dein Look".
+    #[cfg(feature = "share")]
     current: bool,
 }
 
@@ -318,10 +325,13 @@ impl LookRow {
             crate::looks_panel::now_seconds(),
             swiftly_support::time::Calendar::UTC,
         );
-        let owns = look.state().owns_look();
         LookRow {
-            current: swiftly_support::LookProfileEntry::at(true, supporter, owns)
-                == swiftly_support::LookProfileEntry::Current,
+            #[cfg(feature = "share")]
+            current: swiftly_support::LookProfileEntry::at(
+                true,
+                supporter,
+                look.state().owns_look(),
+            ) == swiftly_support::LookProfileEntry::Current,
             look: saved,
             season_end: saved
                 .availability
@@ -398,38 +408,35 @@ fn symbol(f: &Fm, key: &str) -> &'static str {
 
 /// "Nach Updates suchen" with what the last look at GitHub said.
 fn update_row(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Node {
-    let (title, under, trail) = match &p.update {
+    let search = "Suchen"; // l10n:keep (translated by the callee)
+    let words = |s: &str| Some(s.to_owned());
+    let (title, under, verb) = match &p.update {
         UpdateState::Idle => (
             swiftly_l10n::tr("Nach Updates suchen").to_owned(),
-            Some(
-                swiftly_l10n::tr("Swiftly fragt bei GitHub, ob es eine neuere Version gibt")
-                    .to_owned(),
-            ),
-            Trail::None,
+            words(swiftly_l10n::tr(
+                "Swiftly fragt bei GitHub, ob es eine neuere Version gibt",
+            )),
+            Some(search),
         ),
-        UpdateState::Checking => (
-            swiftly_l10n::tr("Wird gesucht …").to_owned(),
-            None,
-            Trail::None,
-        ),
+        UpdateState::Checking => (swiftly_l10n::tr("Wird gesucht …").to_owned(), None, None),
         UpdateState::UpToDate => (
             swiftly_l10n::tr("Swiftly ist aktuell").to_owned(),
-            Some(env!("CARGO_PKG_VERSION").to_owned()),
-            Trail::None,
+            words(env!("CARGO_PKG_VERSION")),
+            Some(search),
         ),
         UpdateState::Available { version, headline } => (
             swiftly_l10n::t_args("Swiftly %@ ist da", &[version.to_owned().into()]),
-            Some(
+            words(
                 headline
-                    .clone()
-                    .unwrap_or_else(|| swiftly_l10n::tr("Auf GitHub nachlesen").to_owned()),
+                    .as_deref()
+                    .unwrap_or_else(|| swiftly_l10n::tr("Auf GitHub nachlesen")),
             ),
-            Trail::External,
+            Some("Anzeigen"), // l10n:keep (translated by the callee)
         ),
         UpdateState::Failed => (
             swiftly_l10n::tr("Hat nicht geklappt").to_owned(),
-            Some(swiftly_l10n::tr("GitHub antwortet nicht.").to_owned()),
-            Trail::None,
+            words(swiftly_l10n::tr("GitHub antwortet nicht.")),
+            Some(search),
         ),
     };
     forms::row_kb(
@@ -440,7 +447,7 @@ fn update_row(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Node {
         "arrow-circle-down",
         &title,
         under.as_deref(),
-        trail,
+        verb.map_or(Trail::None, Trail::Verb),
         true,
     )
 }
@@ -567,8 +574,17 @@ fn tree_row_as(
     symbol: &str,
 ) -> Node {
     use swiftly_vm::settings_tree::RowControl as C;
+    if r.key == window::SLIDER_ROW
+        && f.place
+        && r.enabled
+        && let Some(row) = window::slider_row(cx, p, r)
+    {
+        return row;
+    }
     let trail = match &r.control {
         C::Switch { on } => Trail::Switch(*on),
+        // The window opens the choices at the row's button (`window::open_menu`).
+        C::Choice { shown, .. } if f.place => Trail::ValueUpDown(shown.clone()),
         C::Choice { shown, .. } => Trail::ValueChevron(shown.clone()),
         C::Info { value } | C::Meter { text: value, .. } => Trail::Value(value.clone()),
         // The Mac's "Eigene Header" row has no value, only the chevron (`SettingsView.advancedRows`).
@@ -618,7 +634,7 @@ fn tree_row_as(
             selected,
             shown,
             options,
-        } if p.choice.as_deref() == Some(r.key.as_str()) => Node::vstack(
+        } if !f.place && p.choice.as_deref() == Some(r.key.as_str()) => Node::vstack(
             Align::Start,
             Some(0.0),
             vec![
@@ -644,8 +660,6 @@ fn desk_rows(s: &swiftly_vm::settings_tree::Section) -> Vec<&swiftly_vm::setting
     s.rows
         .iter()
         .filter(|r| r.shows_on.includes(Platform::Desktop))
-        // The Mac's "Kacheln und Listen" (`AppearanceView.lists`) has no "Sammlungen im Querformat" row.
-        .filter(|r| r.key != "sammlungenQuer")
         // Only the two reset questions are drawn on the desktop (the others live in the profile).
         .filter(|r| {
             use swiftly_vm::settings_tree::ConfirmKind as K;
@@ -658,226 +672,32 @@ fn desk_rows(s: &swiftly_vm::settings_tree::Section) -> Vec<&swiftly_vm::setting
         .collect()
 }
 
-/// The groups of the sections with the German keys `keys` of a tree page, in that order. `live` adds "Sender bearbeiten"
-/// under the Live TV switch while it is on.
-fn tree_sections(
-    cx: &Cx,
-    f: &Fm,
-    p: &Parts,
-    ctx: &Ctx,
-    id: PageId,
-    keys: &[&str],
-    live: bool,
-) -> Vec<Node> {
+/// The groups of the sections with the German keys `keys` of a tree page, in that order.
+fn tree_sections(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx, id: PageId, keys: &[&str]) -> Vec<Node> {
     let Some(page) = p.tree.iter().find(|t| t.id == id) else {
         return vec![];
     };
-    let mut out = Vec::new();
-    for key in keys {
-        // Every other page has one section per key; Erweitert has two untitled groups (headers and lock, then the
-        // desktop extras: Discord, interface size), and both are drawn.
-        let take = if id == PageId::Advanced {
-            usize::MAX
-        } else {
-            1
-        };
-        for s in page
-            .sections
-            .iter()
-            .filter(|s| s.title_key == *key)
-            .take(take)
-        {
-            let mut rows = Vec::new();
-            for r in desk_rows(s) {
-                if matches!(r.control, swiftly_vm::settings_tree::RowControl::Reorder { .. })
-                || r.key == "reiheHinzufuegen"
-                // The desktop keeps its own Downloads switch (the Downloads page); only Live TV comes from "Funktionen" here.
-                || (id == PageId::Profile && r.key == "downloadsAn")
-                {
-                    continue;
-                }
-                rows.push(tree_row(cx, f, p, ctx, r));
-                if live && r.key == "liveAktiv" && p.live_offered && p.live_on {
-                    rows.push(forms::row_kb(
-                        cx,
-                        &ctx.icons,
-                        f,
-                        "go:live-edit",
-                        "sliders-horizontal",
-                        swiftly_l10n::tr("Sender bearbeiten"),
-                        None,
-                        Trail::Chevron,
-                        true,
-                    ));
-                }
-            }
-            if !rows.is_empty() && f.form == Form::Desktop && id == PageId::ServerSync {
-                // Mac `SettingsView`: the sync line is a plain `Text` under the card (12, very quiet, 8 below, no inset).
-                out.push(forms::setting_group_foot(
+    keys.iter()
+        .filter_map(|key| page.sections.iter().find(|s| s.title_key == *key))
+        .filter_map(|s| {
+            let rows: Vec<Node> = desk_rows(s)
+                .into_iter()
+                .map(|r| tree_row(cx, f, p, ctx, r))
+                .collect();
+            // The core's line under the group (the sync state, why a row is greyed) is the group's footer.
+            (!rows.is_empty()).then(|| {
+                forms::setting_group_foot(
                     cx,
                     f,
                     &s.title,
                     forms::mac::GROUP_TOP,
                     rows,
-                    52.0,
-                    None,
-                ));
-                if let Some(line) = s.footer.as_deref().filter(|x| !x.is_empty()) {
-                    out.push(
-                        crate::browse::wide(
-                            text(
-                                cx,
-                                line,
-                                small(12.0, 400),
-                                color::TEXT_TERTIARY,
-                                None,
-                                swiftly_text::Align::Start,
-                            ),
-                            Alignment::LEADING,
-                        )
-                        .padding(ins(
-                            forms::mac::FOOTER_TOP,
-                            0.0,
-                            0.0,
-                            0.0,
-                        )),
-                    );
-                }
-            } else if !rows.is_empty() {
-                // The core's line under the group (the sync state, why a row is greyed) is the group's footer.
-                out.push(forms::setting_group_foot(
-                    cx,
-                    f,
-                    &s.title,
-                    if f.form == Form::Desktop {
-                        forms::mac::GROUP_TOP
-                    } else if out.is_empty() {
-                        20.0
-                    } else {
-                        28.0
-                    },
-                    rows,
-                    52.0,
+                    0.0,
                     s.footer.as_deref(),
-                ));
-            }
-        }
-    }
-    out
-}
-
-/// "Erweitert" (`SettingsView.advancedRows`): the headers, the delete lock (only with Seerr's settings shown) and Discord in
-/// one card under an empty heading. The desktop's own extras (interface size, network level) follow as groups of their own.
-fn advanced_rows(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
-    use swiftly_vm::settings_tree::RowControl as C;
-    if f.form != Form::Desktop {
-        return tree_sections(cx, f, p, ctx, PageId::Advanced, &["", NETWORK_KEY], false);
-    }
-    let Some(page) = p.tree.iter().find(|t| t.id == PageId::Advanced) else {
-        return vec![];
-    };
-    let rows_of: Vec<&swiftly_vm::settings_tree::Row> =
-        page.sections.iter().flat_map(desk_rows).collect();
-    let mut main = Vec::new();
-    let mut rest = Vec::new();
-    for r in &rows_of {
-        let mac = matches!(
-            r.control,
-            C::Link {
-                page: PageId::Headers,
-                ..
-            }
-        ) || (r.key == "loeschenSperren" && p.requests_on)
-            || r.key == "discordAnzeigen";
-        if mac {
-            main.push(tree_row(cx, f, p, ctx, r));
-        } else if r.key != "loeschenSperren" {
-            rest.push(*r);
-        }
-    }
-    let mut out = Vec::new();
-    if !main.is_empty() {
-        out.push(forms::setting_group_at(
-            cx,
-            f,
-            "",
-            forms::mac::GROUP_TOP + EMPTY_HEADING + forms::mac::TITLE_BOTTOM,
-            main,
-            52.0,
-        ));
-    }
-    // Below the Mac's card come the desktop's own settings of 1.1: the network level (`pufferstufe`, "Netzwerk") and the
-    // interface size (`oberflaecheGroesse`), each section of the core as a group of its own under its own heading.
-    for section in &page.sections {
-        let rows: Vec<Node> = desk_rows(section)
-            .into_iter()
-            .filter(|r| rest.iter().any(|x| x.key == r.key))
-            .map(|r| tree_row(cx, f, p, ctx, r))
-            .collect();
-        if !rows.is_empty() {
-            out.push(forms::setting_group_at(
-                cx,
-                f,
-                &section.title,
-                forms::mac::GROUP_TOP,
-                rows,
-                52.0,
-            ));
-        }
-    }
-    out
-}
-
-/// The core's section key of the network group (a lookup key, not a screen text).
-const NETWORK_KEY: &str = "Netzwerk";
-
-/// The height an empty `Text("")` heading of the Mac's `SettingGroup(title: "")` takes.
-pub(crate) const EMPTY_HEADING: f32 = 15.0;
-
-/// The rows with the given keys of a tree page (any section, in the order of `keys`), as one group.
-fn tree_rows_pick(
-    cx: &Cx,
-    f: &Fm,
-    p: &Parts,
-    ctx: &Ctx,
-    id: PageId,
-    keys: &[&str],
-    title: &str,
-) -> Node {
-    let Some(page) = p.tree.iter().find(|t| t.id == id) else {
-        return Node::fixed(0.0, 0.0);
-    };
-    let rows: Vec<Node> = keys
-        .iter()
-        .filter_map(|k| {
-            page.sections
-                .iter()
-                .flat_map(desk_rows)
-                .find(|r| r.key == *k)
-                .map(|r| tree_row(cx, f, p, ctx, r))
+                )
+            })
         })
-        .collect();
-    if rows.is_empty() {
-        return Node::fixed(0.0, 0.0);
-    }
-    forms::setting_group_at(
-        cx,
-        f,
-        title,
-        if f.form == Form::Desktop {
-            // `SettingGroup(title: "", topGap: 18)` holds an empty heading (a `Text("")` still takes its 15 pt line,
-            // measured on the Mac) with its 12 below.
-            if title.is_empty() {
-                18.0 + EMPTY_HEADING + forms::mac::TITLE_BOTTOM
-            } else {
-                forms::mac::GROUP_TOP
-            }
-        } else {
-            20.0
-        },
-        rows,
-        52.0,
-    )
+        .collect()
 }
 
 fn platform_of(env: Env) -> Platform {
@@ -1035,7 +855,7 @@ fn profile_body(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
         let at = out.len() - 1;
         out.insert(
             at,
-            crate::server_admin_pages::profile_group(cx, &ctx.icons, f, entry, false),
+            crate::server_admin_pages::profile_group(cx, &ctx.icons, f, entry),
         );
     }
     // Swift (ProfileView.swift:125): the last row of the account group, no second line, no chevron; it asks first.
@@ -1144,18 +964,13 @@ fn view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>) -> Node {
     let f = forms::fm(env);
     forms::set_bar(p.header);
     forms::set_glow(p.glow);
-    if f.form == Form::Desktop && !p.alone && !p.page.in_place() {
-        // A page a row of the right column opened stands in that column too, the list stays (F-346).
-        let _beside = forms::building_beside(place_beside(p, env, cx, ctx, &f));
-        if let Some(n) = bare_page(p, env, cx, ctx, &f) {
-            return n;
-        }
+    if f.form == Form::Desktop {
+        let _window = forms::building_place();
+        let f = Fm { place: true, ..f };
+        return window::window_view(p, env, cx, ctx, &f);
     }
     if let Some(n) = pages_view(p, env, cx, ctx, &f) {
         return n;
-    }
-    if f.form == Form::Desktop {
-        return desktop_view(p, env, cx, ctx, &f);
     }
     let m = browse::metrics(env);
     let overlay = if p.status.confirm == Some(Confirm::DisableDownloads) {
@@ -1328,39 +1143,10 @@ pub(crate) fn value_list_keyed(
         .opacity(1.0, swiftly_ui::feel::leap())
 }
 
-/// The icon of a fixed Home row (`StartRail.symbol`).
-fn rail_symbol(rail: StartRail) -> &'static str {
-    match rail {
-        StartRail::ContinueWatching => "play-circle",
-        StartRail::NextEpisode => "skip-forward",
-        StartRail::NewMovies => "film-strip",
-        StartRail::NewSeries => "television",
-        StartRail::NewArrivals => "sparkle",
-    }
-}
-
-/// The two move controls of row `i` of `n`: key and whether there is a neighbour.
-fn move_keys(prefix: &str, i: usize, n: usize) -> [(String, bool); 2] {
-    [
-        (format!("{prefix}.up.{i}"), i > 0),
-        (format!("{prefix}.dn.{i}"), i + 1 < n),
-    ]
-}
-
-/// [`move_keys`] of the Home row with the core's index `i`: whether a row of `places` (the indices of the shown rows)
-/// stands above or below it.
-fn home_move_keys(places: &[usize], i: usize) -> [(String, bool); 2] {
-    let at = places.iter().position(|p| *p == i).unwrap_or(0);
-    [
-        (format!("home.up.{i}"), at > 0),
-        (format!("home.dn.{i}"), at + 1 < places.len()),
-    ]
-}
-
-/// A row of the Home list is 58 high (`SwiftlyRow(.toggle)`: the 31 high switch and 14 either side, less the line) and has
-/// one `SwiftlySheetLine` under the one above: the distance of two rows is 59.
-const HOME_ROW_H: f32 = 58.0;
-const HOME_PITCH: f32 = HOME_ROW_H + 1.0;
+/// The distance of two rows of the Startseite's lists: Apple's list puts them 46 apart on the Mac (measured on its picture), a row
+/// and the line over it.
+const HOME_PITCH: f32 = 46.0;
+const HOME_ROW_H: f32 = HOME_PITCH - 1.0;
 
 /// The rows of the Home list the page draws, each with its index in the core's list (the keys keep that index).
 /// "Läuft gerade" is one of them only while there is Live TV (`live`), as on the Start page itself.
@@ -1425,14 +1211,13 @@ fn drag_list(
     let mut ghost: Option<Node> = None;
     for (pos, id) in ids.iter().enumerate() {
         let place = reorder.placement(pos, pitch, n);
-        // The system list's separators run from the card's edge to the other (reference is now Catalyst build 61: x 449.5),
-        // one per gap, none above the first row.
+        // One line per gap, none above the first row.
         if pos > 0 {
-            column.push(forms::separator_line_full());
+            column.push(swiftly_ui::window_rows::row_line());
         }
         if place.on_top {
             // A surface and a soft shadow behind the lifted row, fading in with the lift.
-            let surface = Node::rect(swiftly_ui::components::color(color::SURFACE_GROUP), 10.0)
+            let surface = Node::rect(swiftly_ui::window_rows::lifted_ground(), 10.0)
                 .paint(swiftly_ui::Paint::Shadow {
                     style: swiftly_render::ShadowStyle {
                         color: swiftly_render::Color::new(
@@ -1455,7 +1240,7 @@ fn drag_list(
                 .frame(None, Some(row_h), Alignment::CENTER);
             ghost = Some(
                 crate::browse::wide(
-                    Node::zstack(Alignment::TOP_LEADING, vec![surface, row(pos, true)]),
+                    Node::zstack(Alignment::LEADING, vec![surface, row(pos, true)]),
                     Alignment::TOP_LEADING,
                 )
                 .frame(None, Some(row_h), Alignment::TOP_LEADING)
@@ -1473,7 +1258,7 @@ fn drag_list(
             );
         }
         let slot = crate::browse::wide(
-            row(pos, false).frame(None, Some(row_h), Alignment::TOP_LEADING),
+            row(pos, false).frame(None, Some(row_h), Alignment::LEADING),
             Alignment::TOP_LEADING,
         );
         let slot = if place.on_top {
@@ -1496,303 +1281,6 @@ fn drag_list(
     )
 }
 
-/// The group "Reihen" (`AppearanceView.rails`): the Live TV switch, every row in the stored order (a switch and the handle),
-/// "Bibliothek hinzufügen" and "Neuzugänge trennen". The rows stand in one reorder list (`swiftly_ui::reorder`): press and
-/// drag a row, the others make room, let go to drop it.
-fn home_group(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Node {
-    use swiftly_vm::home_rows::HomeRowKind;
-    // While a row is held or settling the rows keep the order they were picked up in; the stored order comes after.
-    let mut shown = home_shown(&p.home.rows, p.live_offered && p.live_on);
-    let places: Vec<usize> = shown.iter().map(|(i, _)| *i).collect();
-    let reorder = drag_of(p, false);
-    if reorder.is_active() {
-        let held: Vec<_> = p
-            .order_ids
-            .iter()
-            .filter_map(|id| shown.iter().find(|(_, r)| &r.id == id).copied())
-            .collect();
-        if held.len() == shown.len() {
-            shown = held;
-        }
-    }
-    let ids: Vec<&str> = shown.iter().map(|(_, r)| r.id.as_str()).collect();
-    let list = drag_list("home", &ids, reorder, |pos, ghost| {
-        let (i, r) = shown[pos];
-        let (symbol, title, switch, remove) = match &r.kind {
-            HomeRowKind::Fixed { rail, on } => (
-                rail_symbol(*rail),
-                swiftly_l10n::tr(rail.lists_name()),
-                Some(*on),
-                None,
-            ),
-            HomeRowKind::Seerr { section, on } => (
-                // `AppearanceView.row`: "arrow.down.circle" and "tray.and.arrow.down".
-                if matches!(section, swiftly_library::SeerrSection::Arrival) {
-                    "arrow-circle-down"
-                } else {
-                    "tray-arrow-down"
-                },
-                swiftly_l10n::tr(section.lists_name()),
-                Some(*on),
-                None,
-            ),
-            HomeRowKind::Live { on } => (
-                "television",
-                swiftly_l10n::tr("Läuft gerade"),
-                Some(*on),
-                None,
-            ),
-            HomeRowKind::Library {
-                name, collection, ..
-            } => (
-                if *collection { "stack" } else { "rows" },
-                name.as_str(),
-                None,
-                Some(format!("home.x.{i}")),
-            ),
-        };
-        forms::home_row(
-            cx,
-            &ctx.icons,
-            f,
-            &forms::HomeRowSpec {
-                key: &drag_key(ghost, "home", "sw", i),
-                symbol: Some(symbol),
-                title,
-                switch,
-                remove,
-                moves: Some(home_move_keys(&places, i)),
-                drag: (!ghost).then(|| Action::from(format!("home.drag.{i}").as_str())),
-            },
-        )
-    });
-    let line = forms::separator_line_full;
-    let mut rows: Vec<Node> = Vec::new();
-    // `liveRow`: the Live TV switch, dimmed with the core's line while the server has no Live TV.
-    if let Some(r) = tree_find(p, PageId::Profile, "liveAktiv").filter(|_| !f.place) {
-        let on = matches!(
-            r.control,
-            swiftly_vm::settings_tree::RowControl::Switch { on: true }
-        );
-        let under = if p.live_offered {
-            r.under.clone()
-        } else {
-            Some(swiftly_l10n::tr("Dieser Server hat kein Live TV.").to_owned())
-        };
-        let row = forms::row_kb_ex(
-            cx,
-            &ctx.icons,
-            f,
-            "trow:liveAktiv",
-            "television",
-            &r.title,
-            under.as_deref(),
-            Trail::Switch(on),
-            p.live_offered && r.enabled,
-            p.live_offered && r.enabled,
-        );
-        // The first row of the card: its hairline is pushed out of it.
-        rows.push(row.padding(ins(-1.0, 0.0, 0.0, 0.0)));
-        rows.push(line());
-        // Desktop extra (the Mac edits channels on its Live TV page): the way into "Sender bearbeiten" stays one row here.
-        if p.live_offered && p.live_on {
-            rows.push(forms::with_row_line(forms::row_kb(
-                cx,
-                &ctx.icons,
-                f,
-                "go:live-edit",
-                "sliders-horizontal",
-                swiftly_l10n::tr("Sender bearbeiten"),
-                None,
-                Trail::Chevron,
-                true,
-            )));
-            rows.push(line());
-        }
-    }
-    rows.push(list.key("home.list"));
-    // The chosen genres are rows of the Genres group on the Mac; the list here only holds the rails.
-    if f.place {
-        // `AppearanceView.rails`: "Neuzugänge trennen" and "Weiterschauen und Nächste Folge in einer Reihe" (with the room of
-        // the handle), then "Reihe hinzufügen" in the accent.
-        for key in ["neuGetrennt", "weiterschauenEineReihe"] {
-            if let Some(r) = tree_find(p, PageId::Home, key) {
-                rows.push(forms::separator_line_full());
-                // `.row(handleSpace: true)`: the handle's room at the end keeps its switch in line with the rows that have one.
-                rows.push(tree_row(cx, f, p, ctx, r).padding(ins(
-                    0.0,
-                    0.0,
-                    0.0,
-                    forms::HANDLE_COLUMN,
-                )));
-            }
-        }
-        rows.push(line());
-        // 59 high like the rows above it (`.row(handleSpace: true)`).
-        rows.push(forms::add_row(
-            cx,
-            &ctx.icons,
-            f,
-            "home.add",
-            swiftly_l10n::tr("Reihe hinzufügen"),
-            forms::HANDLE_COLUMN,
-        ));
-    } else {
-        rows.push(line());
-        rows.push(forms::with_row_line(forms::row_kb(
-            cx,
-            &ctx.icons,
-            f,
-            "home.add",
-            "plus",
-            swiftly_l10n::tr("Bibliothek hinzufügen"),
-            None,
-            Trail::Chevron,
-            true,
-        )));
-        if let Some(r) = tree_find(p, PageId::Home, "neuGetrennt") {
-            rows.push(line());
-            rows.push(forms::with_row_line(tree_row(cx, f, p, ctx, r)));
-        }
-    }
-    // Catalyst picture: "Reihen" stands flush with the card's edge (no title inset) in the Startseite's two columns.
-    forms::setting_group_card_inset(
-        cx,
-        swiftly_l10n::tr("Reihen"),
-        forms::mac::GROUP_TOP,
-        forms::card_mac_listed(rows),
-        0.0,
-    )
-}
-
-/// The group "Genres" (`AppearanceView.genres`): the two forms as pick rows, the chosen genres, "Genre hinzufügen".
-fn genres_group(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Node {
-    let line = forms::separator_line_full;
-    let chips = matches!(
-        tree_find(p, PageId::Home, "genreChips").map(|r| &r.control),
-        Some(swiftly_vm::settings_tree::RowControl::Choice { selected, .. }) if selected == "chips"
-    );
-    let mut rows = vec![
-        forms::list_entry_row(
-            cx,
-            &ctx.icons,
-            f,
-            "genre.form.0",
-            "rows",
-            swiftly_l10n::tr("Als eigene Reihen"),
-            !chips,
-        )
-        .padding(ins(-1.0, 0.0, 0.0, 0.0)),
-        line(),
-        forms::list_entry_row(
-            cx,
-            &ctx.icons,
-            f,
-            "genre.form.1",
-            "capsule",
-            swiftly_l10n::tr("Als Chips über den Reihen"),
-            chips,
-        ),
-    ];
-    // The chosen genres are rows of the core's list (`genre:<name>`), each removable.
-    let genre_items: Vec<&str> = tree_find(p, PageId::Home, "reihen")
-        .and_then(|r| match &r.control {
-            swiftly_vm::settings_tree::RowControl::Reorder { items } => Some(items),
-            _ => None,
-        })
-        .map(|items| {
-            items
-                .iter()
-                .filter(|x| x.id.starts_with("genre:"))
-                .map(|x| x.title.as_str())
-                .collect()
-        })
-        .unwrap_or_default();
-    let gn = genre_items.len();
-    // While a genre is held or settling the names keep the order they were picked up in.
-    let reorder = drag_of(p, true);
-    let shown: Vec<&str> = if reorder.is_active() && p.order_ids.len() == gn {
-        p.order_ids.iter().map(String::as_str).collect()
-    } else {
-        genre_items.clone()
-    };
-    if gn > 0 {
-        rows.push(line());
-        // A genre is its name and the handle (`AppearanceView.swift:365-379`); the cross is how it goes away here.
-        rows.push(drag_list("genre", &shown, reorder, |pos, ghost| {
-            let g = shown[pos];
-            let i = genre_items.iter().position(|x| *x == g).unwrap_or(pos);
-            forms::home_row(
-                cx,
-                &ctx.icons,
-                f,
-                &forms::HomeRowSpec {
-                    key: &drag_key(ghost, "genre", "row", i),
-                    symbol: None,
-                    title: g,
-                    switch: None,
-                    remove: Some(format!("genre.x.{i}")),
-                    moves: Some(move_keys("genre", i, gn)),
-                    drag: (!ghost).then(|| Action::from(format!("genre.drag.{i}").as_str())),
-                },
-            )
-        }));
-    }
-    rows.push(line());
-    rows.push(if f.place {
-        forms::add_row(
-            cx,
-            &ctx.icons,
-            f,
-            "genre.add",
-            swiftly_l10n::tr("Genre hinzufügen"),
-            0.0,
-        )
-    } else {
-        forms::row_kb(
-            cx,
-            &ctx.icons,
-            f,
-            "genre.add",
-            "plus",
-            swiftly_l10n::tr("Genre hinzufügen"),
-            None,
-            Trail::Chevron,
-            true,
-        )
-    });
-    forms::setting_group_card_inset(
-        cx,
-        swiftly_l10n::tr("Genres"),
-        forms::mac::GROUP_TOP,
-        forms::card_mac_listed(rows),
-        0.0,
-    )
-}
-
-/// The reset of the Startseite: a group of its own under "Genres" (`resetGroup`: `SettingGroup(title: "")`, 16 more above).
-fn home_reset_group(cx: &Cx, f: &Fm, ctx: &Ctx) -> Node {
-    let row = forms::row_kb(
-        cx,
-        &ctx.icons,
-        f,
-        "trow:startZuruecksetzen",
-        "arrow-counter-clockwise",
-        swiftly_l10n::tr("Startseite zurücksetzen"),
-        None,
-        Trail::None,
-        true,
-    )
-    .padding(ins(-1.0, 0.0, 0.0, 0.0));
-    forms::setting_group_card(
-        cx,
-        "",
-        // 28 (group top) + 16 (`.padding(.top, lg)`) + the empty heading line and its 12 (measured: 25).
-        forms::mac::GROUP_TOP + 16.0 + 46.0,
-        forms::card_mac_plain(vec![row]),
-    )
-}
-
 fn version_line(cx: &Cx, s: &str, top: f32) -> Node {
     text(
         cx,
@@ -1803,11 +1291,6 @@ fn version_line(cx: &Cx, s: &str, top: f32) -> Node {
         swiftly_text::Align::Start,
     )
     .padding(ins(top, 0.0, 0.0, 0.0))
-}
-
-/// A group without a title, `top` below the one above (the title's gap is only there with a title).
-fn gapped(cx: &Cx, f: &Fm, top: f32, rows: Vec<Node>) -> Node {
-    forms::setting_group(cx, f, "", top, rows)
 }
 
 /// A circle of `size` with the account's picture or its first letter (`ProfileCharacter`, `SwiftlyAvatar`).
@@ -1855,155 +1338,6 @@ fn avatar_circle(
         )
 }
 
-/// One text line of the profile cards in a colour.
-fn card_line(cx: &Cx, t: &str, st: swiftly_design::TextStyle, c: swiftly_design::Colour) -> Node {
-    // `Theme.small` is a 15 pt line on the 12 pt text (the account card is 1.8 pt taller on the Mac than with the 1.21 box).
-    Node::text(
-        cx,
-        t,
-        &swiftly_text::TextStyle {
-            line_height: swiftly_text::LineHeight::Points(st.size * 1.25),
-            ..swiftly_text::TextStyle::from(st)
-        },
-        color(c),
-        Some(1),
-        swiftly_text::Align::Start,
-    )
-}
-
-/// [`card_line`] in Onest: the Mac sets the card's main line with `.font(.swiftly(labelAccount))`, the lines under it with
-/// `Theme.small` (Inter).
-fn card_line_onest(
-    cx: &Cx,
-    t: &str,
-    st: swiftly_design::TextStyle,
-    c: swiftly_design::Colour,
-) -> Node {
-    // `labelAccount` is a 17 pt text on a 21 pt line (`TypeScale.labelAccount`), not the 1.275 em Onest box.
-    let size = st.size;
-    Node::text(
-        cx,
-        t,
-        &swiftly_text::TextStyle {
-            line_height: swiftly_text::LineHeight::Points(size * 21.0 / 17.0),
-            ..swiftly_text::TextStyle::from(st)
-        }
-        .onest(),
-        color(c),
-        Some(1),
-        swiftly_text::Align::Start,
-    )
-}
-
-/// [`card_line_onest`] that shrinks to `max_w` down to 85 % (`.lineLimit(1).minimumScaleFactor(0.85)` of the Mac's look card).
-fn card_line_onest_fit(
-    cx: &Cx,
-    t: &str,
-    st: swiftly_design::TextStyle,
-    c: swiftly_design::Colour,
-    max_w: f32,
-) -> Node {
-    let natural = cx
-        .measure_text(
-            t,
-            &swiftly_text::TextStyle {
-                line_height: swiftly_text::LineHeight::Points(st.size * 21.0 / 17.0),
-                ..swiftly_text::TextStyle::from(st)
-            }
-            .onest(),
-            Some(1),
-            swiftly_layout::Proposal::NIL,
-        )
-        .w;
-    let scale = if natural > max_w {
-        (max_w / natural).max(0.85)
-    } else {
-        1.0
-    };
-    // The line asks for its own width (a text inside the stack was cut to "Swiftly…" while the card had room).
-    card_line_onest(
-        cx,
-        t,
-        swiftly_design::TextStyle {
-            size: st.size * scale,
-            ..st
-        },
-        c,
-    )
-    .frame(
-        Some(((natural * scale).ceil() + 1.0).min(max_w)),
-        None,
-        Alignment::LEADING,
-    )
-}
-
-/// A card row of the profile that is not a `SwiftlyRow` (the account card, the look card): padding 16 / 12, the chevron at
-/// the end, `marked` when its page stands in the right column (`surface.selected`).
-fn profile_card_row(
-    cx: &Cx,
-    icons: &Icons,
-    f: &Fm,
-    key: &str,
-    lead: Node,
-    lines: Vec<Node>,
-    marked: bool,
-) -> Node {
-    // The account card has no arrow on the Catalyst picture (it selects the "Konto" column, it does not push a page); the look
-    // card keeps its arrow (reference is now Catalyst build 61: `catalyst-profil.png`).
-    // Catalyst picture: the look card keeps the margin 20 (`Theme.margin(wide: false)`) on both sides, the account card's
-    // words stand 2.4 pt further right.
-    let words = Node::vstack(Align::Start, Some(0.0), lines).layout_priority(1.0);
-    let words = if key == "col:account" {
-        words.padding(ins(0.0, 2.4, 0.0, 0.0))
-    } else {
-        words
-    };
-    let mut kids = vec![lead, words, Node::spacer()];
-    if key != "col:account" {
-        kids.push(icons.node("caret-right", 13.0, true, color(color::TEXT_PRIMARY)));
-    }
-    let body = Node::hstack(Align::Center, Some(12.0), kids).padding(EdgeInsets::symmetric(
-        if key == "look:open" { 20.0 } else { 16.0 },
-        if !f.place {
-            12.0
-        } else if key == "look:open" {
-            // 75.5 high on the Catalyst picture (the account card 87.5)
-            14.5
-        } else {
-            16.5
-        },
-    ));
-    let _ = cx;
-    let n = browse::wide(body, Alignment::LEADING);
-    let n = if marked {
-        n.background(
-            Node::rect(color(color::SURFACE_SELECTED), 0.0),
-            Alignment::CENTER,
-        )
-    } else {
-        n
-    };
-    forms::tappable_kb(n, f, key, 0.0)
-        .hover_surface(hover_white(), 0.0)
-        .press_style(swiftly_ui::interact::PressStyle::Row)
-}
-
-/// The value of a row of the core's profile page, by key.
-fn profile_value(p: &Parts, key: &str) -> Option<String> {
-    use swiftly_vm::settings_tree::RowControl as C;
-    p.tree
-        .iter()
-        .find(|t| t.id == PageId::Profile)?
-        .sections
-        .iter()
-        .flat_map(|s| &s.rows)
-        .find(|r| r.key == key)
-        .and_then(|r| match &r.control {
-            C::Link { value, .. } => value.clone(),
-            _ => None,
-        })
-}
-
 /// A switch of the core's "Funktionen" group by key: `(on, enabled)`.
 fn feature_switch(p: &Parts, key: &str) -> Option<(bool, bool)> {
     use swiftly_vm::settings_tree::RowControl as C;
@@ -2018,587 +1352,6 @@ fn feature_switch(p: &Parts, key: &str) -> Option<(bool, bool)> {
             C::Switch { on } => Some((*on, r.enabled)),
             _ => None,
         })
-}
-
-/// The gap between the place's list title and the account card (Catalyst picture: card at 88, title line ends at 68).
-const PLACE_FIRST_GAP: f32 = 18.0;
-
-/// The left column of the profile (`ProfileView.leftColumn` and `ProfileGroups`): the account card, the look card, the
-/// groups "Funktionen" and "Einstellungen", the management card and the "Hilfe" row.
-fn profile_left(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
-    let icons = &ctx.icons;
-    let front = p.accounts.iter().position(|a| a.2).unwrap_or(0);
-    let (name, server) = p
-        .accounts
-        .get(front)
-        .map_or((p.user.as_str(), p.server.as_str()), |a| {
-            (a.0.as_str(), a.1.as_str())
-        });
-    let name = if name.is_empty() {
-        swiftly_l10n::tr("Angemeldet")
-    } else {
-        name
-    };
-    // The card names the server by its name when the check knew it, else by its address.
-    let server_line = if p.server_name.is_empty() {
-        server
-    } else {
-        p.server_name.as_str()
-    };
-    let quiet12 = || small(12.0, 400);
-    let account = profile_card_row(
-        cx,
-        icons,
-        f,
-        "col:account",
-        avatar_circle(cx, p, ctx, front, name, 56.0, false),
-        vec![
-            card_line_onest(
-                cx,
-                name,
-                swiftly_design::TextStyle {
-                    tracking: 0.0,
-                    ..small(17.0, 600)
-                },
-                color::TEXT_PRIMARY,
-            ),
-            card_line(cx, server_line, quiet12(), color::TEXT_TERTIARY),
-            card_line(cx, &p.kind_line, quiet12(), color::TEXT_TERTIARY).opacity(
-                if p.kind_line.is_empty() { 0.0 } else { 1.0 },
-                Motion::Instant,
-            ),
-        ],
-        p.column == Column::Account && p.page.of_row() == Page::Profile,
-    );
-    let look = &p.look.look;
-    let (lead, lines) = if p.look.current {
-        (
-            crate::looks_panel::picture_tile(icons, look, 44.0),
-            vec![
-                card_line(
-                    cx,
-                    swiftly_l10n::tr("Dein Look"),
-                    quiet12(),
-                    color::TEXT_SECONDARY,
-                ),
-                card_line_onest(
-                    cx,
-                    swiftly_l10n::tr(look.name_key),
-                    swiftly_design::TextStyle {
-                        tracking: 0.0,
-                        ..small(17.0, 600)
-                    },
-                    color::TEXT_PRIMARY,
-                ),
-            ],
-        )
-    } else {
-        // `SwiftlyLookStack`: three pictures of the Mac catalogue (`LookFan-Sunset`, `LookIcon-Original`,
-        // `LookIcon-NeonNight`), the middle one 48 and the sides 36, overlapping by 14, corners 0.225 of the side.
-        let tile = |index: usize, size: f32| match crate::app_icon::look_stack_rgba(index) {
-            Some((rgba, w, h)) => icons.picture(
-                &format!("look.stack.{index}"),
-                rgba,
-                *w,
-                *h,
-                size,
-                size * 0.225,
-            ),
-            None => Node::fixed(size, size),
-        };
-        // The tiles are placed by hand (92 wide, 48 high): the middle one lies on top of the others.
-        let place = |t: Node, x: f32| {
-            t.offset(x, 0.0, Motion::Instant)
-                .frame(Some(92.0), Some(48.0), Alignment::LEADING)
-        };
-        (
-            place(tile(0, 36.0), 0.0)
-                .overlay(place(tile(2, 36.0), 56.0), Alignment::CENTER)
-                .overlay(place(tile(1, 48.0), 22.0), Alignment::CENTER)
-                // The stack is 92 wide whatever its tiles ask for, so the line beside it keeps its room.
-                .frame(Some(92.0), Some(48.0), Alignment::LEADING),
-            vec![
-                // The card is 364 wide: card padding 20 either side, the look stack 92, three gaps of 12 and the chevron 13.
-                card_line_onest_fit(
-                    cx,
-                    swiftly_l10n::tr("Wähl deinen Look"),
-                    swiftly_design::TextStyle {
-                        tracking: 0.0,
-                        ..small(17.0, 600)
-                    },
-                    color::TEXT_PRIMARY,
-                    364.0 - 40.0 - 92.0 - 36.0 - 13.0,
-                ),
-            ],
-        )
-    };
-    let look_card = gapped(
-        cx,
-        f,
-        if f.place {
-            32.0
-        } else {
-            forms::mac::GROUP_TOP + 16.0
-        },
-        vec![profile_card_row(
-            cx,
-            icons,
-            f,
-            "look:open",
-            lead,
-            lines,
-            false,
-        )],
-    );
-    let row = |key: &str, sym: &str, title: &str, trail: Trail| {
-        forms::row_kb(cx, icons, f, key, sym, title, None, trail, true)
-    };
-    // "Funktionen": the core's switches in the core's order (`FEATURES_ORDER`; Live TV only when the server has it), no second lines.
-    let mut features = Vec::new();
-    let downloads_on = feature_switch(p, "downloadsAn");
-    if let Some((on, enabled)) = downloads_on {
-        features.push(forms::row_kb(
-            cx,
-            icons,
-            f,
-            "trow:downloadsAn",
-            "arrow-circle-down",
-            swiftly_l10n::tr("Downloads"),
-            None,
-            Trail::Switch(on),
-            enabled,
-        ));
-    }
-    if p.live_offered
-        && let Some((on, enabled)) = feature_switch(p, "liveAktiv")
-    {
-        features.push(forms::row_kb(
-            cx,
-            icons,
-            f,
-            "trow:liveAktiv",
-            "television",
-            swiftly_l10n::tr("Live TV (Beta)"),
-            None,
-            Trail::Switch(on),
-            enabled,
-        ));
-    }
-    // `ProfileGroups.features`: "Anfragen" (the Seerr switch) when the server carries Seerr.
-    if p.seerr_offered {
-        features.push(forms::row_kb(
-            cx,
-            icons,
-            f,
-            "feat:anfragen",
-            "magnifying-glass-sparkle",
-            swiftly_l10n::tr("Anfragen (Bereich)"),
-            None,
-            Trail::Switch(p.requests_on),
-            true,
-        ));
-    }
-    // "Einstellungen": one row style, the value on the right.
-    let link = |key: &str, sym: &str, title: &str, value: Option<String>| {
-        let n = row(
-            key,
-            sym,
-            title,
-            value.map_or(Trail::Chevron, Trail::ValueChevron),
-        );
-        // The row of the page in the right column is filled whole, round at both ends (`forms::chosen_row_fill`): `surface.selected`
-        // (`ProfileLink`), 38 on the sheet without the pointer, 62 with it (Catalyst build 61, set-erweitert and set-allgemein).
-        let at = p.page.of_row();
-        let shown = match key {
-            "trow:startseite" => at == Page::Presentation,
-            "trow:wiedergabe" => at == Page::Playback,
-            "go:tiles" => at == Page::Tiles,
-            "go:downloads" => at == Page::DownloadsList,
-            "go:download-settings" => at == Page::Downloads,
-            "trow:serverUndAbgleich" => at == Page::Settings,
-            _ => false,
-        };
-        if shown {
-            // The first row of its card.
-            let first = matches!(key, "trow:startseite" | "go:downloads");
-            n.background(forms::chosen_row_fill(first), Alignment::CENTER)
-        } else {
-            n
-        }
-    };
-    let mut settings = vec![
-        link(
-            "trow:startseite",
-            "house",
-            swiftly_l10n::tr("Startseite"),
-            profile_value(p, "startseite"),
-        ),
-        link(
-            "trow:wiedergabe",
-            "play",
-            swiftly_l10n::tr("Wiedergabe"),
-            profile_value(p, "wiedergabe"),
-        ),
-        link(
-            "go:tiles",
-            "squares-four",
-            swiftly_l10n::tr("Aussehen"),
-            None,
-        ),
-        link(
-            "look:change",
-            "palette",
-            swiftly_l10n::tr("Looks"),
-            Some(swiftly_l10n::tr(look.name_key).to_owned()),
-        ),
-    ];
-    // ProfileGroups.settings links to the preferences when enabled; the row below the account card opens the list
-    // (`ProfileView.downloadsRow`: always on the wide page).
-    let downloads_enabled = downloads_on.is_some_and(|(on, _)| on);
-    if downloads_enabled {
-        settings.push(link(
-            "go:download-settings",
-            "arrow-circle-down",
-            swiftly_l10n::tr("Downloads"),
-            Some(p.stored.1.clone()),
-        ));
-    }
-    settings.push(link(
-        "trow:serverUndAbgleich",
-        "hard-drives",
-        swiftly_l10n::tr("Server und Abgleich"),
-        Some(if p.server_name.is_empty() {
-            p.server.clone()
-        } else {
-            p.server_name.clone()
-        }),
-    ));
-    // "Bilder": the size of the stored pictures; a click empties them.
-    let separator = swiftly_vm::decimal_separator(swiftly_l10n::current_locale().language());
-    settings.push(row(
-        "pictures:clear",
-        "trash",
-        swiftly_l10n::tr("Bilder"),
-        p.image_bytes.map_or(Trail::None, |b| {
-            Trail::Value(format!(
-                "{} \u{00B7} {}",
-                swiftly_downloads::DownloadRules::size(
-                    i64::try_from(b).unwrap_or(i64::MAX),
-                    separator
-                ),
-                swiftly_l10n::tr("Leeren")
-            ))
-        }),
-    ));
-    let mut out = vec![forms::place_title(cx, swiftly_l10n::tr("Profil"))];
-    // `UnreadableAccountsSection` stands over the account card (`ProfileView.newOrder`).
-    if !p.needs_sign_in.is_empty() {
-        let rows = p
-            .needs_sign_in
-            .iter()
-            .map(|l| {
-                forms::row_kb(
-                    cx,
-                    icons,
-                    f,
-                    &format!("needs:{}", l.key),
-                    &format!("brand:{}", l.name),
-                    &l.name,
-                    Some(&l.under),
-                    Trail::Chevron,
-                    true,
-                )
-            })
-            .collect();
-        out.push(forms::setting_group_foot(
-            cx,
-            f,
-            swiftly_l10n::tr("Neu anmelden"),
-            PLACE_FIRST_GAP,
-            rows,
-            54.0,
-            p.needs_notice.as_deref(),
-        ));
-    }
-    out.push(gapped(cx, f, PLACE_FIRST_GAP, vec![account]));
-    if downloads_enabled {
-        out.push(forms::setting_group(
-            cx,
-            f,
-            "",
-            30.0,
-            vec![link(
-                "go:downloads",
-                "arrow-circle-down",
-                swiftly_l10n::tr("Downloads"),
-                // What the badge counts while something loads, else what is stored; no value while nothing is.
-                downloads_value(p.loading, &p.stored),
-            )],
-        ));
-    }
-    out.push(look_card);
-    if !features.is_empty() {
-        out.push(forms::setting_group(
-            cx,
-            f,
-            swiftly_l10n::tr("Funktionen"),
-            forms::mac::GROUP_TOP,
-            features,
-        ));
-    }
-    out.push(forms::setting_group(
-        cx,
-        f,
-        swiftly_l10n::tr("Einstellungen"),
-        forms::mac::GROUP_TOP,
-        settings,
-    ));
-    if let Some(entry) = &p.admin.entry {
-        out.push(crate::server_admin_pages::profile_group(
-            cx,
-            icons,
-            f,
-            entry,
-            matches!(p.page.of_row(), Page::ServerAdmin | Page::Verwaltung),
-        ));
-    }
-    // A normal row in a group like the others (the loose row looked random).
-    out.push(gapped(
-        cx,
-        f,
-        forms::mac::GROUP_TOP,
-        vec![
-            forms::row_kb(
-                cx,
-                icons,
-                f,
-                "col:help",
-                "life-buoy",
-                swiftly_l10n::tr("Hilfe"),
-                None,
-                Trail::Chevron,
-                true,
-            )
-            .background(
-                Node::rect(
-                    if p.column == Column::Help && p.page.of_row() == Page::Profile {
-                        color(color::SURFACE_SELECTED)
-                    } else {
-                        Color::new(0.0, 0.0, 0.0, 0.0)
-                    },
-                    0.0,
-                ),
-                Alignment::CENTER,
-            ),
-        ],
-    ));
-    out
-}
-
-/// The right column of the profile (`ProfileView.accountColumn` / `helpColumn`): "Konto" or "Hilfe".
-fn profile_right(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
-    let icons = &ctx.icons;
-    let r = |key: &str, sym: &str, title: &str, trail: Trail| {
-        forms::row_kb(cx, icons, f, key, sym, title, None, trail, true)
-    };
-    if p.column == Column::Help {
-        let mut about = vec![r(
-            "go:whats-new",
-            "sparkle",
-            swiftly_l10n::tr("Was ist neu"),
-            Trail::ValueChevron(crate::build_info::VERSION.to_owned()),
-        )];
-        // F-65: beside the version, where the place shows it; its "Server und Abgleich" follows the Mac's and has no such row.
-        if p.updates_here {
-            about.push(update_row(cx, f, p, ctx));
-        }
-        about.push(r(
-            "go:licenses",
-            "book",
-            swiftly_l10n::tr("Open-Source-Lizenzen"),
-            Trail::Chevron,
-        ));
-        return vec![
-            forms::setting_group(
-                cx,
-                f,
-                swiftly_l10n::tr("Problem"),
-                forms::mac::GROUP_TOP,
-                vec![
-                    r(
-                        "go:report",
-                        "bug",
-                        swiftly_l10n::tr("Fehler melden"),
-                        Trail::Chevron,
-                    ),
-                    r(
-                        "link:discord",
-                        "chats",
-                        swiftly_l10n::tr("Discord beitreten"),
-                        Trail::Chevron,
-                    ),
-                ],
-            ),
-            // No "Swiftly bewerten" here: the rating link is an App Store review page and Linux and Windows have no store.
-            forms::setting_group(
-                cx,
-                f,
-                swiftly_l10n::tr("Swiftly"),
-                forms::mac::GROUP_TOP + 16.0,
-                about,
-            ),
-        ];
-    }
-    // "Konten": one row per account, the signed-in one ticked (`SwiftlySwitcher` in list mode).
-    let accounts: Vec<(String, String, bool)> = if p.accounts.is_empty() {
-        vec![(p.user.clone(), p.server.clone(), true)]
-    } else {
-        p.accounts.clone()
-    };
-    // The second line of an account (`AccountSwitchPeople.line`): "kind · server"; the server in use by its name, whoever of
-    // its accounts it is (`AppModel.serverLabel`), another one by its host.
-    let host = |addr: &str| {
-        let a = addr.split_once("://").map_or(addr, |x| x.1);
-        a.split(['/', ':']).next().unwrap_or(a).to_owned()
-    };
-    let used = accounts.iter().find(|a| a.2).map(|a| host(&a.1));
-    let people: Vec<Node> = accounts
-        .iter()
-        .enumerate()
-        .map(|(i, (name, under, active))| {
-            let server = host(under);
-            let server = if used.as_ref() == Some(&server) && !p.server_name.is_empty() {
-                p.server_name.clone()
-            } else {
-                server
-            };
-            let under = &format!("{} \u{00B7} {server}", p.kind_name);
-            let body = Node::hstack(
-                Align::Center,
-                Some(12.0),
-                vec![
-                    avatar_circle(cx, p, ctx, i, name, 28.0, true),
-                    Node::vstack(
-                        Align::Start,
-                        Some(2.0),
-                        vec![
-                            text(
-                                cx,
-                                name,
-                                if *active {
-                                    forms::mac::style(forms::mac::TITLE)
-                                } else {
-                                    forms::mac::style(forms::mac::VALUE)
-                                },
-                                color::TEXT_PRIMARY,
-                                Some(1),
-                                swiftly_text::Align::Start,
-                            ),
-                            text(
-                                cx,
-                                under,
-                                forms::mac::style(forms::mac::UNDER),
-                                color::TEXT_TERTIARY,
-                                Some(1),
-                                swiftly_text::Align::Start,
-                            ),
-                        ],
-                    )
-                    .layout_priority(1.0),
-                    Node::spacer(),
-                    if *active {
-                        // Catalyst build 61: the mark is 14.5 x 10.5 and ends 1.5 pt before ours did.
-                        icons
-                            .node("check", 16.5, true, color(crate::look_glow::accent()))
-                            .padding(ins(0.0, 0.0, 0.0, 1.5))
-                    } else {
-                        Node::fixed(0.0, 0.0)
-                    },
-                ],
-            )
-            .padding(EdgeInsets::symmetric(forms::mac::ROW_PAD_H, 8.0))
-            .flex_frame(swiftly_layout::FlexFrame {
-                // The Mac's switcher row is 53.5 high (measured on the profile; 1.5 more than the plain row).
-                min_h: Some(if f.place { 54.75 } else { 53.5 }),
-                align: Some(Alignment::LEADING),
-                ..Default::default()
-            });
-            let n = browse::wide(body, Alignment::LEADING);
-            if *active {
-                // The one in use is no switch row (a click does nothing): its key is no `go:acct:`.
-                n.key(format!("acct:current:{i}").as_str())
-            } else {
-                // The shared switcher names its rows for the screen reader with what a click does.
-                let n = n.a11y_label(
-                    swiftly_ui::a11y::Role::Button,
-                    format!("{name}, {}", swiftly_l10n::tr("Klicken zum Wechseln")),
-                );
-                forms::tappable_kb(n, f, &format!("go:acct:{i}"), 0.0)
-                    .hover_surface(hover_white(), 0.0)
-                    .press_style(swiftly_ui::interact::PressStyle::Row)
-            }
-        })
-        .collect();
-    let mut people = people;
-    // `KontoView`: with more than one account the group ends in the switch that asks who watches at the start.
-    if accounts.len() > 1 {
-        people.push(forms::row_kb(
-            cx,
-            icons,
-            f,
-            "feat:askstart",
-            "users",
-            swiftly_l10n::tr("Beim Start fragen, wer schaut"),
-            None,
-            Trail::Switch(p.ask_at_launch),
-            true,
-        ));
-    }
-    let mut add = vec![
-        r(
-            "go:account-add",
-            "plus",
-            swiftly_l10n::tr("Konto hinzufügen"),
-            Trail::Chevron,
-        ),
-        r(
-            "go:server",
-            "hard-drives",
-            swiftly_l10n::tr("Server hinzufügen"),
-            Trail::Chevron,
-        ),
-    ];
-    if p.quick_connect {
-        add.push(r("go:quick", "password", "Quick Connect", Trail::Chevron));
-    }
-    vec![
-        forms::setting_group(
-            cx,
-            f,
-            swiftly_l10n::tr("Konten"),
-            forms::mac::GROUP_TOP,
-            people,
-        ),
-        forms::setting_group(
-            cx,
-            f,
-            swiftly_l10n::tr("Hinzufügen"),
-            forms::mac::GROUP_TOP,
-            add,
-        ),
-        // Affects only the active account: with others present the app switches to the next one.
-        gapped(
-            cx,
-            f,
-            forms::mac::GROUP_TOP + 26.0,
-            vec![r(
-                "go:signout",
-                "sign-out",
-                swiftly_l10n::tr("Abmelden"),
-                Trail::Chevron,
-            )],
-        ),
-    ]
 }
 
 /// The question before Downloads go off (`SettingsView.swift`, `disableTitle`): how much stays on the device, "Behalten" and
@@ -2691,479 +1444,6 @@ fn place_question(p: &Parts, env: &Env, cx: &Cx, ctx: &Ctx) -> Option<Node> {
         })
 }
 
-/// The place's list with the version line under it.
-fn place_list(p: &Parts, cx: &Cx, ctx: &Ctx, f: &Fm) -> Vec<Node> {
-    let mut list = profile_left(cx, f, p, ctx);
-    // Reference is now Catalyst build 61: the version line's ink stands 35.5 under the "Hilfe" card (ours 35.0).
-    list.push(version_line(cx, &crate::build_info::version_row(), 28.5));
-    list
-}
-
-/// What stands beside and over a page opened from the right column.
-fn place_beside(p: &Parts, env: &Env, cx: &Cx, ctx: &Ctx, f: &Fm) -> forms::Beside {
-    let _place = forms::building_place();
-    let place = Fm { place: true, ..*f };
-    let menu = p
-        .page
-        .has_text()
-        .then(|| p.text_menu.overlay(cx, env))
-        .flatten()
-        .map(|m| crate::home::fill_frame(m, Alignment::TOP_LEADING));
-    forms::Beside {
-        list: place_list(p, cx, ctx, &place),
-        list_veil: p.list_veil,
-        overlay: place_question(p, env, cx, ctx).or(menu),
-    }
-}
-
-fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
-    // The profile place (the Catalyst sheet) has its own row, switch and card sizes while it is built.
-    let place_fm;
-    let _place_guard;
-    let f = if f.form == Form::Desktop && p.page.in_place() {
-        place_fm = Fm { place: true, ..*f };
-        _place_guard = forms::building_place();
-        &place_fm
-    } else {
-        f
-    };
-    let mut overlay = place_question(p, env, cx, ctx);
-    let (title, head, cols, columns, footer) = match p.page {
-        Page::Profile => (
-            swiftly_l10n::tr("Profil").to_owned(),
-            // `MacPageTitle(text: "Profil", bottom: 18)` stands in the left column, "Konto" / "Hilfe" in the right one.
-            forms::Head::Columns,
-            forms::Cols::Profile,
-            Vec::new(),
-            Vec::new(),
-        ),
-        Page::Playback => (
-            swiftly_l10n::tr("Wiedergabe").to_owned(),
-            forms::Head::Subpage,
-            // `PlaybackSettingsView`: one column (reading width), Bild und Ton, Ablauf, Im Player one under the other.
-            forms::Cols::One,
-            vec![{
-                // l10n:keep (section title_keys of the core tree, translated by the callee)
-                let picture = ["Bild und Ton"];
-                let mut col = tree_sections(cx, f, p, ctx, PageId::Playback, &picture, false);
-                // l10n:keep (section title_keys of the core tree, translated by the callee)
-                col.extend(tree_sections(
-                    cx,
-                    f,
-                    p,
-                    ctx,
-                    PageId::Playback,
-                    // l10n:keep (section title_keys of the core tree, translated by the callee)
-                    &["Ablauf", "Im Player"],
-                    false,
-                ));
-                col
-            }],
-            vec![],
-        ),
-        // The R5 pages: each is its own view; the rows, texts and values come from the core's tree page.
-        Page::Presentation => (
-            // l10n:keep (catalogue keys, translated by the callee)
-            tree_title(p, PageId::Home, "Startseite"),
-            forms::Head::Subpage,
-            forms::Cols::Equal,
-            vec![
-                {
-                    // `AppearanceView.rails`: "Reihen", then "Nächste Folge" (Jellyfin's Next Up options).
-                    let mut left = vec![home_group(cx, f, p, ctx)];
-                    // l10n:keep (section title_keys of the core tree, translated by the callee)
-                    left.extend(tree_sections(
-                        cx,
-                        f,
-                        p,
-                        ctx,
-                        PageId::Home,
-                        // l10n:keep (section title_keys of the core tree, translated by the callee)
-                        &["Nächste Folge"],
-                        false,
-                    ));
-                    left
-                },
-                {
-                    // `AppearanceView.genres` and `resetGroup`.
-                    vec![genres_group(cx, f, p, ctx), home_reset_group(cx, f, ctx)]
-                },
-            ],
-            vec![],
-        ),
-        Page::Libraries => (
-            // l10n:keep (catalogue keys, translated by the callee)
-            tree_title(p, PageId::HomeLibraries, "Bibliotheken"),
-            forms::Head::Subpage,
-            forms::Cols::Fixed,
-            // l10n:keep (section title_keys of the core tree, translated by the callee)
-            vec![
-                tree_sections(
-                    cx,
-                    f,
-                    p,
-                    ctx,
-                    PageId::HomeLibraries,
-                    // l10n:keep (section title_keys of the core tree, translated by the callee)
-                    &["Filme", "Serien", "Gemischt"],
-                    false,
-                ),
-                vec![],
-            ],
-            vec![],
-        ),
-        Page::Downloads => {
-            // SettingsView.offline presents both shared sections as one card.
-            let rows = p
-                .tree
-                .iter()
-                .filter(|page| page.id == PageId::Downloads)
-                .flat_map(|page| &page.sections)
-                .flat_map(desk_rows)
-                .map(|r| tree_row(cx, f, p, ctx, r))
-                .collect();
-            let offline = forms::setting_group_foot(
-                cx,
-                f,
-                swiftly_l10n::tr("Offline"),
-                forms::mac::GROUP_TOP,
-                rows,
-                52.0,
-                None,
-            );
-            (
-                tree_title(p, PageId::Downloads, swiftly_l10n::tr("Downloads")),
-                forms::Head::Subpage,
-                forms::Cols::One,
-                vec![vec![offline]],
-                vec![version_line(cx, &crate::build_info::version_row(), 28.0)],
-            )
-        }
-        Page::Tiles => (
-            // l10n:keep (catalogue keys, translated by the callee)
-            // l10n:keep (catalogue key, the Catalyst names the page after its row)
-            swiftly_l10n::tr("Aussehen").to_owned(),
-            forms::Head::Subpage,
-            forms::Cols::Equal,
-            // l10n:keep (catalogue keys, translated by the callee)
-            vec![
-                // l10n:keep (section title_keys of the core tree, translated by the callee)
-                tree_sections(cx, f, p, ctx, PageId::Tiles, &["Kacheln"], false),
-                // l10n:keep (section title_keys of the core tree, translated by the callee)
-                tree_sections(cx, f, p, ctx, PageId::Tiles, &["Listen"], false),
-            ],
-            vec![],
-        ),
-        Page::Advanced => (
-            // l10n:keep (catalogue keys, translated by the callee)
-            tree_title(p, PageId::Advanced, "Erweitert"),
-            forms::Head::Page(0.0),
-            forms::Cols::Fixed,
-            // l10n:keep (catalogue keys, translated by the callee)
-            vec![
-                // l10n:keep (section title_keys of the core tree, translated by the callee)
-                advanced_rows(cx, f, p, ctx),
-                vec![],
-            ],
-            // Mac `SettingsView`: the version line under the page, `.padding(.top, xl)`.
-            if f.form == Form::Desktop {
-                vec![version_line(cx, &crate::build_info::version_row(), 24.0)]
-            } else {
-                vec![]
-            },
-        ),
-        // The management tabs: the column is built below (`admin_place`, or the Seerr page the shell hands over). The
-        // downloaded titles are handed over too.
-        Page::ServerAdmin | Page::Verwaltung | Page::DownloadsList => (
-            String::new(),
-            forms::Head::Page(0.0),
-            forms::Cols::Fixed,
-            vec![vec![]],
-            vec![],
-        ),
-        _ => (
-            // l10n:keep (catalogue keys, translated by the callee)
-            tree_title(p, PageId::ServerSync, "Server und Abgleich"),
-            forms::Head::Page(0.0),
-            forms::Cols::Fixed,
-            vec![
-                {
-                    // Mac `SettingsView.server`: "Server und Dienste", the server (its version at the end) and
-                    // "Verbindung prüfen" with the check's sentence as its second line.
-                    vec![tree_rows_pick(
-                        cx,
-                        f,
-                        p,
-                        ctx,
-                        PageId::ServerSync,
-                        &["serverInfo", "verbindungPruefen"],
-                        swiftly_l10n::tr("Server und Dienste"),
-                    )]
-                },
-                {
-                    // l10n:keep (catalogue keys, translated by the callee)
-                    let mut right =
-                        // l10n:keep (section title_keys of the core tree, translated by the callee)
-                        tree_sections(cx, f, p, ctx, PageId::ServerSync, &["Abgleich"], false);
-                    // Seerr and "Erweitert" each in a card of their own (`SettingGroup(title: "", topGap: 18)`); the
-                    // Seerr card goes away with the "Anfragen" switch of the profile (`showsSeerrSettings`).
-                    if p.requests_on {
-                        right.push(tree_rows_pick(
-                            cx,
-                            f,
-                            p,
-                            ctx,
-                            PageId::ServerSync,
-                            &["seerr"],
-                            "",
-                        ));
-                    }
-                    right.push(tree_rows_pick(
-                        cx,
-                        f,
-                        p,
-                        ctx,
-                        PageId::ServerSync,
-                        &["erweitert"],
-                        "",
-                    ));
-                    right
-                },
-            ],
-            vec![version_line(
-                cx,
-                &crate::build_info::version_row(),
-                // `.padding(.top, Spacing.pageWide)` of `SettingsView`.
-                28.0,
-            )],
-        ),
-    };
-    if f.form == Form::Desktop && p.page.in_place() {
-        // The Catalyst profile: the list stays at the left, the chosen page stands in the right column.
-        let list = place_list(p, cx, ctx, f);
-        let footer: Vec<Node> = if p.page == Page::Profile {
-            Vec::new()
-        } else {
-            footer
-                .into_iter()
-                .map(|_| version_line(cx, &crate::build_info::version_row(), 28.0))
-                .collect()
-        };
-        let (title, columns) = if p.page == Page::Profile {
-            let title = if p.column == Column::Help {
-                swiftly_l10n::tr("Hilfe")
-            } else {
-                swiftly_l10n::tr("Konto")
-            };
-            (title.to_owned(), vec![profile_right(cx, f, p, ctx)])
-        } else if p.page == Page::Settings {
-            (title, vec![server_place(cx, f, p, ctx)])
-        } else if p.page == Page::Presentation {
-            // `PresentationView(.start)`: "Reihen" and "Genres" side by side, nothing else.
-            (
-                title,
-                vec![
-                    vec![home_group(cx, f, p, ctx)],
-                    vec![genres_group(cx, f, p, ctx)],
-                ],
-            )
-        } else if p.page == Page::Tiles {
-            (title, vec![tiles_place(cx, f, p, ctx)])
-        } else if p.page == Page::Libraries {
-            (title, vec![libraries_place(cx, f, p, ctx)])
-        } else if p.page == Page::ServerAdmin {
-            let (title, col, dialog) =
-                crate::server_admin_pages::admin_place(cx, &ctx.icons, env, f, &ctx.hub, &p.admin);
-            overlay = overlay.or(dialog);
-            (title, vec![col])
-        } else if matches!(p.page, Page::Verwaltung | Page::DownloadsList) {
-            // The page handed over stands over this column (`Embeds`): nothing of its own, not even a title.
-            (String::new(), vec![vec![]])
-        } else {
-            (title, columns)
-        };
-        return forms::place_page(
-            cx,
-            &ctx.icons,
-            env,
-            f,
-            list,
-            &title,
-            matches!(p.page, Page::Libraries | Page::Advanced),
-            columns,
-            footer,
-            overlay,
-            p.list_veil,
-        );
-    }
-    forms::settings_page_head(
-        cx, &ctx.icons, env, f, &title, head, cols, columns, footer, overlay,
-    )
-}
-
-/// The symbol of a library by the group it stands in (`LibraryTogglesView.symbol`: `film`, `tv`, `rectangle.stack`).
-fn library_symbol(group: &str) -> &'static str {
-    match group {
-        "Filme" => "film-strip",  // l10n:keep (section title_key of the core tree)
-        "Serien" => "television", // l10n:keep (section title_key of the core tree)
-        _ => "stack",
-    }
-}
-
-/// "Bibliotheken" as the Mac shows it (`LibraryTogglesView`): a system list with one group per kind, every row with the kind's
-/// symbol, and "Alle aus" / "Alle ein" in the accent at the end of the group's heading.
-fn libraries_place(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
-    use swiftly_vm::settings_tree::RowControl as C;
-    let Some(page) = p.tree.iter().find(|t| t.id == PageId::HomeLibraries) else {
-        return vec![];
-    };
-    page.sections
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let mut rows = Vec::new();
-            let mut all = None;
-            for r in desk_rows(s) {
-                if matches!(r.control, C::Action { .. }) {
-                    let word = text(
-                        cx,
-                        &r.title,
-                        small(15.0, 400),
-                        crate::look_glow::accent(),
-                        Some(1),
-                        swiftly_text::Align::End,
-                    );
-                    all = Some(
-                        forms::tappable_kb(word, f, &format!("trow:{}", r.key), 6.0)
-                            .a11y_label(swiftly_ui::a11y::Role::Button, r.title.as_str())
-                            .press_style(swiftly_ui::interact::PressStyle::Text),
-                    );
-                    continue;
-                }
-                if !rows.is_empty() {
-                    rows.push(forms::separator_line_full());
-                }
-                // The line is a point of its own: the row gives it up.
-                rows.push(
-                    tree_row_as(cx, f, p, ctx, r, library_symbol(s.title_key))
-                        .padding(ins(-1.0, 0.0, 0.0, 0.0)),
-                );
-            }
-            forms::setting_group_card_end(
-                cx,
-                &s.title,
-                // The first card stands 44 under the head, as the Mac's system list has it.
-                forms::mac::GROUP_TOP - if i == 0 { 15.0 } else { 0.0 },
-                forms::card_mac_listed(rows),
-                0.0,
-                all,
-            )
-        })
-        .collect()
-}
-
-/// "Aussehen" as the Catalyst profile shows it (`PresentationView(.tiles)`): "Filme und Serien" (the library link and the
-/// switches of the core's tile and list rows), "Nächste Folge" and the worn look with "Ändern".
-fn tiles_place(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
-    let mut rows = Vec::new();
-    if let Some(r) = tree_find(p, PageId::Home, "bibliotheken") {
-        rows.push(tree_row(cx, f, p, ctx, r));
-    }
-    for key in [
-        "fortschritt",
-        "merklisteAn",
-        "gesehenVonAn",
-        "alphabetAn",
-        "titelAlsLogo",
-        "leereSerienAusblenden",
-        "fehlendeFolgenAn",
-        "folgenbildInListen",
-        "sammlungenQuer",
-    ] {
-        if let Some(r) = tree_find(p, PageId::Tiles, key) {
-            rows.push(tree_row(cx, f, p, ctx, r));
-        }
-    }
-    let mut out = vec![forms::setting_group(
-        cx,
-        f,
-        swiftly_l10n::tr("Filme und Serien"),
-        forms::mac::GROUP_TOP,
-        rows,
-    )];
-    // l10n:keep (section title_key of the core tree, translated by the callee)
-    out.extend(tree_sections(
-        cx,
-        f,
-        p,
-        ctx,
-        PageId::Home,
-        // l10n:keep (section title_keys of the core tree, translated by the callee)
-        &["Nächste Folge"],
-        false,
-    ));
-    // `currentLookRow`: the look's tile (32), its name and "Ändern" in the accent.
-    let look = &p.look.look;
-    let row = Node::hstack(
-        Align::Center,
-        Some(forms::mac::ROW_GAP),
-        vec![
-            crate::looks_panel::picture_tile(&ctx.icons, look, 32.0),
-            text(
-                cx,
-                swiftly_l10n::tr(look.name_key),
-                forms::mac::style(forms::mac::TITLE),
-                color::TEXT_PRIMARY,
-                Some(1),
-                swiftly_text::Align::Start,
-            )
-            .layout_priority(1.0),
-            Node::rest(),
-            text(
-                cx,
-                swiftly_l10n::tr("Ändern"),
-                small(15.0, 600),
-                crate::look_glow::accent(),
-                Some(1),
-                swiftly_text::Align::End,
-            ),
-        ],
-    )
-    .padding(EdgeInsets::symmetric(forms::mac::ROW_PAD_H, 10.0))
-    .flex_frame(swiftly_layout::FlexFrame {
-        min_h: Some(forms::mac::ROW_MIN_H),
-        align: Some(Alignment::LEADING),
-        ..Default::default()
-    });
-    let mut looks = vec![
-        forms::tappable_kb(browse::wide(row, Alignment::LEADING), f, "look:change", 0.0)
-            .hover_grow(),
-    ];
-    // The switch of a season look's extras, as long as its window is open, with the last day under it.
-    if let Some(last_day) = &p.look.season_end {
-        let t = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
-        looks.push(forms::row_kb(
-            cx,
-            &ctx.icons,
-            f,
-            "look:effects",
-            "sparkle",
-            crate::looks_panel::effects_title(look),
-            Some(&crate::looks_panel::season_note(&t, last_day)),
-            Trail::Switch(p.look.effects),
-            true,
-        ));
-    }
-    out.push(forms::setting_group(
-        cx,
-        f,
-        swiftly_l10n::tr("Looks"),
-        forms::mac::GROUP_TOP,
-        looks,
-    ));
-    out
-}
-
 /// The value of the profile's "Downloads" row (`ProfileView.downloadsRow`).
 fn downloads_value(loading: u32, stored: &(usize, String)) -> Option<String> {
     if loading > 0 {
@@ -3174,151 +1454,6 @@ fn downloads_value(loading: u32, stored: &(usize, String)) -> Option<String> {
         ));
     }
     (stored.0 > 0).then(|| stored.1.clone())
-}
-
-/// "Server und Abgleich" as the Catalyst profile shows it (`SettingsView.serverCard`, `syncCard`, `advanced`): the server card
-/// (name with the check's line and the refresh mark, "Verbindung", Seerr), the sync switch with its footer, and the folded
-/// "Erweitert" card.
-fn server_place(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
-    use swiftly_vm::settings_tree::RowControl as C;
-    let icons = &ctx.icons;
-    let page = p.tree.iter().find(|t| t.id == PageId::ServerSync);
-    let row_of = |key: &str| {
-        page.and_then(|pg| {
-            pg.sections
-                .iter()
-                .flat_map(|s| &s.rows)
-                .find(|r| r.key == key)
-        })
-    };
-    let check = row_of("verbindungPruefen");
-    let checking = check.is_some_and(|r| matches!(&r.control, C::Action { value: Some(_), .. }));
-    let name = if p.server_name.is_empty() {
-        swiftly_l10n::tr("Server").to_owned()
-    } else {
-        p.server_name.clone()
-    };
-    let under = if checking {
-        swiftly_l10n::tr("Moment…").to_owned()
-    } else {
-        check
-            .and_then(|r| r.under.clone())
-            .unwrap_or_else(|| p.kind_line.clone())
-    };
-    let mut server_rows = vec![
-        forms::row_kb_ex(
-            cx,
-            icons,
-            f,
-            "trow:verbindungPruefen",
-            "hard-drives",
-            &name,
-            Some(&under),
-            Trail::Icon("arrow-clockwise"),
-            true,
-            !checking,
-        ),
-        forms::row_kb_ex(
-            cx,
-            icons,
-            f,
-            "row:verbindung",
-            "gauge",
-            swiftly_l10n::tr("Verbindung"),
-            None,
-            // `SettingsView.serverCard`: "38 ms · Jellyfin", "…" until the round trip is measured.
-            Trail::Value(p.ping_ms.map_or_else(
-                || "\u{2026}".to_owned(),
-                |ms| format!("{ms} ms \u{b7} {}", p.kind_name),
-            )),
-            true,
-            false,
-        ),
-    ];
-    if p.requests_on
-        && let Some(r) = row_of("seerr").filter(|r| r.shows_on.includes(Platform::Desktop))
-    {
-        server_rows.push(tree_row(cx, f, p, ctx, r));
-    }
-    let mut out = vec![forms::setting_group(
-        cx,
-        f,
-        swiftly_l10n::tr("Server"),
-        forms::mac::GROUP_TOP,
-        server_rows,
-    )];
-    // l10n:keep (section title_key of the core tree, translated by the callee)
-    out.extend(tree_sections(
-        cx,
-        f,
-        p,
-        ctx,
-        PageId::ServerSync,
-        // l10n:keep (section title_keys of the core tree, translated by the callee)
-        &["Abgleich"],
-        false,
-    ));
-    // "Erweitert": the header row folds the rest of the card open (`SettingsView.advanced`).
-    let mut rows = vec![forms::row_kb_ex(
-        cx,
-        icons,
-        f,
-        "trow:erweitert",
-        "sliders-horizontal",
-        swiftly_l10n::tr("Erweitert"),
-        None,
-        Trail::Icon(if p.advanced_open {
-            "caret-up"
-        } else {
-            "caret-down"
-        }),
-        true,
-        true,
-    )];
-    if p.advanced_open
-        && let Some(adv) = p.tree.iter().find(|t| t.id == PageId::Advanced)
-    {
-        // The Mac's rows, then the desktop's own settings (the network level with a real account, the interface size).
-        let mut own = Vec::new();
-        for r in adv.sections.iter().flat_map(desk_rows) {
-            let mac = matches!(
-                r.control,
-                C::Link {
-                    page: PageId::Headers,
-                    ..
-                }
-            ) || (r.key == "loeschenSperren" && p.requests_on)
-                || r.key == "discordAnzeigen";
-            if mac {
-                rows.push(tree_row(cx, f, p, ctx, r));
-            } else if r.key != "loeschenSperren" {
-                own.push(tree_row(cx, f, p, ctx, r));
-            }
-        }
-        rows.extend(own);
-    }
-    // `SettingsView.advanced`: `.padding(.top, Theme.cardGap)` under the sync footer (33.5 on the Catalyst picture).
-    // Rows and `SwiftlySheetLine`s as separate children (the Startseite's way): each line adds its own point.
-    if f.form == Form::Desktop {
-        let mut col = Vec::new();
-        for (i, r) in rows.into_iter().enumerate() {
-            if i == 0 {
-                col.push(r.padding(ins(-1.0, 0.0, 0.0, 0.0)));
-            } else {
-                col.push(forms::sheet_line());
-                col.push(r);
-            }
-        }
-        out.push(forms::setting_group_card(
-            cx,
-            "",
-            33.5,
-            forms::card_mac_plain(col),
-        ));
-    } else {
-        out.push(forms::setting_group(cx, f, "", 33.5, rows));
-    }
-    out
 }
 
 /// The server management source with its reading state: it stops reading when the screen is dropped.
@@ -3481,6 +1616,8 @@ struct Give {
     /// This device has a purchase of its own.
     gives: bool,
     code: String,
+    /// The id of the device chosen to leave for the new one.
+    leaves: Option<String>,
     /// The device "Entfernen" asks about: its id and its name.
     ask: Option<(String, String)>,
 }
@@ -3491,6 +1628,9 @@ pub struct SettingsScreen {
     vm: SettingsVm<Mem>,
     page: Page,
     choice: Option<String>,
+    /// The button the open menu hangs at, taken when it opened; and the slider that is held.
+    menu: Option<(String, [f32; 4])>,
+    slide: Option<(String, usize)>,
     /// "Erweitert" of "Server und Abgleich" is folded open.
     advanced_open: bool,
     /// The reset question that is open (Startseite).
@@ -3531,6 +1671,8 @@ pub struct SettingsScreen {
     mark_width: f32,
     /// "Kopieren", open at a right click on such a text.
     text_menu: crate::desk::Pop,
+    /// What the head's "Bearbeiten" showed last.
+    list_edit: Option<bool>,
     /// The Seerr screens behind the Profile rows "Meine Anfragen" and "Verwaltung" (none without a session).
     seerr_desk: Option<crate::seerr_desk::Desk>,
     /// The count of Seerr answers the rows were last drawn from.
@@ -3561,8 +1703,6 @@ pub struct SettingsScreen {
     seen_connect: crate::share_link::ConnectState,
     #[cfg(feature = "share")]
     give: Give,
-    /// The support page was opened from the Start card: Back leaves the screen.
-    from_start: bool,
     seerr_headers: Editor,
     check: Box<dyn ServerCheck>,
     seen_check: CheckState,
@@ -3601,6 +1741,8 @@ pub struct SettingsScreen {
     left_at: Vec<((Page, Column), f64)>,
     /// The next change of page is the way back.
     returning: bool,
+    /// An area of the window was chosen, maybe the one that stands: its page begins at the top.
+    restart: bool,
     /// See [`Parts::updates_here`].
     updates_here: bool,
     /// The size of the picture cache, measured once when the profile opens.
@@ -3626,12 +1768,13 @@ impl SettingsScreen {
 
     /// What a screen reader gets for this screen: the nodes of the current picture.
     pub fn a11y_nodes(&self) -> Vec<swiftly_ui::a11y::A11yNode> {
-        fn shift(nodes: &mut [swiftly_ui::a11y::A11yNode], dx: f32) {
+        fn shift(nodes: &mut [swiftly_ui::a11y::A11yNode], at: swiftly_layout::Rect) {
             for n in nodes {
                 if let Some(b) = n.bounds.as_mut() {
-                    b[0] += dx;
+                    b[0] += at.x;
+                    b[1] += at.y;
                 }
-                shift(&mut n.children, dx);
+                shift(&mut n.children, at);
             }
         }
         let mut nodes = self.ui.a11y_nodes();
@@ -3647,7 +1790,7 @@ impl SettingsScreen {
             && let Some(v) = &self.verw
         {
             let mut inner = v.a11y_nodes();
-            shift(&mut inner, self.verw_rect().0);
+            shift(&mut inner, self.column_rect().0);
             nodes.extend(inner);
         }
         nodes
@@ -3702,6 +1845,8 @@ impl SettingsScreen {
                 .map(|e| e.server_part().to_owned())
                 .unwrap_or_default(),
             subtitle_look_summary: swiftly_l10n::tr("Standard").into(),
+            // Plex plays the file itself: "Original" is the only quality there.
+            can_convert: kind != swiftly_jellyfin::ServerKind::Plex,
             ..SettingsContext::default()
         };
         let base = entry
@@ -3727,6 +1872,20 @@ impl SettingsScreen {
         );
         s.plex = kind == swiftly_jellyfin::ServerKind::Plex;
         s
+    }
+
+    /// Whether the account may have video converted, as the server said; without it "Original" is the only quality.
+    /// `None` (not answered yet) leaves the rows as they are.
+    #[must_use]
+    pub fn with_convert_right(mut self, allowed: Option<bool>) -> SettingsScreen {
+        if let Some(allowed) = allowed.filter(|a| *a != self.context.can_convert) {
+            self.context.can_convert = allowed;
+            let _ = self
+                .vm
+                .send(SettingsIntent::Context(Box::new(self.context.clone())));
+            self.sync();
+        }
+        self
     }
 
     /// Connects the screen to the download engine: the effects of the settings core (pause everything, delete every
@@ -3839,6 +1998,36 @@ impl SettingsScreen {
         }
     }
 
+    /// The open profile speaks to the Seerr of now: after a disconnect to the Engine, after a sign-in to the person's own. Its row
+    /// "Meine Anfragen" comes and goes with it, without the page being opened again.
+    pub(crate) fn follow_seerr(&mut self, core: &std::sync::Arc<crate::live::Core>) {
+        let access = core.seerr_access().filter(|_| core.requests_connected());
+        if self
+            .seerr_desk
+            .as_ref()
+            .map(crate::seerr_desk::Desk::access)
+            == access.as_ref()
+        {
+            return;
+        }
+        self.seerr_desk = access.map(|a| crate::seerr_desk::Desk::over(core, a));
+        self.seerr_seen = 0;
+        if let Some(desk) = &self.seerr_desk {
+            let hub = std::sync::Arc::clone(desk.hub());
+            desk.run(async move {
+                let _ = hub.refresh().await;
+            });
+        }
+        self.sync();
+    }
+
+    /// The address the Seerr rows of the profile speak to (tests).
+    pub(crate) fn speaks_to(&self) -> Option<&str> {
+        self.seerr_desk
+            .as_ref()
+            .map(|d| d.access().address.as_str())
+    }
+
     /// Opens the section of the management page: the server page here, a Seerr section as the page the shell pushes.
     fn open_management(&mut self, dest: crate::management_hub::Dest) {
         use crate::management_hub::Dest;
@@ -3900,42 +2089,49 @@ impl SettingsScreen {
                 .is_some_and(|l| l.sheet_open() || self.in_column(x, y))
     }
 
-    /// Where the embedded page begins (x) and its size: the place's right column.
-    fn verw_rect(&self) -> (f32, Env) {
-        self.column_rect()
-    }
-
-    /// Where the place's right column begins (x) and its size.
-    fn column_rect(&self) -> (f32, Env) {
+    /// The page of the window (a page handed over: its part of it) in the screen's points, and the layout of a page that stands in it.
+    fn column_rect(&self) -> (swiftly_layout::Rect, Env) {
         let env = *self.ui.env();
-        let x0 = Self::column_left(&env);
+        let mut at = swiftly_ui::window_rows::page_rect(env.size);
+        // A page handed over stands under the window's head; an opened request or report covers it with one of its own.
+        let handed = match self.page {
+            Page::DownloadsList => true,
+            Page::Verwaltung => !self.verw.as_ref().is_some_and(|v| v.covers_column()),
+            _ => false,
+        };
+        if handed {
+            at.y += forms::COLUMN_BODY_TOP;
+            at.h -= forms::COLUMN_BODY_TOP;
+        }
         let mut e = env;
-        e.size.w = (env.size.w - x0).max(1.0);
-        (x0, e)
+        e.size = swiftly_layout::Size::new(at.w, at.h);
+        (at, e)
     }
 
-    /// Whether `(x, y)` is on the embedded page (not on the X that closes the place over its corner, unless the page has its own).
+    /// Whether `(x, y)` is on the embedded page.
     fn on_verw(&self, x: f32, y: f32) -> bool {
-        if self.page != Page::Verwaltung || self.verw.is_none() {
-            return false;
-        }
-        if self.verw.as_ref().is_some_and(|v| v.covers_column()) {
-            return x >= self.column_rect().0;
-        }
-        self.in_column(x, y)
+        self.page == Page::Verwaltung && self.verw.is_some() && self.in_column(x, y)
     }
 
-    /// Whether `(x, y)` is in the right column and not on the X over its corner.
+    /// Whether `(x, y)` is on the window's page and not under an open menu or question.
     fn in_column(&self, x: f32, y: f32) -> bool {
-        let (x0, e) = self.column_rect();
-        let on_close =
-            x >= e.size.w + x0 - 30.5 - 40.0 - 4.0 && y <= forms::PLACE_CLOSE_TOP + 40.0 + 4.0;
-        x >= x0 && !on_close
+        let at = self.column_rect().0;
+        x >= at.x && x < at.max_x() && y >= at.y && y < at.max_y()
     }
 
-    /// Where the place's right column begins in the window `env`.
-    pub(crate) fn column_left(env: &Env) -> f32 {
-        forms::place_list_width(env) + 0.5
+    fn on_text(&self, x: f32, y: f32) -> bool {
+        let (top, bottom) = self.text_band();
+        y >= top && y < bottom && (!self.desktop || self.in_column(x, y))
+    }
+
+    /// Between which heights the text of a page scrolls: under the head, down to the window's foot.
+    fn text_band(&self) -> (f32, f32) {
+        if self.desktop {
+            let at = self.column_rect().0;
+            (at.y + forms::COLUMN_BODY_TOP, at.max_y())
+        } else {
+            (forms::COLUMN_BODY_TOP, self.ui.env().size.h)
+        }
     }
 
     /// Whether a tap since the last call led to another page or asks something (not one that flipped a switch of the list).
@@ -4271,6 +2467,7 @@ impl SettingsScreen {
             return;
         }
         if self.give.page == Some(GivePage::Code) && now.step != self.give.seen.step {
+            self.give.leaves = None;
             match now.step {
                 CodeStep::Entering | CodeStep::Looking => {}
                 CodeStep::Failed { again, .. } => {
@@ -4340,7 +2537,7 @@ impl SettingsScreen {
     /// Taps on "Verbundene Geräte" and "Gerät verbinden".
     #[cfg(feature = "share")]
     fn tapped_give(&mut self, is: &dyn Fn(&str) -> bool) {
-        use crate::share_give::{GivePage, ListStep};
+        use crate::share_give::{CodeStep, GivePage, ListStep};
         if self.give.ask.is_some() {
             if is("give.k.0")
                 && let Some((id, _)) = self.give.ask.take()
@@ -4366,13 +2563,22 @@ impl SettingsScreen {
         } else if is("give.again") {
             self.look_again();
         } else if is("give.yes") {
-            self.give.link.confirm();
-            self.refresh_give();
+            // With both places taken nothing is sent before the owner chose who leaves.
+            let asked = matches!(&self.give.seen.step, CodeStep::Confirm { replaces, .. } if !replaces.is_empty());
+            if !asked || self.give.leaves.is_some() {
+                self.give.link.confirm(self.give.leaves.as_deref());
+                self.refresh_give();
+            }
         } else if is("give.no") {
             self.give.code.clear();
             self.give.link.close();
             self.refresh_give();
             self.focus = Some(Focus::Code);
+        } else if let CodeStep::Confirm { replaces, .. } = &self.give.seen.step {
+            let hit = |i: usize| is(&format!("give.out.{i}"));
+            if let Some((_, d)) = replaces.iter().enumerate().find(|(i, _)| hit(*i)) {
+                self.give.leaves = Some(d.id.clone());
+            }
         } else if let ListStep::Shown(devices) = &self.give.seen.list {
             self.give.ask = devices
                 .iter()
@@ -4496,11 +2702,13 @@ impl SettingsScreen {
         let parts = Parts {
             mark: Default::default(),
             text_menu: Default::default(),
+            list_edit: None,
             sections: vm.sections(),
             status: vm.status(),
             page,
-            alone: false,
             choice: None,
+            menu: None,
+            slide: None,
             ask: None,
             ask_at: None,
             user: who.0.clone(),
@@ -4580,7 +2788,6 @@ impl SettingsScreen {
             genre_drag: false,
             order_ids: Vec::new(),
             header: 0,
-            list_veil: 0.0,
             glow: (crate::look_glow::Glow::default(), 0),
         };
         let licences = settings_pages::licence_data();
@@ -4611,6 +2818,8 @@ impl SettingsScreen {
             vm,
             page,
             choice: None,
+            menu: None,
+            slide: None,
             advanced_open: false,
             ask: None,
             dest: None,
@@ -4642,6 +2851,7 @@ impl SettingsScreen {
             log_mark: Default::default(),
             mark_width: 0.0,
             text_menu: Default::default(),
+            list_edit: None,
             seerr_desk: None,
             seerr_seen: 0,
             seerr_route: None,
@@ -4672,9 +2882,9 @@ impl SettingsScreen {
                 page: None,
                 gives: false,
                 code: String::new(),
+                leaves: None,
                 ask: None,
             },
-            from_start: false,
             seerr_headers: Editor::default(),
             check,
             seen_check,
@@ -4700,6 +2910,7 @@ impl SettingsScreen {
             stood: (Page::Profile, Column::Account),
             left_at: Vec::new(),
             returning: false,
+            restart: false,
             updates_here: cfg!(windows),
             image_bytes: None,
         };
@@ -4732,7 +2943,7 @@ impl SettingsScreen {
             _ => Page::Settings,
         };
     }
-    /// "Konto" in the right column, whatever stood there (a tap on the account card).
+    /// "Konto", whatever stood there.
     pub fn show_account(&mut self) {
         self.page = Page::Profile;
         self.column = Column::Account;
@@ -4809,26 +3020,26 @@ impl SettingsScreen {
     /// The pointer moved over the window (hover surfaces of the rows).
     pub fn pointer_move(&mut self, x: f32, y: f32, now: f64) {
         if self.on_list(x, y) {
-            let x0 = self.column_rect().0;
+            let at = self.column_rect().0;
             if !self.verw_hot {
                 self.verw_hot = true;
                 self.ui.pointer_leave(now);
                 self.drain();
             }
             if let Some(l) = self.dl_list.as_mut() {
-                l.pointer_move(x - x0, y, now);
+                l.pointer_move(x - at.x, y - at.y, now);
             }
             return;
         }
         if self.on_verw(x, y) {
-            let x0 = self.verw_rect().0;
+            let at = self.column_rect().0;
             if !self.verw_hot {
                 self.verw_hot = true;
                 self.ui.pointer_leave(now);
                 self.drain();
             }
             if let Some(v) = self.verw.as_mut() {
-                v.pointer_move(x - x0, y, now);
+                v.pointer_move(x - at.x, y - at.y, now);
             }
             return;
         }
@@ -4846,19 +3057,29 @@ impl SettingsScreen {
     }
     /// Scroll the settings column under the cursor with the shared desktop wheel glide.
     pub fn wheel_scroll(&mut self, x: f32, y: f32, dx: f32, dy: f32, now: f64) -> bool {
+        // An open menu stays at its button: the page under it stands still, only a long menu itself scrolls.
+        if self.menu_open() {
+            let on_menu = self
+                .ui
+                .frame_of("window.menu")
+                .is_some_and(|m| x >= m[0] && x < m[0] + m[2] && y >= m[1] && y < m[1] + m[3]);
+            if !on_menu {
+                return true;
+            }
+        }
         if self.on_list(x, y) {
-            let x0 = self.column_rect().0;
+            let at = self.column_rect().0;
             return self
                 .dl_list
                 .as_mut()
-                .is_some_and(|list| list.wheel_scroll(x - x0, y, dx, dy, now));
+                .is_some_and(|list| list.wheel_scroll(x - at.x, y - at.y, dx, dy, now));
         }
         if self.on_verw(x, y) {
-            let x0 = self.verw_rect().0;
+            let at = self.column_rect().0;
             return self
                 .verw
                 .as_mut()
-                .is_some_and(|page| page.wheel_scroll(x - x0, y, dx, dy, now));
+                .is_some_and(|page| page.wheel_scroll(x - at.x, y - at.y, dx, dy, now));
         }
         let moved = self.ui.wheel_scroll(x, y, dx, dy, now);
         self.drain();
@@ -5071,10 +3292,9 @@ impl SettingsScreen {
         self.wall_ms.unwrap_or_else(crate::support_key::wall_ms)
     }
 
-    /// Opens the key page straight away (the looks panel): Back leaves the screen, not into the Profile.
-    pub fn open_support_from_start(&mut self) {
-        self.open_support();
-        self.from_start = true;
+    /// Asks the app for a place, as the row that leads there does.
+    pub(crate) fn go_to(&mut self, dest: Dest) {
+        self.dest = Some(dest);
     }
 
     /// Fixes the clock of the key check (tests, goldens).
@@ -5093,8 +3313,7 @@ impl SettingsScreen {
     }
 
     /// Opens the key page: the thanks when a key already counts, else the field, ready to paste into.
-    fn open_support(&mut self) {
-        self.from_start = false;
+    pub(crate) fn open_support(&mut self) {
         self.key_text.clear();
         self.key_stage = crate::support_key::opening(&self.store, self.wall());
         if matches!(self.key_stage, KeyStage::Entering { .. }) {
@@ -5305,13 +3524,25 @@ impl SettingsScreen {
         view
     }
 
+    /// The page Back leads to: on the desktop an area's own page has none (the window closes), on the phone the hub is the last.
+    fn above(&self) -> Option<Page> {
+        if self.desktop {
+            window::above(self.page)
+        } else if self.page.of_row() == self.page {
+            None
+        } else {
+            Some(self.page.parent())
+        }
+    }
+
     /// Every page is drawn into the same scroll view, which would keep the place the page before was scrolled to (F-353): a new
     /// page begins at its top. Answers how far the page Back leads to was scrolled when the one above it was opened.
     fn turn_page(&mut self) -> Option<f64> {
         let back = std::mem::take(&mut self.returning);
+        let again = std::mem::take(&mut self.restart);
         let stands = (self.page, self.column);
         let stood = std::mem::replace(&mut self.stood, stands);
-        if stood == stands {
+        if stood == stands && !again {
             return None;
         }
         let at = self.ui.scroll_of("form-scroll").map_or(0.0, |s| s.0);
@@ -5324,7 +3555,7 @@ impl SettingsScreen {
                     return Some(at);
                 }
             }
-        } else if self.page.of_row() != self.page && self.page.parent() == stood.0 {
+        } else if self.above() == Some(stood.0) {
             self.left_at.push((stood, at));
         } else {
             // A row of the list: its page is a new beginning.
@@ -5334,16 +3565,22 @@ impl SettingsScreen {
     }
 
     fn sync(&mut self) {
-        // PadProfile returns to the account once disabling Downloads takes effect.
-        if matches!(self.page, Page::Downloads | Page::DownloadsList)
+        // `ProfileGroups`: a Swiftly Engine without requests shows neither their switch nor the Seerr row.
+        let offered = self.link.offered();
+        // Without Downloads there is no list; their area keeps the switch.
+        if self.page == Page::DownloadsList
             && !swiftly_settings::Settings::new(self.store.clone())
                 .get(&swiftly_settings::keys::DOWNLOADS_AN)
         {
-            self.page = Page::Profile;
-            self.column = Column::Account;
+            self.page = Page::Downloads;
         }
         let left_at = self.turn_page();
-        if self.page == Page::Profile && self.image_bytes.is_none() {
+        let pictures = if self.desktop {
+            Page::Settings
+        } else {
+            Page::Profile
+        };
+        if self.page == pictures && self.image_bytes.is_none() {
             self.measure_images();
         }
         self.run_effects();
@@ -5374,6 +3611,7 @@ impl SettingsScreen {
             self.ask_at = self.pointer;
         }
         self.asked = asked;
+        self.place_menu();
         let was_in_list = self.focus_in_list();
         self.ui.set_parts(Parts {
             mark: crate::server_admin_pages::log_text::TextMark {
@@ -5382,11 +3620,13 @@ impl SettingsScreen {
                 width: self.mark_width,
             },
             text_menu: self.text_menu.clone(),
+            list_edit: self.list_edit,
             sections: self.vm.sections(),
             status: self.vm.status(),
             page: self.page,
-            alone: self.page == Page::Support && self.from_start,
             choice: self.choice.clone(),
+            menu: self.menu.as_ref().map(|m| m.1),
+            slide: self.slide.clone(),
             ask: self.ask,
             ask_at: self.ask_at,
             user: self.who.0.clone(),
@@ -5408,17 +3648,18 @@ impl SettingsScreen {
             live: self.live,
             live_offered: self.live_offered,
             live_on: self.live_on(),
-            requests_on: self.requests_on(),
+            requests_on: self.requests_on() && offered,
             ask_at_launch: swiftly_settings::Settings::new(self.store.clone())
                 .get(&swiftly_settings::keys::ASK_PROFILE_AT_LAUNCH),
             advanced_open: self.advanced_open,
-            seerr_offered: tree.iter().any(|t| {
-                t.id == swiftly_vm::settings_tree::PageId::ServerSync
-                    && t.sections
-                        .iter()
-                        .flat_map(|s| &s.rows)
-                        .any(|r| r.key == "seerr" && r.shows_on.includes(Platform::Desktop))
-            }),
+            seerr_offered: offered
+                && tree.iter().any(|t| {
+                    t.id == swiftly_vm::settings_tree::PageId::ServerSync
+                        && t.sections
+                            .iter()
+                            .flat_map(|s| &s.rows)
+                            .any(|r| r.key == "seerr" && r.shows_on.includes(Platform::Desktop))
+                }),
             quick_connect: self.quick_connect,
             tree,
             sub: SubView {
@@ -5462,6 +3703,7 @@ impl SettingsScreen {
                     page: self.give.page,
                     now: self.give.seen.clone(),
                     code: self.give.code.clone(),
+                    leaves: self.give.leaves.clone(),
                     focus: self.focus == Some(Focus::Code),
                     edit: edit.clone().filter(|_| self.focus == Some(Focus::Code)),
                     ask: self.give.ask.as_ref().map(|(_, name)| name.clone()),
@@ -5494,8 +3736,6 @@ impl SettingsScreen {
                 self.ui.env(),
                 self.ui.scroll_offsets().first().copied().unwrap_or(0.0),
             ),
-            list_veil: (self.ui.scroll_of("place-list").map_or(0.0, |s| s.0) as f32 / 26.0)
-                .clamp(0.0, 1.0),
             glow: if self.page == Page::Profile {
                 crate::look_glow::bar_state_with(
                     self.ui.scroll_offsets().first().copied().unwrap_or(0.0),
@@ -5530,6 +3770,15 @@ impl SettingsScreen {
                     2,
                     Some(usize::from(!self.look.keep_file_style)),
                 );
+            }
+            window::GENRE_FORM => {
+                let chips = self.tree_pages().iter().any(|t| {
+                    t.sections.iter().flat_map(|s| &s.rows).any(|r| {
+                        r.key == "genreChips"
+                            && matches!(&r.control, C::Choice { selected, .. } if selected == "chips")
+                    })
+                });
+                return list("genre.form.", 2, Some(usize::from(chips)));
             }
             _ => {}
         }
@@ -5634,8 +3883,14 @@ impl SettingsScreen {
             true
         } else if self.close_connect() {
             true
-        } else if self.page == Page::Support && self.from_start {
-            false
+        } else if self.desktop {
+            // One level at a time; an area's own page has none left and the window closes.
+            let Some(page) = window::above(self.page) else {
+                return false;
+            };
+            self.page = page;
+            self.returning = true;
+            true
         } else if self.page != Page::Profile {
             self.page = self.page.parent();
             self.returning = true;
@@ -5643,6 +3898,96 @@ impl SettingsScreen {
         } else {
             false
         }
+    }
+
+    /// The open choice is a menu of the settings window (not a question).
+    fn menu_open(&self) -> bool {
+        self.desktop && self.choice.as_deref().is_some_and(|c| c != SIGN_OUT_ASK)
+    }
+
+    /// Takes the frame of the button a menu opened at; the menu stays there while it is open.
+    fn place_menu(&mut self) {
+        let Some(key) = self.choice.clone().filter(|_| self.menu_open()) else {
+            self.menu = None;
+            return;
+        };
+        if self.menu.as_ref().is_some_and(|m| m.0 == key) {
+            return;
+        }
+        self.menu = self
+            .ui
+            .frame_of(format!("trow:{key}").as_str())
+            .or_else(|| self.ui.frame_of(key.as_str()))
+            .map(|at| (key, at));
+    }
+
+    /// The steps of the slider row `key`: the stored one and every value.
+    fn slider_steps(&self, key: &str) -> Option<(usize, Vec<String>)> {
+        use swiftly_vm::settings_tree::RowControl as C;
+        self.tree_pages()
+            .iter()
+            .flat_map(|t| &t.sections)
+            .flat_map(|s| &s.rows)
+            .find_map(|r| match &r.control {
+                C::Choice {
+                    selected, options, ..
+                } if r.key == key && r.enabled => Some((
+                    options.iter().position(|o| o.value == *selected)?,
+                    options.iter().map(|o| o.value.clone()).collect(),
+                )),
+                _ => None,
+            })
+    }
+
+    /// The slider under the pointer shows the nearest step; `done` stores it, once.
+    fn slide_to_pointer(&mut self, done: bool) {
+        let key = window::SLIDER_ROW;
+        let (Some(at), Some((x, _)), Some((stored, values))) = (
+            self.ui.frame_of(window::slider_key(key).as_str()),
+            self.pointer,
+            self.slider_steps(key),
+        ) else {
+            self.slide = None;
+            return;
+        };
+        let step = swiftly_ui::window_rows::slider_step(x, at[0], values.len());
+        self.slide = (!done).then(|| (key.to_owned(), step));
+        if done && step != stored {
+            self.set_step(key, &values, step);
+        }
+        self.sync();
+    }
+
+    fn set_step(&mut self, key: &str, values: &[String], step: usize) {
+        if let Some(value) = values.get(step) {
+            let _ = self.vm.send(SettingsIntent::SetChoice {
+                key: key.to_owned(),
+                value: value.clone(),
+            });
+        }
+    }
+
+    /// The arrow keys on the focused slider: one step, stored at once. `true` when the key was the slider's.
+    fn slider_key(&mut self, key: swiftly_ui::NavKey, down: bool) -> bool {
+        use swiftly_ui::{Dir, NavKey};
+        let row = window::SLIDER_ROW;
+        let step = match key {
+            NavKey::Arrow(Dir::Left) => -1,
+            NavKey::Arrow(Dir::Right) => 1,
+            _ => return false,
+        };
+        let id = swiftly_ui::components::focus_id(window::slider_key(row).as_str());
+        if !self.desktop || self.ui.focused() != Some(id) {
+            return false;
+        }
+        if down && let Some((at, values)) = self.slider_steps(row) {
+            let to = at.saturating_add_signed(step).min(values.len() - 1);
+            if to != at {
+                self.set_step(row, &values, to);
+                self.sync();
+            }
+        }
+        true
     }
 
     /// The Home rows, the genres and the two "hinzufügen" pages of the Appearance page.
@@ -5711,7 +4056,11 @@ impl SettingsScreen {
                     key: "genreChips".to_owned(),
                     value: (*value).to_owned(),
                 });
+                self.choice = None;
             }
+        }
+        if is(window::GENRE_FORM) {
+            self.choice = Some(window::GENRE_FORM.to_owned());
         }
         if is("home.add") && self.page == Page::Presentation {
             self.open_add(Page::AddRow);
@@ -6087,6 +4436,16 @@ impl SettingsScreen {
     /// through the core's `HomeEdit::Drop` or `HomeEdit::DropGenre`.
     fn panned(&mut self, a: &Action, phase: swiftly_ui::Phase, translation: (f32, f32)) {
         use swiftly_vm::HomeEdit;
+        if *a == Action::from(window::slider_key(window::SLIDER_ROW).as_str()) {
+            match phase {
+                swiftly_ui::Phase::Cancelled => {
+                    self.slide = None;
+                    self.sync();
+                }
+                _ => self.slide_to_pointer(phase == swiftly_ui::Phase::Ended),
+            }
+            return;
+        }
         let home = self.vm.home();
         // Positions count the rows the page shows.
         let visible = home_shown(&home.rows, self.live_offered && self.live_on());
@@ -6142,7 +4501,10 @@ impl SettingsScreen {
             .map(|i| format!("home.{dir}.{i}")) // l10n:keep (a focus id)
             .or_else(|| {
                 (0..genres)
-                    .find(|i| focus == id(&format!("genre.x.{i}")))
+                    .find(|i| {
+                        focus == id(&format!("genre.x.{i}"))
+                            || focus == id(&format!("genre.row.{i}"))
+                    })
                     .map(|i| format!("genre.{dir}.{i}")) // l10n:keep (a focus id)
             });
         let Some(key) = key else {
@@ -6159,7 +4521,10 @@ impl SettingsScreen {
             || (self.numbers_coming() && !self.ui.env().reduce_motion)
             // Also with Reduce Motion: the end of the sign-in is only seen by a frame.
             || self.seerr_working()
-            || self.log_mark.pulls(forms::COLUMN_BODY_TOP, self.ui.env().size.h)
+            || {
+                let (top, bottom) = self.text_band();
+                self.log_mark.pulls(top, bottom)
+            }
             // The window changed its width: the mark is laid out again.
             || (self.mark_width - self.marked_width()).abs() > 0.5
     }
@@ -6205,8 +4570,20 @@ impl SettingsScreen {
             .map_or(0.0, |frame| frame[2])
     }
 
-    /// A right click on a text that can be marked: its mark, or the word there, with "Kopieren" at the pointer.
-    pub fn secondary_click(&mut self, x: f32, y: f32, _now: f64) -> bool {
+    /// A right click on a downloaded title in the right column: its menu. On a text that can be marked: its mark, or the word
+    /// there, with "Kopieren" at the pointer.
+    pub fn secondary_click(&mut self, x: f32, y: f32, now: f64) -> bool {
+        if self.on_list(x, y) {
+            let (at, inside) = (self.column_rect().0, self.in_column(x, y));
+            return self.dl_list.as_mut().is_some_and(|l| {
+                if inside {
+                    l.secondary_click(x - at.x, y - at.y, now)
+                } else {
+                    // Beside the column it only closes what is open over the list.
+                    l.close_front()
+                }
+            });
+        }
         self.pointer = Some((x, y));
         if self.text_menu.is_open() {
             self.text_menu.close();
@@ -6215,7 +4592,7 @@ impl SettingsScreen {
         }
         if !self.page.has_text()
             || self.ui.env().idiom != swiftly_ui::Idiom::Desktop
-            || y < forms::COLUMN_BODY_TOP
+            || !self.on_text(x, y)
         {
             return false;
         }
@@ -6261,7 +4638,7 @@ impl SettingsScreen {
         }
         let ui = &self.ui;
         let frame = |key: &str| ui.frame_of(key);
-        let took = y >= forms::COLUMN_BODY_TOP && self.log_mark.press(ui.cx(), &frame, (x, y), now);
+        let took = self.on_text(x, y) && self.log_mark.press(ui.cx(), &frame, (x, y), now);
         if took || self.log_mark.clear() {
             self.sync();
         }
@@ -6294,8 +4671,8 @@ impl SettingsScreen {
         let Some((x, y)) = self.log_mark.held() else {
             return;
         };
-        let bottom = self.ui.env().size.h;
-        let by = self.log_mark.pull(forms::COLUMN_BODY_TOP, bottom, now);
+        let (top, bottom) = self.text_band();
+        let by = self.log_mark.pull(top, bottom, now);
         if by == 0.0 {
             return;
         }
@@ -6432,13 +4809,23 @@ impl SettingsScreen {
         ]
         .iter()
         .any(|k| is(k));
+        if Area::ALL.iter().any(|a| is(a.key())) {
+            // Another area, or the chosen one again: its own page from the top.
+            self.restart = true;
+        }
         if is("back") {
             self.back(0.0);
         } else if is("place:close") {
             // The X of the profile place closes it whatever page its right column shows.
             self.closed = true;
-        } else if is("sheet.close") {
+        } else if is("sheet.close") || is(window::MENU_CLOSE) {
             self.go_back();
+        } else if is(&window::slider_key(window::SLIDER_ROW)) {
+            self.slide_to_pointer(true);
+        } else if is(window::LIST_EDIT) {
+            if let Some(l) = self.downloads_list() {
+                l.toggle_edit();
+            }
         } else if is("go:update") {
             match self.seen_update.clone() {
                 UpdateState::Available { version, .. } => self
@@ -6523,11 +4910,9 @@ impl SettingsScreen {
             self.dest = Some(Dest::Looks);
         } else if is("look:open") {
             // The Mac's `lookEntry`: a supporter (or a person with a picked-up gift look) opens the panel, anyone else the
-            // support sheet, which here is the support page.
+            // support window.
             if self.look_entry() == swiftly_support::LookProfileEntry::Current {
                 self.dest = Some(Dest::Looks);
-            } else if self.desktop {
-                self.open_support();
             } else {
                 self.dest = Some(Dest::Support);
             }
@@ -6771,9 +5156,10 @@ impl SettingsScreen {
                 let _ = self
                     .vm
                     .send(SettingsIntent::Context(Box::new(self.context.clone())));
-                if conn.connected {
-                    self.fields[2].clear();
-                }
+            }
+            // Signed in, also where the Swiftly Engine answered until then: the password was for this once.
+            if conn.connected && (!self.conn.connected || self.conn.by_engine != conn.by_engine) {
+                self.fields[2].clear();
             }
             self.conn = conn;
         }
@@ -6781,7 +5167,13 @@ impl SettingsScreen {
 
     /// Draws the downloaded titles over the empty right column. Returns whether they want another frame.
     fn list_frame(&mut self, list: &mut swiftly_render::DrawList, now: f64) -> bool {
-        let (x0, e) = self.column_rect();
+        let editing = self.dl_list.as_ref().and_then(|l| l.choosing());
+        if self.list_edit != editing {
+            self.list_edit = editing;
+            self.sync();
+            *list = self.ui.frame(now);
+        }
+        let (at, e) = self.column_rect();
         let size = (e.size.w, e.size.h, e.scale, e.reduce_motion);
         let Some(l) = self.dl_list.as_mut() else {
             return false;
@@ -6791,7 +5183,9 @@ impl SettingsScreen {
             l.set_env(e);
         }
         let (drawn, wants) = l.frame(now);
-        list.append_shifted(&drawn, x0);
+        let window = swiftly_ui::window_rows::window_rect(self.ui.env().size);
+        let radius = swiftly_ui::window_rows::metric::RADIUS;
+        list.append_into(&drawn, on_canvas(at), on_canvas(window), radius);
         wants
     }
 
@@ -6807,6 +5201,11 @@ impl SettingsScreen {
     crate::form_io!();
 }
 
+/// A rectangle of the layout as one of the drawing.
+pub(crate) fn on_canvas(r: swiftly_layout::Rect) -> swiftly_render::Rect {
+    swiftly_render::Rect::new(r.x, r.y, r.w, r.h)
+}
+
 impl forms::Embeds for SettingsScreen {
     fn embed_key(&mut self, key: swiftly_ui::NavKey, down: bool, now: f64) -> bool {
         // The question over the delete button owns the keys while it is open.
@@ -6818,7 +5217,7 @@ impl forms::Embeds for SettingsScreen {
             return true;
         }
         if !self.text_menu.is_open() {
-            return false;
+            return self.slider_key(key, down);
         }
         match self.text_menu.key(key, down, now) {
             crate::desk::PopKey::Pick(a) => {
@@ -6836,11 +5235,11 @@ impl forms::Embeds for SettingsScreen {
             return true;
         }
         if self.on_list(x, y) {
-            let (x0, inside) = (self.column_rect().0, self.in_column(x, y));
+            let (at, inside) = (self.column_rect().0, self.in_column(x, y));
             self.verw_grab = inside;
             if let Some(l) = self.dl_list.as_mut() {
                 if inside {
-                    l.touch_down(x - x0, y, now);
+                    l.touch_down(x - at.x, y - at.y, now);
                 } else {
                     // A press beside the column only closes the question over the list.
                     l.close_front();
@@ -6851,10 +5250,10 @@ impl forms::Embeds for SettingsScreen {
         if !self.on_verw(x, y) {
             return false;
         }
-        let x0 = self.verw_rect().0;
+        let at = self.column_rect().0;
         self.verw_grab = true;
         if let Some(v) = self.verw.as_mut() {
-            v.touch_down(x - x0, y, now);
+            v.touch_down(x - at.x, y - at.y, now);
         }
         true
     }
@@ -6866,14 +5265,14 @@ impl forms::Embeds for SettingsScreen {
         if !self.verw_grab {
             return false;
         }
-        let x0 = self.column_rect().0;
+        let at = self.column_rect().0;
         if let Some(l) = self.downloads_list() {
-            l.touch_move(x - x0, y, now);
+            l.touch_move(x - at.x, y - at.y, now);
             return true;
         }
-        let x0 = self.verw_rect().0;
+        let at = self.column_rect().0;
         if let Some(v) = self.verw.as_mut() {
-            v.touch_move(x - x0, y, now);
+            v.touch_move(x - at.x, y - at.y, now);
         }
         true
     }
@@ -6884,14 +5283,14 @@ impl forms::Embeds for SettingsScreen {
         if !std::mem::take(&mut self.verw_grab) {
             return false;
         }
-        let x0 = self.column_rect().0;
+        let at = self.column_rect().0;
         if let Some(l) = self.downloads_list() {
-            l.touch_up(x - x0, y, now);
+            l.touch_up(x - at.x, y - at.y, now);
             return true;
         }
-        let x0 = self.verw_rect().0;
+        let at = self.column_rect().0;
         if let Some(v) = self.verw.as_mut() {
-            v.touch_up(x - x0, y, now);
+            v.touch_up(x - at.x, y - at.y, now);
         }
         true
     }
@@ -6921,13 +5320,17 @@ impl forms::Embeds for SettingsScreen {
             return self.list_frame(list, now);
         }
         self.dl_list = None;
+        if self.list_edit.take().is_some() {
+            self.sync();
+            *list = self.ui.frame(now);
+        }
         if self.page != Page::Verwaltung {
             self.verw = None;
             self.verw_grab = false;
             self.verw_hot = false;
             return false;
         }
-        let (x0, e) = self.verw_rect();
+        let (at, e) = self.column_rect();
         let size = (e.size.w, e.size.h, e.scale, e.reduce_motion);
         let Some(v) = self.verw.as_mut() else {
             return false;
@@ -6937,7 +5340,9 @@ impl forms::Embeds for SettingsScreen {
             v.set_env(e);
         }
         let (drawn, wants) = v.frame(now);
-        list.append_shifted(&drawn, x0);
+        let window = swiftly_ui::window_rows::window_rect(self.ui.env().size);
+        let radius = swiftly_ui::window_rows::metric::RADIUS;
+        list.append_into(&drawn, on_canvas(at), on_canvas(window), radius);
         // The X of a page over the place closes the place, like the one under it.
         if v.take_place_close() {
             self.closed = true;
@@ -6961,7 +5366,10 @@ impl forms::Embeds for SettingsScreen {
                 && self.dl_list.as_ref().is_some_and(|l| l.wants_frame())
     }
     fn embed_env(&mut self, _env: &Env) {
-        // Laid out again with the next frame (`embed_frame` compares the size).
+        // An embedded page is laid out again with the next frame (`embed_frame` compares the size). A menu's button has moved.
+        if self.menu_open() {
+            self.choice = None;
+        }
     }
 }
 
@@ -6974,6 +5382,10 @@ mod tests {
 
     fn desktop() -> Env {
         Env::new(Sz::new(1280.0, 800.0), 2.0, Idiom::Desktop)
+    }
+    /// The page of the window in [`desktop`].
+    fn page() -> swiftly_layout::Rect {
+        swiftly_ui::window_rows::page_rect(desktop().size)
     }
     fn tap(s: &mut SettingsScreen, key: &str) {
         s.tapped(&Action::from(key));
@@ -7287,12 +5699,15 @@ mod tests {
             }],
         });
         let [x, _, w, _] = s.frame_of("admin:log:0").expect("the file");
-        let left = forms::place_list_width(&desktop()) + 0.5;
         assert!(
-            (x - (left + (1280.0 - left - 644.0) / 2.0)).abs() < 0.6 && w == 644.0,
-            "the reading column in the middle of the right column: {x} {w}"
+            (x - page().x - forms::PLACE_MARGIN).abs() < 0.6
+                && (w - page().w + 2.0 * forms::PLACE_MARGIN).abs() < 0.6,
+            "over the width of the window's page: {x} {w}"
         );
-        assert!(s.frame_of("go:management").is_some(), "the list stays");
+        assert!(
+            s.frame_of("trow:serverUndAbgleich").is_some(),
+            "the areas stay"
+        );
         assert!(s.frame_of("back").is_some() && s.frame_of("place:close").is_some());
         let text = (0..700)
             .map(|n| format!("Zeile {n}"))
@@ -7555,26 +5970,47 @@ mod tests {
         assert!(x + w <= 1268.5 && y + h <= 790.0, "{x} {y} {w} {h}");
     }
 
-    /// "Wiedergabe": a click on "Qualität" folds its list out under the row, a choice closes it. The picture
-    /// `settings_desktop_choice` names a row of another page and shows no open list.
+    /// "Wiedergabe": the button of "Qualität" opens its menu over the rows, which stay where they are; a choice, a click beside
+    /// it and Escape close it.
     #[test]
-    fn a_click_on_a_value_row_shows_its_open_list() {
+    fn a_menu_opens_at_its_button_and_moves_nothing() {
         let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), true);
         s.open_page("playback");
         let _ = s.frame(100.0);
         assert!(s.frame_of("pick.c.0").is_none(), "closed at first");
+        let next = s.frame_of("trow:tonSprache.row").expect("the next row");
         click_at_once(&mut s, "trow:quality", 200.0);
         let _ = s.frame(2000.0);
-        let row = s.frame_of("trow:quality").expect("the row");
-        let first = s.frame_of("pick.c.0").expect("the first entry");
-        let second = s.frame_of("pick.c.1").expect("the second entry");
-        assert!(first[1] >= row[1] + row[3] - 1.0, "{first:?} under {row:?}");
-        assert!(second[1] > first[1] && first[3] > 0.0);
-        let next = s.frame_of("trow:tonSprache").expect("the next row");
-        assert!(next[1] > second[1], "the rows below make room");
-        click_at_once(&mut s, "pick.c.0", 2100.0);
+        let button = s.frame_of("trow:quality").expect("the button");
+        let menu = s.frame_of("window.menu").expect("the menu");
+        assert!(
+            (menu[0] + menu[2] - button[0] - button[2]).abs() < 1.0,
+            "at the button's end: {menu:?} {button:?}"
+        );
+        assert!(menu[1] >= button[1] + button[3] || menu[1] + menu[3] <= button[1]);
+        assert!(s.frame_of("pick.c.1").expect("the second entry")[3] > 0.0);
+        assert_eq!(
+            s.frame_of("trow:tonSprache.row"),
+            Some(next),
+            "nothing moves"
+        );
+        click_at_once(&mut s, "pick.c.1", 2100.0);
         let _ = s.frame(4000.0);
         assert!(s.choice.is_none(), "a choice closes it");
+        click_at_once(&mut s, "trow:quality", 4100.0);
+        let _ = s.frame(5000.0);
+        // Beside the menu, on a switch of another row: it only closes.
+        let before = s.tree_pages();
+        let [x, y, _, h] = s.frame_of("trow:naechsteAuto").expect("a switch");
+        s.touch_down(x + 2.0, y + h / 2.0, 5100.0);
+        s.touch_up(x + 2.0, y + h / 2.0, 5160.0);
+        let _ = s.frame(6000.0);
+        assert!(s.choice.is_none() && s.is_open());
+        assert_eq!(s.tree_pages(), before, "the click changed nothing");
+        click_at_once(&mut s, "trow:quality", 6100.0);
+        let _ = s.frame(7000.0);
+        assert!(s.go_back(), "Escape closes the menu only");
+        assert!(s.choice.is_none() && s.page == Page::Playback && s.is_open());
     }
 
     /// A question the keyboard opened before any press has no spot to hang under: it stands in the middle, as on the Mac
@@ -7582,6 +6018,7 @@ mod tests {
     #[test]
     fn a_question_without_a_press_stands_in_the_middle() {
         let (mut s, _vm) = with_engine();
+        tap(&mut s, "go:download-settings");
         tap(&mut s, "trow:downloadsAn"); // on
         tap(&mut s, "trow:downloadsAn");
         assert!(s.vm.status().confirm.is_some(), "it asks first");
@@ -7600,29 +6037,35 @@ mod tests {
         assert!(y > ry + rh / 2.0, "and under it: {y}");
     }
 
-    /// The vertical gap between the bottom of row `a` and the top of row `b` (rows at the edge of two groups).
-    fn gap_between(s: &SettingsScreen, a: &str, b: &str) -> f32 {
-        let (fa, fb) = (s.frame_of(a).unwrap(), s.frame_of(b).unwrap());
-        fb[1] - (fa[1] + fa[3])
-    }
-
+    /// The groups of an area stand the same gap apart (`groupTop` 22 with the heading's line and its 8).
     #[test]
-    fn every_group_of_the_profile_sits_the_same_gap_below_the_one_above() {
-        let (s, _) = admin_screen(true);
-        // Mac `ProfileView`: the look card, "Funktionen", "Einstellungen"; every titled group sits one `groupTop` below the
-        // thing above (this test followed the Mac line: Funktionen now stands between the look card and Startseite).
-        let top = gap_between(&s, "look:open", "trow:downloadsAn");
-        // "Funktionen" now holds two rows (Downloads, Anfragen): its bottom edge is the Anfragen row's.
-        let last = if s.frame_of("feat:anfragen").is_some() {
-            "feat:anfragen"
-        } else {
-            "trow:downloadsAn"
+    fn every_group_of_an_area_sits_the_same_gap_below_the_one_above() {
+        let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), true);
+        tap(&mut s, "trow:wiedergabe");
+        let groups: Vec<_> = {
+            use swiftly_vm::settings_tree::PageId;
+            let pages = s.tree_pages();
+            let page = pages.into_iter().find(|p| p.id == PageId::Playback);
+            page.expect("the page").sections
         };
-        let low = gap_between(&s, last, "trow:startseite");
-        assert!(top > 0.0, "there is a gap under the look card");
+        let row = |s: &SettingsScreen, r: &swiftly_vm::settings_tree::Row| {
+            let own = format!("trow:{}", r.key);
+            s.frame_of(&format!("{own}.row"))
+                .or_else(|| s.frame_of(&own))
+        };
+        let mut gaps = Vec::new();
+        for pair in groups.windows(2) {
+            let (Some(a), Some(b)) = (pair[0].rows.last(), pair[1].rows.first()) else {
+                continue;
+            };
+            if let (Some(a), Some(b)) = (row(&s, a), row(&s, b)) {
+                gaps.push(b[1] - a[1] - a[3]);
+            }
+        }
+        assert!(gaps.len() >= 2, "{gaps:?}");
         assert!(
-            (top - low).abs() < 0.01,
-            "look card to Funktionen {top}, Funktionen to Einstellungen {low}"
+            gaps.iter().all(|g| (g - gaps[0]).abs() < 0.6 && *g > 40.0),
+            "{gaps:?}"
         );
     }
 
@@ -7630,6 +6073,7 @@ mod tests {
     fn the_profile_has_one_management_row_that_opens_the_first_section_with_a_tab_row() {
         let has = |s: &SettingsScreen, l: &str| s.a11y_nodes().iter().any(|n| n.label.contains(l));
         let (mut s, _) = admin_screen_with(true, true);
+        tap(&mut s, "trow:serverUndAbgleich");
         assert!(s.frame_of("go:management").is_some(), "the one row");
         assert!(
             s.frame_of("go:seerr-requests").is_none() && s.frame_of("go:seerr-admin").is_none(),
@@ -7658,24 +6102,15 @@ mod tests {
         assert!(s.frame_of("hub:tab:0").is_none());
     }
 
+    /// The way to the looks and the key stands once, under the accounts.
     #[test]
-    fn allgemein_has_no_second_support_row_and_the_profile_has_the_one() {
+    fn the_support_entry_stands_on_konto_alone() {
         let (mut s, _) = admin_screen(false);
-        // The Mac's profile has the support entry as the look card ("Swiftly..."), not as a row.
-        assert!(s.frame_of("look:open").is_some(), "the profile has it");
+        // Only where support can be shared; the key itself is always reached over the looks.
+        assert_eq!(s.frame_of("look:open").is_some(), cfg!(feature = "share"));
         s.open_page("general");
         let _ = s.frame(10.0);
-        assert!(s.frame_of("go:support").is_none(), "Allgemein has none");
-        // Changed with the Catalyst pass: the profile's list (with the look card) stays beside every
-        // page now, so the card is there once, and Allgemein itself adds no copy of it as a row.
-        assert_eq!(
-            s.a11y_nodes()
-                .iter()
-                .filter(|n| n.label.contains("Wähl deinen Look"))
-                .count(),
-            1,
-            "only the look card of the list, no row on Allgemein"
-        );
+        assert!(s.frame_of("go:support").is_none() && s.frame_of("look:open").is_none());
     }
 
     #[test]
@@ -7708,9 +6143,11 @@ mod tests {
                 .any(|n| n.label.contains(l) || reads(&n.children, l))
         }
         let has = |s: &SettingsScreen, l: &str| reads(&s.a11y_nodes(), l);
-        let (guest, _) = admin_screen(false);
+        let (mut guest, _) = admin_screen(false);
+        tap(&mut guest, "trow:serverUndAbgleich");
         assert!(!has(&guest, "Verwaltung"), "a guest sees no row");
         let (mut s, sent) = admin_screen(true);
+        tap(&mut s, "trow:serverUndAbgleich");
         assert!(has(&s, "Verwaltung"), "an administrator sees the row");
         tap(&mut s, "go:management");
         assert_eq!(s.page, Page::ServerAdmin);
@@ -7740,7 +6177,7 @@ mod tests {
     #[test]
     fn the_live_tv_switch_follows_the_server_and_the_switch() {
         let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), false);
-        s.open_page("presentation");
+        s.open_page("server");
         s.frame(0.0);
         assert!(
             s.frame_of("trow:liveAktiv").is_none(),
@@ -7813,8 +6250,9 @@ mod tests {
     #[test]
     fn the_desktop_own_rows_are_on_erweitert() {
         let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), true);
-        s.page = Page::Advanced;
+        s.open_page("server");
         let _ = s.frame(100.0);
+        tap(&mut s, "trow:erweitert");
         assert!(
             s.frame_of("trow:oberflaecheGroesse").is_some(),
             "interface size"
@@ -7838,7 +6276,7 @@ mod tests {
         assert!(s.frame_of("trow:oberflaecheGroesse").is_none(), "folded");
         tap(&mut s, "trow:erweitert");
         let size = s
-            .frame_of("trow:oberflaecheGroesse")
+            .frame_of("trow:oberflaecheGroesse.row")
             .expect("the row under Erweitert");
         let headers = s.frame_of("trow:eigeneHeader").expect("the Mac's row");
         assert!(size[1] > headers[1], "below the Mac's rows");
@@ -7862,12 +6300,13 @@ mod tests {
         let store = Mem(Arc::new(MemoryStore::new()));
         store.set("oberflaecheGroesse", Value::Int(115)).unwrap();
         let mut s = screen_over(store);
-        // High enough that the row and its list are in view without scrolling.
-        s.set_env(Env::new(Sz::new(1280.0, 1600.0), 1.0, Idiom::Desktop));
         s.page = Page::Settings;
         s.sync();
         let _ = s.frame(100.0);
         tap(&mut s, "trow:erweitert");
+        let _ = s.frame(1000.0);
+        bring(&mut s, "trow:oberflaecheGroesse", 1100.0);
+        s.clock(2000.0);
         let _ = s.frame(2000.0);
         s
     }
@@ -7879,6 +6318,29 @@ mod tests {
             .position(|p| *p == percent)
             .unwrap();
         format!("pick.c.{i}")
+    }
+
+    /// Turns the wheel over the page until `key` stands in the middle of what is seen of it.
+    fn bring(s: &mut SettingsScreen, key: &str, now: f64) {
+        bring_to(s, key, now, (0.5, 0.25));
+    }
+
+    /// Scrolls until the row stands at the share `at` of the page's height, `room` of it above or below.
+    fn bring_to(s: &mut SettingsScreen, key: &str, now: f64, (at_share, room): (f32, f32)) {
+        let page = swiftly_ui::window_rows::page_rect(s.ui.env().size);
+        let (x, middle) = (page.x + page.w / 2.0, page.y + page.h * at_share);
+        for step in 0..12 {
+            let [_, y, _, h] = s.frame_of(key).unwrap_or_else(|| panic!("{key} is shown"));
+            let off = y + h / 2.0 - middle;
+            if off.abs() < page.h * room {
+                break;
+            }
+            let at = now + f64::from(step) * 400.0;
+            let _ = s.wheel_scroll(x, middle, 0.0, off, at);
+            for frame in 1..=24 {
+                let _ = s.frame(at + f64::from(frame) * 16.0);
+            }
+        }
     }
 
     /// A whole click with no picture between moving, pressing and letting go.
@@ -7986,13 +6448,10 @@ mod tests {
         assert_eq!(s.page, Page::Tiles);
     }
 
-    /// F-323: the libraries page of the Mac: a symbol per kind (no gear), "Alle aus" in the heading above the card and not as a
-    /// row of it, the card as wide as the column.
+    /// F-323: the libraries page of the Mac: "Alle aus" in the heading above the card and not as a row of it, the card as wide as
+    /// the page.
     #[test]
-    fn the_libraries_page_has_a_symbol_per_kind_and_all_off_in_the_heading() {
-        assert_eq!(library_symbol("Filme"), "film-strip");
-        assert_eq!(library_symbol("Serien"), "television");
-        assert_eq!(library_symbol("Gemischt"), "stack");
+    fn the_libraries_page_has_all_off_in_the_heading() {
         let lib = |id: &str, name: &str, kind: &str| swiftly_model::Item {
             id: id.into(),
             name: name.into(),
@@ -8016,13 +6475,12 @@ mod tests {
         let all = at(&s, "trow:bibliothekenGruppe:movies");
         assert!(all[1] + all[3] <= first[1] + 1.0, "above the card");
         assert!(
-            (all[0] + all[2] - (first[0] + first[2])).abs() < 0.6,
+            (all[0] + all[2] - (first[0] + first[2])).abs() < 2.1,
             "at the card's trailing edge"
         );
-        assert!((second[1] - first[1] - 59.0).abs() < 0.6, "one row apart");
-        let env = desktop();
-        let column = env.size.w - forms::place_list_width(&env) - 0.5 - 2.0 * forms::PLACE_MARGIN;
-        assert!((first[2] - column).abs() < 1.0, "as wide as the column");
+        assert!((second[1] - first[1] - 45.0).abs() < 1.1, "one row apart");
+        let column = page().w - 2.0 * forms::PLACE_MARGIN;
+        assert!((first[2] - column).abs() < 1.0, "as wide as the page");
         // A tap switches the whole group; the last library that is on stays on.
         let off = |s: &SettingsScreen, id: &str| {
             s.tree_pages()
@@ -8275,14 +6733,12 @@ mod tests {
             "the field and the button stay where they are"
         );
         let mut c = screen_over(Mem(Arc::new(MemoryStore::new())));
-        c.open_support_from_start();
+        c.open_support();
         assert_eq!(c.page, Page::Support);
         let _ = c.frame(100.0);
-        assert!(c.frame_of("go:tiles").is_none(), "no profile beside it");
-        assert!(
-            !c.go_back(),
-            "Back from a page opened over Start leaves the screen"
-        );
+        assert!(c.go_back(), "one level back is Konto");
+        assert_eq!(c.page, Page::Profile);
+        assert!(!c.go_back(), "then the window closes");
     }
 
     #[test]
@@ -8391,6 +6847,48 @@ mod tests {
         assert!(matches!(s.give.seen.step, CodeStep::Done { .. }));
         tap(&mut s, "give.done");
         assert!(s.frame_of("give.dev.0").is_some());
+    }
+
+    #[cfg(feature = "share")]
+    #[test]
+    fn with_both_places_taken_only_the_chosen_device_leaves() {
+        use crate::share_give::{CodeStep, Device, ListStep};
+        let device = |id: &str| Device {
+            id: id.into(),
+            symbol: "laptop",
+            name: "Computer".into(),
+            since: "x".into(),
+            leaving: false,
+        };
+        let (mut s, state) = giving_screen();
+        tap(&mut s, "give.new");
+        s.type_text("ABCDEFGH");
+        assert!(s.frame_of("give.out.0").is_none());
+        {
+            let mut now = state.lock().unwrap();
+            now.list = ListStep::Shown(vec![device("a"), device("b")]);
+            now.step = CodeStep::Confirm {
+                symbol: "laptop",
+                line: "x".into(),
+                replaces: vec![device("a"), device("b")],
+            };
+        }
+        s.refresh_give();
+        // Nobody is chosen beforehand, and without a choice there is nothing to press.
+        assert_eq!(s.give.leaves, None);
+        tap(&mut s, "give.yes");
+        assert!(matches!(s.give.seen.step, CodeStep::Confirm { .. }));
+        tap(&mut s, "give.out.0");
+        tap(&mut s, "give.out.1");
+        assert_eq!(s.give.leaves.as_deref(), Some("b"));
+        tap(&mut s, "give.yes");
+        assert!(matches!(s.give.seen.step, CodeStep::Done { .. }));
+        assert_eq!(s.give.leaves, None);
+        let ListStep::Shown(left) = state.lock().unwrap().list.clone() else {
+            panic!("the list");
+        };
+        let ids: Vec<_> = left.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["scripted", "a"]);
     }
 
     #[cfg(feature = "share")]
@@ -8749,12 +7247,17 @@ mod tests {
             settle(s, now);
         }
         fn click(s: &mut SettingsScreen, key: &str, now: &mut f64) {
+            // The box and the strip stand over the page: no scrolling brings them, and the strip goes after four seconds.
+            if !key.starts_with("ask.") && key != "sub.undo" {
+                // The picture stands still over the rows: in the middle a row can lie behind it.
+                bring_to(s, key, *now, (0.8, 0.1));
+                *now += 5000.0;
+                settle(s, now);
+            }
             let [x, y, w, h] = s.frame_of(key).unwrap_or_else(|| panic!("{key} is drawn"));
             click_at(s, x + w / 2.0, y + h / 2.0, now);
         }
-        // Tall enough for every row without scrolling.
-        let env = Env::new(Sz::new(1280.0, 1100.0), 1.0, Idiom::Desktop);
-        let mut s = SettingsScreen::new(env, Cx::deterministic(), false);
+        let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), false);
         s.open_page("subtitles");
         let mut now = 0.0;
         settle(&mut s, &mut now);
@@ -8785,7 +7288,7 @@ mod tests {
                     let _ = s.nav_key(swiftly_ui::NavKey::Escape, false, now);
                     settle(&mut s, &mut now);
                 }
-                _ => click_at(&mut s, 5.0, 1000.0, &mut now),
+                _ => click_at(&mut s, 5.0, 700.0, &mut now),
             }
             assert!(!s.sheet_open(), "{way}: closed");
             for part in ["ask.k.0", "load-catcher"] {
@@ -8844,15 +7347,12 @@ mod tests {
             let f = s.ui.frame_of(k).unwrap_or_else(|| panic!("no row {k}"));
             f[0] + f[2]
         };
-        // "Reihe hinzufügen" is as wide as the card.
-        let card = end("home.add");
-        for k in ["home.sw.0", "home.sw.1", "trow:neuGetrennt"] {
-            let gap = card - end(k) + forms::mac::ROW_PAD_H;
-            assert!(
-                (gap - 50.0).abs() < 0.6,
-                "{k}: the switch ends {gap} from the edge"
-            );
-        }
+        // The handles stand behind them, at the same place in every row.
+        assert_eq!(end("home.sw.0"), end("home.sw.1"));
+        let card = page().max_x() - forms::PLACE_MARGIN;
+        let room = swiftly_ui::window_rows::metric::HANDLE;
+        let pad = swiftly_ui::window_rows::metric::ROW_PAD.0;
+        assert!((card - end("home.sw.0") - (room - pad)).abs() < 0.6);
     }
 
     /// A single long word as the first title ("Weiterschauen") once made its row hug its content, with the handle right
@@ -9150,8 +7650,8 @@ mod tests {
         let _ = s.frame(200.0);
         let [_, first, _, _] = s.frame_of("needs:a").unwrap();
         let [_, second, _, _] = s.frame_of("needs:b").unwrap();
-        let [_, card, _, _] = s.frame_of("col:account").unwrap();
-        assert!(first < second && second < card, "{first} {second} {card}");
+        let [_, add, _, _] = s.frame_of("go:account-add").unwrap();
+        assert!(first < second && second < add, "{first} {second} {add}");
         s.tapped(&Action::from("needs:b"));
         assert_eq!(s.take_dest(), Some(Dest::SignInAgain("b".into())));
     }
@@ -9189,18 +7689,16 @@ mod tests {
         assert!(s.page == Page::Profile && s.column == Column::Account);
     }
 
-    /// F-346: whatever a row of the right column opens stands in that column too. The list stays where it was scrolled to with its
-    /// row marked, the way back and the X stand where "Bibliotheken" (F-76) has them.
+    /// Whatever a row of an area opens stands in the window too: the areas stay, the way back stands at the page's left in the
+    /// head and the X where it was, the title beside the way back.
     #[test]
-    fn every_page_below_the_profile_opens_beside_the_list() {
-        let list = forms::place_list_width(&desktop());
+    fn every_page_below_an_area_opens_in_the_window() {
         let near = |a: f32, b: f32| (a - b).abs() < 0.6;
-        for page in [
+        for page_ in [
             Page::Libraries,
             Page::SubtitleLook,
             Page::Seerr,
             Page::Headers,
-            Page::Advanced,
             Page::Support,
             Page::ServerLogs,
             Page::Report,
@@ -9211,45 +7709,195 @@ mod tests {
             Page::AddGenre,
         ] {
             let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), true);
-            s.page = page.of_row();
+            s.page = window::above(page_).expect("a page over an area");
             let _ = s.frame(0.0);
-            let close = s.frame_of("place:close").expect("the place's X");
-            let still = swiftly_ui::Motion::Instant;
-            assert!(s.ui.scroll_key_with("place-list", 60.0, still, 10.0));
-            let at = s.ui.scroll_of("place-list").expect("the list").0;
-            assert!(at > 1.0, "{page:?}: the list scrolls");
-            if matches!(page, Page::AddRow | Page::AddGenre) {
-                s.open_add(page);
+            let close = s.frame_of("place:close").expect("the X");
+            if matches!(page_, Page::AddRow | Page::AddGenre) {
+                s.open_add(page_);
             } else {
-                s.page = page;
+                s.page = page_;
             }
             let _ = s.frame(100.0);
-            assert_eq!(s.page, page);
-            let row = s.frame_of("go:tiles").expect("the list stays");
-            assert!(row[0] + row[2] <= list, "{page:?}: {row:?}");
-            let now = s.ui.scroll_of("place-list").expect("the list").0;
-            assert!((now - at).abs() < 0.5, "{page:?}: {at} then {now}");
+            assert_eq!(s.page, page_);
+            for area in window::Area::ALL {
+                let row = s.frame_of(area.key()).expect("the areas stay");
+                assert!(row[0] + row[2] <= page().x, "{page_:?}: {row:?}");
+            }
             let back = s.frame_of("back").expect("the way back");
             assert!(
-                near(back[0], list + 0.5 + forms::PLACE_MARGIN)
-                    && near(back[1], forms::PLACE_CLOSE_TOP),
-                "{page:?}: {back:?}"
+                back[0] >= page().x && back[0] < page().x + forms::PLACE_MARGIN,
+                "{page_:?}: {back:?}"
             );
+            assert!(back[1] >= page().y && back[1] + back[3] <= page().y + forms::COLUMN_BODY_TOP);
             let x = s.frame_of("place:close").expect("the X");
             assert!(
                 near(x[0], close[0]) && near(x[1], close[1]),
-                "{page:?}: {x:?}"
+                "{page_:?}: {x:?}"
             );
-            // The title stands big at the left under the way back, not in the middle beside it.
-            let title = s.frame_of(forms::COLUMN_TITLE).expect("the title");
-            assert!(
-                near(title[0], back[0] - 2.0) && near(title[1], back[1] + back[3] + 2.0),
-                "{page:?}: {title:?} under {back:?}"
-            );
-            assert!(near(title[1] + title[3] + 18.0, forms::COLUMN_BODY_TOP));
+            assert!(back[0] + back[2] < x[0]);
             assert!(s.go_back());
-            assert_eq!(s.page, page.parent());
+            assert_eq!(Some(s.page), window::above(page_));
         }
+    }
+
+    /// X, a click beside the window and Escape on an area close it; Escape on a page over an area only leaves that page.
+    #[test]
+    fn the_window_closes_by_its_x_beside_it_and_by_escape_one_level_at_a_time() {
+        let open = || {
+            let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), true);
+            let _ = s.frame(0.0);
+            s
+        };
+        let click = |s: &mut SettingsScreen, x: f32, y: f32| {
+            s.touch_down(x, y, 100.0);
+            s.touch_up(x, y, 160.0);
+            let _ = s.frame(200.0);
+        };
+        let mut s = open();
+        let [x, y, w, h] = s.frame_of("place:close").expect("the X");
+        click(&mut s, x + w / 2.0, y + h / 2.0);
+        assert!(!s.is_open(), "the X");
+        let mut s = open();
+        let window = swiftly_ui::window_rows::window_rect(desktop().size);
+        click(&mut s, window.x + 100.0, window.y + window.h - 20.0);
+        click(&mut s, window.x + window.w - 6.0, window.y + window.h - 6.0);
+        assert!(s.is_open(), "a click in the window closes nothing");
+        click(&mut s, window.x - 10.0, window.y + 100.0);
+        assert!(!s.is_open(), "beside it");
+        // Menu, page, area, window.
+        let mut s = open();
+        tap(&mut s, "trow:wiedergabe");
+        tap(&mut s, "trow:utAussehen");
+        assert_eq!(s.page, Page::SubtitleLook);
+        tap(&mut s, "sub.style");
+        assert!(s.frame_of("window.menu").is_some());
+        assert!(
+            s.go_back() && s.page == Page::SubtitleLook,
+            "the menu first"
+        );
+        let _ = s.frame(300.0);
+        assert!(s.frame_of("window.menu").is_none());
+        assert!(s.go_back() && s.page == Page::Playback, "then the page");
+        s.back(400.0);
+        assert!(!s.is_open(), "then the window");
+    }
+
+    /// Every row the core gives an area stands in the window, with its own key.
+    #[test]
+    fn every_row_of_the_core_is_reached_in_the_window() {
+        use swiftly_vm::settings_tree::PageId;
+        let (mut s, _) = admin_screen_with(true, true);
+        s.set_live_offered(true);
+        s.updates_here = true;
+        let mut missing = Vec::new();
+        for (area, page_, id) in [
+            ("trow:wiedergabe", Page::Playback, PageId::Playback),
+            ("go:tiles", Page::Tiles, PageId::Tiles),
+            ("go:download-settings", Page::Downloads, PageId::Downloads),
+        ] {
+            tap(&mut s, area);
+            assert_eq!(s.page, page_);
+            let pages = s.tree_pages();
+            let page = pages.iter().find(|p| p.id == id).expect("the core's page");
+            for r in page.sections.iter().flat_map(|x| &x.rows) {
+                let own = format!("trow:{}", r.key);
+                let there = [
+                    own.clone(),
+                    format!("{own}.row"),
+                    window::slider_key(&r.key),
+                ]
+                .iter()
+                .any(|k| s.frame_of(k).is_some());
+                if !there {
+                    missing.push(own);
+                }
+            }
+        }
+        // The rows this app adds or keeps on another page than the core.
+        for (area, keys) in [
+            (
+                "col:account",
+                &["go:account-add", "go:server", "go:signout"][..],
+            ),
+            ("trow:startseite", &["home.add", "genre.add", "home.sw.0"]),
+            (
+                "go:tiles",
+                &[
+                    "look:change",
+                    "trow:sammlungenQuer",
+                    "slider:naechsteMaxTage",
+                ],
+            ),
+            ("go:download-settings", &["trow:downloadsAn"]),
+            (
+                "trow:serverUndAbgleich",
+                &[
+                    "trow:liveAktiv",
+                    "trow:swiftlyConnect",
+                    "feat:anfragen",
+                    "trow:discordAnzeigen",
+                    "trow:verbindungPruefen",
+                    "trow:seerr",
+                    "trow:einstellungenSync",
+                    "trow:erweitert",
+                    "go:management",
+                    "pictures:clear",
+                ],
+            ),
+            (
+                "col:help",
+                &[
+                    "go:report",
+                    "link:discord",
+                    "go:whats-new",
+                    "go:licenses",
+                    "go:update",
+                ],
+            ),
+        ] {
+            tap(&mut s, area);
+            for k in keys {
+                if s.frame_of(k).is_none() {
+                    missing.push((*k).to_owned());
+                }
+            }
+        }
+        // "Erweitert" folds open in its card.
+        tap(&mut s, "trow:serverUndAbgleich");
+        tap(&mut s, "trow:erweitert");
+        for k in [
+            "trow:eigeneHeader",
+            "trow:loeschenSperren",
+            "trow:oberflaecheGroesse",
+        ] {
+            if s.frame_of(k).is_none() {
+                missing.push(k.to_owned());
+            }
+        }
+        assert!(missing.is_empty(), "not in the window: {missing:?}");
+    }
+
+    /// The slider stores the step it is let go at, once, and the arrow keys move it by one.
+    #[test]
+    fn the_slider_stores_its_step() {
+        let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), true);
+        tap(&mut s, "go:tiles");
+        let key = window::slider_key(window::SLIDER_ROW);
+        let (at, values) = s.slider_steps(window::SLIDER_ROW).expect("the row");
+        let [x, y, w, h] = s.frame_of(&key).expect("the slider");
+        s.touch_down(x + 2.0, y + h / 2.0, 200.0);
+        s.touch_move(x + w - 1.0, y + h / 2.0, 220.0);
+        let _ = s.frame(230.0);
+        assert_eq!(
+            s.slider_steps(window::SLIDER_ROW).unwrap().0,
+            at,
+            "not yet stored"
+        );
+        s.touch_up(x + w - 1.0, y + h / 2.0, 260.0);
+        let _ = s.frame(300.0);
+        let last = values.len() - 1;
+        let stored = s.slider_steps(window::SLIDER_ROW).unwrap().0;
+        assert!(stored != at && stored >= last - 1, "{stored} of {last}");
     }
 
     /// The rows of the list work beside such a page: another page takes the column, a question of the place is drawn over both.
@@ -9267,8 +7915,7 @@ mod tests {
         assert!(s.frame_of("pick.o.0").is_some(), "the question is drawn");
     }
 
-    /// `SeerrSettingsView` beside the list: the form in one column of at most 420 in the middle of the right column, back on its
-    /// left and the X on its right.
+    /// `SeerrSettingsView` in the window: the form over the whole width of the page (`settingsWindow`).
     #[test]
     fn the_seerr_settings_stand_in_the_right_column() {
         let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), true);
@@ -9279,16 +7926,12 @@ mod tests {
             s.frame_of("trow:serverUndAbgleich").is_some(),
             "the profile list stays"
         );
-        let width = desktop().size.w;
-        let left = forms::place_list_width(&desktop()) + 0.5;
-        let [back, _, _, _] = s.frame_of("back").unwrap();
-        assert!((back - left - forms::PLACE_MARGIN).abs() < 1.0, "{back}");
         let [x, _, w, _] = s.frame_of("seerr.f0").unwrap();
         assert!(
-            (x + w / 2.0 - (left + width) / 2.0).abs() < 1.0,
-            "{x} + {w} is not the middle of {left} to {width}"
+            (x - page().x - forms::PLACE_MARGIN).abs() < 1.0
+                && (w - page().w + 2.0 * forms::PLACE_MARGIN).abs() < 1.0,
+            "over the width of the page: {x} {w}"
         );
-        assert!(w <= swiftly_design::tokens_generated::desktop::SIZE_FORM_WIDTH);
     }
 
     #[test]
@@ -9300,8 +7943,12 @@ mod tests {
         assert!(s.frame_of("trow:serverUndAbgleich").is_some());
         let [back_x, back_y, back_w, _] = s.frame_of("back").unwrap();
         let [close_x, close_y, _, _] = s.frame_of("place:close").unwrap();
-        assert_eq!(back_w, 40.0);
-        assert!((back_y - close_y).abs() <= 0.5);
+        let [_, _, _, back_h] = s.frame_of("back").unwrap();
+        let [_, _, _, close_h] = s.frame_of("place:close").unwrap();
+        assert!(
+            (back_y + back_h / 2.0 - close_y - close_h / 2.0).abs() <= 0.6,
+            "on one line"
+        );
         assert!(back_x + back_w + forms::PLACE_MARGIN < close_x);
 
         tap(&mut s, "back");
@@ -9376,6 +8023,143 @@ mod tests {
         fn set_mode(&self, mode: swiftly_seerr::SeerrMode) {
             self.0.set_mode(mode);
         }
+    }
+
+    /// A Swiftly Engine that answers the requests itself until somebody signs in to a Seerr of their own.
+    #[derive(Default)]
+    struct AtEngine(ScriptedSeerr, std::cell::Cell<bool>);
+
+    impl SeerrLink for AtEngine {
+        fn state(&self) -> SeerrConn {
+            let own = self.0.state();
+            if own.connected {
+                return own;
+            }
+            SeerrConn {
+                connected: true,
+                by_engine: true,
+                address: "https://media.example.de".into(),
+                ..own
+            }
+        }
+        fn sign_in(
+            &self,
+            way: swiftly_seerr::SignInMethod,
+            address: &str,
+            name: &str,
+            password: &str,
+            headers: Vec<(String, String)>,
+        ) {
+            self.0.sign_in(way, address, name, password, headers);
+        }
+        fn edit_address(&self) {
+            self.0.edit_address();
+            self.1.set(true);
+        }
+        fn disconnect(&self) {
+            self.0.disconnect();
+            self.1.set(false);
+        }
+        fn open(&self, _: swiftly_seerr::SeerrMode) {
+            self.1.set(false);
+        }
+        fn status(&self) -> Option<crate::seerr_link::SeerrStatus> {
+            let changing = self.1.get() && !self.0.state().connected;
+            self.0
+                .status()
+                .map(|s| crate::seerr_link::SeerrStatus { changing, ..s })
+        }
+        fn mode(&self) -> swiftly_seerr::SeerrMode {
+            self.0.mode()
+        }
+        fn set_mode(&self, mode: swiftly_seerr::SeerrMode) {
+            self.0.set_mode(mode);
+        }
+    }
+
+    /// Where the Swiftly Engine answers the requests itself there is no connection to end: "Adresse ändern" stands there and opens
+    /// the form. Left again or refused, the Engine goes on; a sign-in takes over and can be disconnected, back to the Engine.
+    /// Red, both in `crates/swiftly-desktop/src/settings_pages.rs`: `perl -pi -e 's/= if v\.conn\.by_engine/= if false/'` (the row),
+    /// `perl -pi -e 's/ && !st\.changing//'` (the form).
+    #[test]
+    fn next_to_the_engine_a_seerr_of_ones_own_can_be_entered() {
+        let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), true)
+            .with_seerr(Box::new(AtEngine::default()));
+        let engine = |s: &mut SettingsScreen| {
+            let _ = s.frame(100.0);
+            assert!(s.conn.connected && s.conn.by_engine);
+            for key in ["seerr.addr", "seerr.edit", "seerr.arrival"] {
+                assert!(s.frame_of(key).is_some(), "{key}");
+            }
+            assert!(s.frame_of("seerr.off").is_none());
+            assert!(s.frame_of("seerr.f0").is_none());
+        };
+        tap(&mut s, "row:seerr");
+        tap(&mut s, "seerr.mode.1");
+        engine(&mut s);
+
+        // The form, and away from it again without a word.
+        tap(&mut s, "seerr.edit");
+        assert!(s.frame_of("seerr.f0").is_some() && s.frame_of("seerr.addr").is_none());
+        assert!(s.conn.connected && s.conn.by_engine);
+        tap(&mut s, "seerr.mode.0");
+        tap(&mut s, "seerr.mode.1");
+        engine(&mut s);
+
+        // Refused: the form stays with its sentence, the Engine goes on.
+        tap(&mut s, "seerr.edit");
+        tap(&mut s, "seerr.f0");
+        s.type_text("seerr.example.de");
+        tap(&mut s, "seerr.f2");
+        s.type_text("falsch");
+        s.submit();
+        let _ = s.frame(100.0);
+        assert!(s.conn.error.is_some() && s.conn.by_engine);
+        assert!(s.frame_of("seerr.f0").is_some());
+
+        // Taken: its own address, its own "Verbindung trennen", and nothing left of the password.
+        s.type_text("er");
+        s.submit();
+        let _ = s.frame(100.0);
+        assert!(s.conn.connected && !s.conn.by_engine);
+        assert_eq!(s.conn.address, "https://seerr.example.de");
+        assert!(s.frame_of("seerr.off").is_some() && s.frame_of("seerr.edit").is_none());
+        assert!(s.fields[2].is_empty());
+
+        // The automatic mode ends it as well (F-589); there the Engine itself has nothing to end.
+        tap(&mut s, "seerr.mode.0");
+        assert!(s.frame_of("seerr.off").is_some() && s.frame_of("seerr.arrival").is_none());
+        tap(&mut s, "seerr.off");
+        let _ = s.frame(100.0);
+        assert!(s.conn.connected && s.conn.by_engine);
+        for key in ["seerr.addr", "seerr.off", "seerr.edit"] {
+            assert!(s.frame_of(key).is_none(), "{key}");
+        }
+        tap(&mut s, "seerr.mode.1");
+        engine(&mut s);
+    }
+
+    /// F-589. Whoever is signed in can disconnect in the automatic mode too, with the same rows as in the manual one.
+    /// Red: `perl -pi -e 's/ \|\| v\.conn\.connected && !v\.conn\.by_engine//' crates/swiftly-desktop/src/settings_pages.rs`.
+    #[test]
+    fn the_automatic_mode_can_be_disconnected() {
+        let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), true)
+            .with_seerr(Box::new(ScriptedSeerr::default()));
+        tap(&mut s, "row:seerr");
+        assert!(s.frame_of("seerr.off").is_none(), "nothing to end yet");
+        tap(&mut s, "seerr.mode.1");
+        for (i, text) in ["seerr.example.de", "paul", "geheim"].iter().enumerate() {
+            tap(&mut s, &format!("seerr.f{i}"));
+            s.type_text(text);
+        }
+        tap(&mut s, "seerr.go");
+        assert!(s.conn.connected, "{:?}", s.conn);
+        tap(&mut s, "seerr.mode.0");
+        assert!(s.frame_of("seerr.addr").is_some() && s.frame_of("seerr.off").is_some());
+        tap(&mut s, "seerr.off");
+        let _ = s.frame(100.0);
+        assert!(!s.conn.connected);
+        assert!(s.frame_of("seerr.off").is_none());
     }
 
     /// `SeerrSettingsView.formSheet`: the way is chosen, the fields follow it, and a set up address is a line that
@@ -9534,13 +8318,13 @@ mod tests {
         let base = still(&mut s, 100.0);
         let mut lit = false;
         for y in (120..420).step_by(12) {
-            s.pointer_move(200.0, y as f32, 600.0);
+            s.pointer_move(page().x - 100.0, y as f32, 600.0);
             if base.diff(&still(&mut s, 700.0)).0 > 0 {
                 lit = true;
                 break;
             }
         }
-        assert!(lit, "hovering a row draws its surface");
+        assert!(lit, "hovering an area draws its surface");
         s.pointer_leave(1500.0);
         assert_eq!(
             base.diff(&still(&mut s, 1600.0)).0,
@@ -9599,14 +8383,17 @@ mod tests {
         s.page = Page::Profile;
         s.set_live_offered(true);
         s.frame(100.0);
-        assert!(s.frame_of("go:download-settings").is_none());
+        // The area is always there; switched off it holds the switch alone.
+        tap(&mut s, "go:download-settings");
+        assert_eq!(s.page, Page::Downloads);
+        assert!(s.frame_of("trow:nurUeberWLAN").is_none());
         assert!(s.frame_of("go:downloads").is_none());
         tap(&mut s, "trow:downloadsAn");
-        assert!(s.frame_of("go:download-settings").is_some());
+        assert!(s.frame_of("trow:nurUeberWLAN").is_some());
         assert!(s.frame_of("go:downloads").is_some());
         tap(&mut s, "go:downloads");
         assert_eq!(s.take_dest(), Some(Dest::Downloads));
-        assert_eq!(s.page, Page::DownloadsList, "the row is marked at once");
+        assert_eq!(s.page, Page::DownloadsList, "the list opens at once");
         tap(&mut s, "go:download-settings");
         assert_eq!(s.take_dest(), None);
         assert_eq!(s.page, Page::Downloads);
@@ -9614,16 +8401,47 @@ mod tests {
         let before = vm.storage().only_over_wlan;
         tap(&mut s, "trow:nurUeberWLAN");
         assert_ne!(vm.storage().only_over_wlan, before);
-        // `ProfileView.downloadsRow` (`liveTvOn || wide`): the wide page keeps the row without Live TV.
+        // Without Live TV the list stays reachable.
+        tap(&mut s, "trow:serverUndAbgleich");
         tap(&mut s, "trow:liveAktiv");
+        tap(&mut s, "go:download-settings");
         assert!(s.frame_of("go:downloads").is_some());
-        assert!(s.frame_of("go:download-settings").is_some());
         tap(&mut s, "trow:downloadsAn");
         assert_eq!(s.page, Page::Downloads);
+        assert!(s.frame_of("go:downloads").is_some(), "it asks first");
         tap(&mut s, "pick.k.0");
-        assert_eq!(s.page, Page::Profile);
-        assert!(s.column == Column::Account);
-        assert!(s.frame_of("go:download-settings").is_none());
+        assert_eq!(s.page, Page::Downloads, "the switch stays in view");
+        assert!(s.frame_of("trow:downloadsAn").is_some());
+        assert!(s.frame_of("trow:nurUeberWLAN").is_none());
+        assert!(s.frame_of("go:downloads").is_none());
+    }
+
+    /// F-596: the downloaded titles beside the profile take the right click as the page of their own does.
+    #[test]
+    fn a_right_click_reaches_the_downloaded_titles_beside_the_profile() {
+        use crate::downloads_screen::{DownloadsScreen, Scenario};
+        let (mut s, _) = with_engine();
+        tap(&mut s, "trow:downloadsAn"); // Downloads is off until enabled, and its column with it
+        s.set_downloads_list(DownloadsScreen::new(
+            desktop(),
+            Cx::deterministic(),
+            Scenario::Mixed,
+        ));
+        for i in 0..10 {
+            let _ = s.frame(200.0 + 16.0 * f64::from(i));
+        }
+        let x0 = s.column_rect().0;
+        let list = s.downloads_list().expect("the list");
+        let nodes = list.a11y_nodes();
+        let mut all = nodes.iter().flat_map(|n| n.walk());
+        let row = all.find(|n| n.label == "Stille Wasser").expect("a film");
+        let [x, y, w, h] = row.bounds.expect("its place");
+        let (x, y) = (x0.x + x + w / 2.0, x0.y + y + h / 2.0);
+        assert!(s.secondary_click(x, y, 500.0));
+        assert!(s.downloads_list().is_some_and(|l| l.sheet_open()));
+        // A right click beside the column closes the menu.
+        assert!(s.secondary_click(4.0, y, 520.0));
+        assert!(s.downloads_list().is_some_and(|l| !l.sheet_open()));
     }
 
     #[test]
