@@ -285,4 +285,4 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 - Apps for Samsung Tizen and LG webOS.
 - Trakt.
 - Music playback inside the player.
-- Subscriptions, accounts with us and telemetry: never.
+- Accounts with us and tracking: never.
