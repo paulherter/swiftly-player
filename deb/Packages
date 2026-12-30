@@ -1,19 +1,17 @@
 Package: swiftly-jellyfin
-Version: 1.0.9-2
+Version: 1.2.0
 Architecture: amd64
-Maintainer: Paul Herter <accounts@paulherter.de>
-Installed-Size: 64904
-Depends: libgtk-4-1 (>= 4.14), libvlc5 | libvlc-bin, vlc-plugin-base, libc6 (>= 2.39)
-Filename: ./swiftly-jellyfin_1.0.9-2_amd64.deb
-Size: 19554330
-MD5sum: dd10c3ba9c0a43f3b83920c026d74ddb
-SHA1: e76130fe8d8fad789674e32aad0ea65c543c4f4c
-SHA256: 0ddda56f0fbc26d395e3bebeb489599d97bbfe5ab458dcebcc05f1f9846fd636
+Maintainer: Paul Herter <kontakt@paulherter.de>
+Installed-Size: 38348
+Depends: libmpv2 | libmpv1, libc6 (>= 2.35), ca-certificates, libfontconfig1, libfreetype6, libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libwayland-client0, libvulkan1 | libgl1-mesa-dri
+Provides: swiftly-player
+Filename: ./swiftly-jellyfin_1.2.0_amd64.deb
+Size: 12362036
+MD5sum: f193fe29f770307ccf047c521293e1a6
+SHA1: 016ad29248fe5e0d17810ccab0e293edfe773425
+SHA256: 89ab8f0bdafc2d331870212fa0988bb02587891cc89c580770667e7872347a97
 Section: video
 Priority: optional
-Homepage: https://github.com/paulherter/swiftly-player
-Description: Jellyfin client that never transcodes
- Swiftly plays everything on your Jellyfin server as Direct Play or Direct
- Stream. The server never re-encodes, so the picture stays untouched and the
- machine stays quiet.
+Description: Swiftly Player, Jellyfin client
+ Plays movies and shows from your own Jellyfin server without transcoding.
 
