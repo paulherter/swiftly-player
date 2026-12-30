@@ -83,7 +83,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-119 | feature | idea |  | all devices | Get a notification when a request is ready |  | rocoooking |
 | SP-082 | feature | idea |  | all devices | Lock a profile with a PIN |  | the team |
 | SP-216 | feature | idea |  | all devices | Pick between 1080p and 4K when a film is there twice |  | ponchofreedo |
-| SP-235 | feature | idea |  | all devices | A place of their own for collections | In the menu, in search and on Home. | ponchofreedo, 2i60p, @JamesTweak |
+| SP-235 | feature | idea |  | all devices | A place of their own for collections | Easy to find on every device, without filling the menu. | ponchofreedo, 2i60p, @JamesTweak |
 | SP-127 | feature | idea |  | all devices | Sync what you’ve watched to AniList |  | @whereareiam |
 | SP-053 | feature | idea |  | Linux | Install it from the AUR on Arch and CachyOS |  | the team, bybrooklyn |
 | SP-046 | feature | idea |  | Apple TV, Android TV | Quiet theme music on series pages |  | the team |
