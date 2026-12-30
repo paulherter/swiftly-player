@@ -23,10 +23,12 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SP-175 | bug | building |  | Android, Android TV | Voices are hard to hear with 5.1 sound on headphones | There’s a new mix in 1.2.0. Tell us how it sounds. | @malte9799, sosjaosh223823, blissinterface, ponchofreedo |
+| SP-103 | bug | building |  | Android | The picture flickers when you change pages | There’s a change in 1.2.0. Tell us if it still flickers. | @GamarraDiazOscar |
 | SP-254 | bug | building | 1.2.1 | all devices | The Collections library shows no row on Home | There is a pull request for it. | @JamesTweak |
 | SP-096 | bug | building |  | Apple TV | The sound starts before the picture | When the TV changes its frame rate. We’re still on it. | @whereareiam |
 | SP-063 | bug | building |  | Android, Android TV | Some audio tracks are missing from the menu | Built, but not confirmed yet. | @andrey-lysikov, @Oxulyss |
-| SP-153 | feature | building |  | Mac | Double-click the title bar to zoom or minimize the window | A first version didn’t work well. We’re still on it. | @vincelegithub |
+| SP-153 | feature | building |  | Mac | Double-click the title bar to zoom or minimize the window | It’s in 1.2.0. Tell us whether it works for you. | @vincelegithub |
 | SP-097 | bug | building |  | all devices | No picture or sound after a pause with the screen off | Built, but not confirmed yet. | bybrooklyn |
 | SP-005 | bug | building |  | Android, Android TV | Subtitles look too thin | A new outline is in 1.2.0. We’re waiting for feedback. | @kalzEOS |
 | SP-099 | bug | building |  | Windows | Seerr sign-in and Requests don’t work | Built, but not confirmed yet. | rocoooking |
@@ -63,10 +65,8 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-011 | bug | planned |  | Android TV | The app crashes when you open a very long series | Happens on TVs with little memory. | @yaead777-jpg, __veyro__ |
 | SP-093 | change | planned |  | all devices | The same words on every device, in your language |  | the team, @augustinpasq, kadn., rocoooking |
 | SP-109 | bug | planned |  | Android TV | A downloaded movie doesn’t play smoothly | The quality label was wrong too. | rocoooking |
-| SP-103 | bug | planned |  | Android | The picture flickers when you change pages |  | @GamarraDiazOscar |
 | SP-030 | change | planned |  | iPhone | Tidier corners when you pick a season |  | the team |
 | SP-150 | bug | planned |  | Mac | Scrolling and typing in the search don’t feel smooth | The Live TV guide is already better. | the team |
-| SP-175 | bug | planned |  | Android, Android TV | Voices are hard to hear with 5.1 sound on headphones |  | @malte9799, sosjaosh223823, blissinterface, ponchofreedo |
 | SP-184 | change | planned |  | Windows, Linux | Seerr sign-in stays inside the profile |  | the team |
 | SP-188 | bug | planned |  | all devices | Some words ignore the app language |  | the team |
 | SP-213 | bug | planned |  | Linux | apt, dnf and pacman still install 1.0.9 |  | the team |
