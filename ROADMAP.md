@@ -47,6 +47,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-025 | feature | building |  | all devices | A series remembers your audio and subtitles everywhere | Built, but not confirmed yet. | the team |
 | SP-121 | feature | building |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
 | SP-207 | bug | building |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
+| SP-281 | bug | planned | 1.2.1 | Mac | Back and Share turn white under the pointer | The back arrow also moves to the middle of its circle. | the team |
 | SP-277 | bug | planned | 1.2.1 | Linux | The filters in Requests highlight the wrong one | An empty filter can show up, too. | ponchofreedo |
 | SP-276 | bug | planned | 1.2.1 | Linux | The language filter in Series stays empty | It only shows three dots. | ponchofreedo |
 | SP-275 | feature | planned | 1.2.1 | iPad, Mac, Android, Windows, Linux | Your libraries in the sidebar | On tablets and computers: a Libraries entry that folds open. You turn it on if you want it. | the team |
