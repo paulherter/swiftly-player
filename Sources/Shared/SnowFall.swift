@@ -17,7 +17,7 @@ import AppKit
 // **All numbers (size, amount, speed, depth, blur) live in `design/tokens/snow.json`**, generated into
 // `SnowRecipe` (`Werkzeuge/gen-snow-recipe.py`); this file has none of its own.
 //
-// **How it is drawn** (Rust-Pool/abn9-schnee-belege/REZEPT.md): every flake is a small layer whose fall and sideways
+// **How it is drawn**: every flake is a small layer whose fall and sideways
 // way are Core Animation animations computed once from the shared field (`SnowField`, the same as desktop and
 // Android). They run in the render server, at the display's own rate, whatever the main thread is doing (a page
 // loading, Live TV's guide, a sheet opening). Until 21.12. every page drew its flakes itself in a `TimelineView` +

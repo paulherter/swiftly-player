@@ -104,7 +104,7 @@ struct SubtitleLookView: View {
             }
             .padding(.bottom, (SwiftlyTokens.Spacing.xl * 3 + SwiftlyTokens.Spacing.sm))
         }
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
         // The ground runs out under the picture: no line, no glass (spec section 2).
         .overlay(alignment: .top) {
             LinearGradient(colors: [ground, ground.opacity(0)], startPoint: .top, endPoint: .bottom)

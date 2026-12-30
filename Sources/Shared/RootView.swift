@@ -173,6 +173,9 @@ struct RootView: View {
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
         #if targetEnvironment(macCatalyst)
+        // Pages and sheets that say nothing about their bars: with a mouse the Mac would draw them all the time. A long menu
+        // still asks for its own (`MenuBox`).
+        .swiftlyNoScrollBars()
         .onGeometryChange(for: WindowShape.self) {
             WindowShape(portrait: $0.size.height > $0.size.width, broad: $0.size.width >= Theme.landscapeHeaderOffWidth)
         } action: { windowShape = $0 }
@@ -336,7 +339,7 @@ struct LoginView: View {
                 }
                 
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
         }
         .padding(.top, SwiftlyTokens.Spacing.xl)
     }

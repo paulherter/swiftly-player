@@ -59,6 +59,8 @@ internal class PlayerMenuSession {
     var subtitleSelected by mutableIntStateOf(-1)
     /** Has the player reported its tracks yet? Until then the track menu says they are loading; after that it never does. */
     var tracksArrived: () -> Boolean = { false }
+    /** Is the picture there? The tracks come with it: a list still empty soon after is a film without sound. */
+    var pictureShown: () -> Boolean = { false }
     /** Each opening button's frame in the window (only a box hangs from one: the season list). */
     val anchors = mutableStateMapOf<MenuKind, Rect>()
     /** Android TV: an inner step of the open sheet that Back answers first (the settings sheet's choices return to their row). */

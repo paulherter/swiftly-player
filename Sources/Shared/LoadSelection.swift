@@ -99,7 +99,7 @@ struct LoadSelection: View {
                 // the button still stays in thumb reach. The Mac panel hangs off the series
                 // button and has no such room.
                 .frame(height: min(max(contentHeight, 58), 440))
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
 
                 footer
             }

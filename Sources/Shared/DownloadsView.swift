@@ -628,7 +628,7 @@ struct DownloadsView: View {
             // cut off.
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
         .animation(Theme.reveal, value: management.entries.count)
     }
 

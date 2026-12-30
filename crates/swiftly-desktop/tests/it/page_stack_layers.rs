@@ -1,7 +1,7 @@
 //! The page below stays drawn while a page is pushed or popped, at every depth (the Mac's navigation stack): a cast
 //! tile on a title page pushes the person page over the title page, not over the tab; the account pages are pushed over
-//! the profile page, and back leads to it, not to the tab. No page travels: it stands whole when it comes and fades out where
-//! it stands (`ZoomTransition.swift` `SwiftlyMacPush`).
+//! the profile page, and back leads to it, not to the tab. No page travels: it stands whole when it comes, and when it goes
+//! it is gone at once and the page below fades in (`ZoomTransition.swift` `SwiftlyMacPush`).
 #![allow(clippy::unwrap_used)]
 
 use swiftly_desktop::suite::Suite;
@@ -105,8 +105,8 @@ fn assert_stands(
     }
 }
 
-/// While a page leaves, what it uncovers shows the page below, never the tab. The page fades as a whole, so only the last
-/// frames, where the page below is (nearly) at rest, are compared with its resting picture.
+/// While a page leaves, what it uncovers shows the page below, never the tab. It fades in as a whole, so only the last
+/// frames, where it is at rest, are compared with its resting picture.
 fn assert_below(
     frames: &[RgbaImage],
     front: &RgbaImage,

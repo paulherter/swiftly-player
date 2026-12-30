@@ -462,7 +462,7 @@ private struct SwiftlyRowMenuLayer: View {
             ScrollView {
                 VStack(spacing: 0) { ForEach(menu.choices) { row($0).id($0.id) } }
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .scrollBounceBehavior(.basedOnSize)
             .onChange(of: menu.isOpen) { _, now in
                 if now, let chosen = menu.choices.first(where: \.selected) { list.scrollTo(chosen.id, anchor: .center) }

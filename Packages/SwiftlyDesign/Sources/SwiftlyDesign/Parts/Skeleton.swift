@@ -356,7 +356,7 @@ public struct SwiftlySkeletonGrid: View {
                 }
             }
         }
-        .scrollDisabled(true).scrollIndicators(.hidden)
+        .scrollDisabled(true).swiftlyNoScrollBars()
         .accessibilityElement()
         .accessibilityLabel(label)
     }

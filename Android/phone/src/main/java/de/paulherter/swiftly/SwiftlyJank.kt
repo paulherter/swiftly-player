@@ -12,7 +12,7 @@ import androidx.metrics.performance.JankStats
 import androidx.metrics.performance.PerformanceMetricsState
 
 /**
- * **Jank per screen** (`Design-Arbeit/android-1zu1/effekte/05-messung.md`). Every resumed activity gets a [JankStats] on its window; each
+ * **Jank per screen**. Every resumed activity gets a [JankStats] on its window; each
  * frame lands in the bucket of the screen that is open ([JankScreen]). A summary line per screen goes to logcat under the tag `Swiftly`
  * when the screen changes or the app pauses: `jank screen=Start frames=412 janky=9 (2.2%) p50=5.1ms p99=19.4ms refresh=120Hz`.
  * A frame counts as janky when it takes longer than 1.5 refresh intervals (stricter than the library's 2x; `jankHeuristicMultiplier`).

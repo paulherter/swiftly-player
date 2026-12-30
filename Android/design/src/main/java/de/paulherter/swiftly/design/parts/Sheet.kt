@@ -28,6 +28,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -84,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.LocalReduceMotion
 import de.paulherter.swiftly.design.LocalSwiftlyHaptics
 import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.SwiftlyVisibility
 import de.paulherter.swiftly.design.animateAlphaAsState
@@ -115,6 +117,9 @@ enum class SwiftlySheetMode {
  * `BackHandler` here (`androidx.activity.compose`); the default does nothing.
  */
 val LocalSwiftlyBackHandler = staticCompositionLocalOf<@Composable (enabled: Boolean, onBack: () -> Unit) -> Unit> { { _, _ -> } }
+
+/** The upright tablet's sheet around the support page: the page says how many dp of it do not fit, the sheet grows by them. `null` elsewhere. */
+internal val LocalSwiftlySheetGrow = staticCompositionLocalOf<((Float) -> Unit)?> { null }
 
 /** What follows the app: the typeface, the icons, the warning colour and the words of the fixed labels. The rest is tokens. */
 data class SwiftlySheetLook(
@@ -345,6 +350,9 @@ object SwiftlySheetPhysics {
         return (momentum / leg).coerceIn(-limit, limit) * leg
     }
 
+    /** Until the card rises it is not to be seen: on its first frame its height is not known yet, so a tall one stands inside the screen. */
+    fun alpha(risen: Boolean, reduce: Boolean, fade: Float): Float = if (risen || reduce) fade else 0f
+
 }
 
 // MARK: The carrier
@@ -354,7 +362,8 @@ object SwiftlySheetPhysics {
  * sheet on the desktop, a panel on the TV. `opened` is the only state; the slide-up and the scrim belong here, never at the call
  * site. [onGone] is called once the closing card has left the screen (the end of its own animation). Only the phone's card reports it.
  * [large]: the card always takes the full height below the status bar, on the page's ground instead of glass, and the content fills
- * it. [scrollsContent] `false`: the content pins rows below a scroll area of its own; it gets the free height as its limit.
+ * it; [window]: where the page has room for that size and a margin, the large card is a window of that size in the middle instead
+ * (iOS `presentationSizing(.fitted)`). [scrollsContent] `false`: the content pins rows below a scroll area of its own; it gets the free height as its limit.
  */
 @Composable
 fun SwiftlySheetCarrier(
@@ -366,6 +375,7 @@ fun SwiftlySheetCarrier(
     onGone: (() -> Unit)? = null,
     large: Boolean = false,
     scrollsContent: Boolean = true,
+    window: Size? = null,
     sheetContent: @Composable ColumnScope.() -> Unit,
 ) {
     val look = LocalSwiftlySheetLook.current
@@ -373,7 +383,7 @@ fun SwiftlySheetCarrier(
         when (SwiftlyDevice.current) {
             SwiftlyDevice.Desktop -> PanelSheet(opened, onOpenedChange, modifier, SwiftlyPartsTheme.sheetWidthMac, false, sheetContent)
             SwiftlyDevice.Tv -> PanelSheet(opened, onOpenedChange, modifier, SwiftlyPartsTheme.sheetWidthTV, true, sheetContent)
-            else -> CardFromBelow(opened, onOpenedChange, modifier, dimmed, light, onGone, large, scrollsContent, sheetContent)
+            else -> CardFromBelow(opened, onOpenedChange, modifier, dimmed, light, onGone, large, scrollsContent, window, sheetContent)
         }
     }
     if (look.typeface != null) CompositionLocalProvider(LocalSwiftlyTypeface provides look.typeface, content = body) else body()
@@ -397,7 +407,7 @@ private fun PanelSheet(
             enter = fadeIn(motion(SwiftlyMotion.Role.Menu)) + scaleIn(motion(SwiftlyMotion.Role.Menu), initialScale = SwiftlyTokens.Motion.menu.scale ?: 1f),
             exit = fadeOut(motion(SwiftlyMotion.Role.Menu)) + scaleOut(motion(SwiftlyMotion.Role.Menu), targetScale = SwiftlyTokens.Motion.menu.scale ?: 1f),
         ) {
-            val shape = smoothRoundedShape(SwiftlyTokens.Radius.card.dp)
+            val shape = smoothRoundedShape(SwiftlyCorner.card.dp)
             Column(
                 Modifier.width(width.dp).clip(shape).background(SwiftlyTokens.Colors.surfaceControl.color, shape)
                     .then(if (padded) Modifier.padding(SwiftlyPartsTheme.sheetPanelPad.dp) else Modifier)
@@ -418,7 +428,8 @@ private fun PanelSheet(
 @Composable
 private fun CardFromBelow(
     opened: Boolean, onOpenedChange: (Boolean) -> Unit, modifier: Modifier, dimmed: Boolean, light: (@Composable () -> Unit)?,
-    onGone: (() -> Unit)?, large: Boolean, scrollsContent: Boolean, content: @Composable ColumnScope.() -> Unit,
+    onGone: (() -> Unit)?, large: Boolean, scrollsContent: Boolean, window: Size?,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     val density = LocalDensity.current
     val reduce = LocalReduceMotion.current
@@ -440,7 +451,15 @@ private fun CardFromBelow(
     val rest = remember { Animatable(0f) }
     val scroll = rememberScrollState()
     val present = opened && settled
-    val hiddenY = cardH + bleedPx
+    val screen = LocalConfiguration.current
+    val framed = if (window == null || !large) null else SwiftlySupportPageMetric.framed(screen.screenWidthDp.toFloat(), screen.screenHeightDp.toFloat())
+    val upright = framed == SwiftlySupportPageMetric.sheet
+    /** The upright sheet's height once its page asked for more. It never shrinks again, so nothing jumps between offer and thanks. */
+    var grown by remember { mutableFloatStateOf(0f) }
+    val framedH = if (upright) SwiftlySupportPageMetric.sheetHeight(grown, 0f, screen.screenHeightDp.toFloat()) else framed?.height ?: 0f
+    val grow: (Float) -> Unit = { missing -> grown = SwiftlySupportPageMetric.sheetHeight(grown, missing, screen.screenHeightDp.toFloat()) }
+    // A window in the middle has half the free room more to go until it is below the screen.
+    val hiddenY = cardH + bleedPx + if (framed != null) max(carrierH - cardH, 0f) / 2 else 0f
 
     fun reportGone() {
         if (!owesGone || opened) return
@@ -469,7 +488,7 @@ private fun CardFromBelow(
         if (present) {
             if (reduce) { rest.snapTo(0f); risen = true; return@LaunchedEffect }
             // Opened again while it was still leaving: it turns round where it is, the rest of the finger's pull included.
-            rest.snapTo(if (risen) rest.value + pull else cardH + bleedPx)
+            rest.snapTo(if (risen) rest.value + pull else hiddenY)
             pull = 0f
             risen = true
             rest.animateTo(0f, riseSpec)
@@ -479,7 +498,7 @@ private fun CardFromBelow(
             else {
                 val from = pull
                 launch { if (from != 0f) animate(from, 0f, animationSpec = exitSpec) { v, _ -> pull = v } }
-                rest.animateTo(cardH + bleedPx, exitSpec)
+                rest.animateTo(hiddenY, exitSpec)
             }
             pull = 0f
             risen = false
@@ -499,12 +518,12 @@ private fun CardFromBelow(
     val wide = LocalConfiguration.current.screenWidthDp >= 600 || SwiftlyDevice.current == SwiftlyDevice.Pad
     // The keyboard lifts the card instead of covering its foot; what does not fit above it scrolls.
     val home = WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
-    val foot = SwiftlySheetFoot.room(home.value, floating = wide).dp
+    val foot = if (framed != null) 0.dp else SwiftlySheetFoot.room(home.value, floating = wide).dp
     val handleSpace = SwiftlyPartsTheme.sheetHandleTop + SwiftlyPartsTheme.sheetHandle.height
     val contentMax = max(with(density) { carrierH.toDp().value } - handleSpace - foot.value - 2 * SwiftlyTokens.Spacing.page, 120f)
     // The content is taller than the card may be: it scrolls inside.
     val scrolls = !large && scrollsContent && scroll.maxValue > 0
-    val radius = SwiftlyTokens.Radius.sheet.dp
+    val radius = (if (framed != null) SwiftlyCorner.area else SwiftlyTokens.Radius.sheet).dp
     // A card narrower than the screen floats: rounded on all four corners with a margin below (iOS `floating`).
     val surface = if (wide) smoothRoundedShape(topStart = radius, topEnd = radius, bottomStart = radius, bottomEnd = radius) else smoothRoundedShape(topStart = radius, topEnd = radius)
 
@@ -545,13 +564,14 @@ private fun CardFromBelow(
         }
         // **A closed card is not in the tree**: it exists from `opened` until its leaving has been reported (`owesGone`).
         Box(
-            Modifier.align(Alignment.BottomCenter).then(if (wide) Modifier.widthIn(max = SwiftlyPartsTheme.sheetWidthRegular.dp) else Modifier).fillMaxWidth()
-                .then(if (large) Modifier.statusBarsPadding().padding(top = SwiftlyPartsTheme.sheetLargeTop.dp).fillMaxHeight() else Modifier)
+            (if (framed != null) Modifier.align(Alignment.Center).size(framed.width.dp, framedH.dp)
+             else Modifier.align(Alignment.BottomCenter).then(if (wide) Modifier.widthIn(max = SwiftlyPartsTheme.sheetWidthRegular.dp) else Modifier).fillMaxWidth())
+                .then(if (large && framed == null) Modifier.statusBarsPadding().padding(top = SwiftlyPartsTheme.sheetLargeTop.dp).fillMaxHeight() else Modifier)
                 // Reduce Motion: no travel, the card only fades in and out (the finger's pull still moves it).
                 // The travel is a placement offset, not a layer translation: the blur behind the glass finds the card's real place
                 // on every frame (a translated layer keeps the place it was laid out at, below the screen, and blurs nothing).
                 .offset { androidx.compose.ui.unit.IntOffset(0, ((if (risen && !reduce) rest.value else if (reduce) 0f else hiddenY) + pull).roundToInt()) }
-                .graphicsLayer { alpha = fade }
+                .graphicsLayer { alpha = SwiftlySheetPhysics.alpha(risen, reduce, fade) }
                 .onSizeChanged { cardH = it.height.toFloat() }
                 // The whole card pulls while the content fits. Once it scrolls, the scroll owns the finger over the content and
                 // the handle strip above it pulls the card.
@@ -567,8 +587,9 @@ private fun CardFromBelow(
             else CompositionLocalProvider(LocalSwiftlyHaze provides glassHaze) { Box(ground.swiftlyGlass(SwiftlyGlass.Level.Blatt, surface)) }
             if (light != null) Box(Modifier.matchParentSize().then(if (wide) Modifier.padding(bottom = foot) else Modifier).clip(surface)) { light() }
             Column(Modifier.fillMaxWidth().then(if (large) Modifier.fillMaxHeight() else Modifier).padding(bottom = foot)) {
+                // A window has no handle.
                 // White, not dark: something darker than the card reads as a hole. Hidden from TalkBack; the whole card drags.
-                Box(
+                if (framed == null) Box(
                     Modifier.fillMaxWidth().then(dragModifier).height((SwiftlyPartsTheme.sheetHandle.height + SwiftlyPartsTheme.sheetHandleTop).dp),
                     contentAlignment = Alignment.TopCenter,
                 ) {
@@ -577,6 +598,8 @@ private fun CardFromBelow(
                             .background(SwiftlyTokens.Colors.baseWhite.color.copy(alpha = SwiftlyPartsTheme.sheetHandleOpacity), CircleShape),
                     )
                 }
+                // The upright tablet's sheet shows none either, but the phone's page in it counts on that room.
+                else if (upright) Spacer(Modifier.height((SwiftlyPartsTheme.sheetHandle.height + SwiftlyPartsTheme.sheetHandleTop).dp))
                 Column(
                     when {
                         large -> Modifier.fillMaxWidth().weight(1f)
@@ -584,7 +607,7 @@ private fun CardFromBelow(
                         else -> Modifier.heightIn(max = contentMax.dp)
                     },
                 ) {
-                    if (built || opened) content()
+                    if (built || opened) CompositionLocalProvider(LocalSwiftlySheetGrow provides if (upright) grow else null) { content() }
                 }
             }
         }

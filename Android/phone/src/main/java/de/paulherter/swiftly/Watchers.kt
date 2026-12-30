@@ -65,7 +65,7 @@ suspend fun watchersLoad(app: SwiftlyApplication, id: String): List<Watcher> {
                             if (o.has("last")) o.getLong("last") else null, o.optDouble("ring", 0.0).toFloat().coerceIn(0f, 1f),
                             if (o.has("watchedCount")) o.getInt("watchedCount") else null,
                             if (o.has("totalCount")) o.getInt("totalCount") else null, o.fieldText("progressText"))
-                }
+                }.distinctBy { it.id }   // the row keys on it, and a key twice ends the app
             }
         }
     } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }

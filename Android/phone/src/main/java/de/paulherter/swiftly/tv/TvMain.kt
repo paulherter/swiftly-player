@@ -64,6 +64,8 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.SubcomposeAsyncImage
 import de.paulherter.swiftly.*
 import de.paulherter.swiftly.shared.Theme
+import de.paulherter.swiftly.design.parts.SwiftlyTvLook
+import de.paulherter.swiftly.design.parts.swiftlyTvBar
 import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.Dispatchers
@@ -523,15 +525,19 @@ fun TvMain(app: SwiftlyApplication) {
         TvLiveOverlay()
         // "Leave movie night · Rejoin" after the player closes.
         if (play == null) TvReturnPathStrip(app)
+        // Under the bar; a page without the bar (settings, a title) has it at the top edge, as on tvOS, so it covers no content there.
+        val hintTop = if (top.isEmpty()) 74.dp else TvTheme.edgeTop
         // A group message: the same strip as on the pages; in the player, the player shows it.
         if (play == null) app.sharedError.value?.let {
-            TvHintStrip(it, Modifier.align(Alignment.TopCenter).padding(top = 74.dp)) { app.sharedError.value = null }
+            TvHintStrip(it, Modifier.align(Alignment.TopCenter).padding(top = hintTop)) { app.sharedError.value = null }
         }
         // The shared hint line (`app.message`, set by shared code such as the tile menu when the server refuses a
         // change). The phone draws it in `MainView`; without this strip a refusal was silent on TV.
         if (play == null) app.message.value?.let {
-            TvHintStrip(it, Modifier.align(Alignment.TopCenter).padding(top = 74.dp)) { app.message.value = null }
+            TvHintStrip(it, Modifier.align(Alignment.TopCenter).padding(top = hintTop)) { app.message.value = null }
         }
+        // The page steps back behind an open menu; the menu itself stands in a window above this.
+        TvMenuVeil.menu?.let { m -> Box(Modifier.fillMaxSize().graphicsLayer { alpha = m.alpha.value * SwiftlyTvLook.menuVeil }.background(Color.Black)) }
         // While the player runs, the panel belongs to it.
         if (play == null) TvPanel(app)
         // "Wähl deinen Look": a full page; the buy page opens from it, so it lies below.
@@ -732,7 +738,6 @@ private fun HeaderBar(app: SwiftlyApplication, active: TvSection, select: (TvSec
                        offerings: List<Offering>, tabFocus: Int, tabAsked: TvFocusAsked,
                        profileFocus: Int, profileAsked: TvFocusAsked, profile: () -> Unit) {
     val tabTargets = remember { HashMap<TvSection, FocusRequester>() }
-    val scope = rememberCoroutineScope()
     LaunchedEffect(tabFocus) { if (tabAsked.takes(tabFocus)) runCatching { tabTargets[active]?.requestFocus() } }
     val profileSpot = remember { FocusRequester() }
     var profileLit by remember { mutableStateOf(false) }
@@ -745,21 +750,14 @@ private fun HeaderBar(app: SwiftlyApplication, active: TvSection, select: (TvSec
             .onFocusChanged { if (!it.hasFocus) TvTabHold.active = false }.focusGroup(),
         verticalAlignment = Alignment.CenterVertically) {
         // Focus entering the tabs lands on the nearest tab, as measured on Apple TV (Up from the first tile reaches "Filme", not the open tab).
-        Row(Modifier.focusGroup(),
-            horizontalArrangement = Arrangement.spacedBy(TvTheme.tabGap)) {
+        // They lie side by side in one glass capsule; the open one is a lighter capsule in it.
+        Row(Modifier.swiftlyTvBar().focusGroup()) {
             // The watchlist is no tab: it is the filled bookmark at the right, as on the iPhone (tvOS `HeaderBar`).
             TvSection.entries.filter { it != TvSection.Watchlist && (it != TvSection.Live || TvLiveHolder.tabOn) }
                 .forEach { b -> PageTab(translated(b.title), b.glyph, b == active, tabTargets.getOrPut(b) { FocusRequester() }) {
                     if (b != active && (b == TvSection.Movies || b == TvSection.Series)) TvTabHold.active = true
+                    // The focus stays on the tab, on Live TV too; only Down goes into the page.
                     select(b)
-                    // Apple TV: choosing Live TV puts the focus into the first cell of the guide as soon as it exists.
-                    if (b == TvSection.Live && b != active) scope.launch {
-                        repeat(30) {
-                            delay(80)
-                            val grid = TvLiveHolder.grid
-                            if (grid != null && runCatching { grid.requestFocus() }.getOrDefault(false)) return@launch
-                        }
-                    }
                 } }
         }
         Spacer(Modifier.weight(1f))
@@ -788,11 +786,11 @@ private fun HeaderBar(app: SwiftlyApplication, active: TvSection, select: (TvSec
             }
             // No heart in the bar: the TV shows no support entry here (tvOS E:5, E:153); it lives in the settings.
             if (app.settings.watchlist) WatchlistSymbol(active == TvSection.Watchlist) { select(TvSection.Watchlist) }
-            // The profile circle as tall as the tabs, without a ring (`ProfileStyle` on tvOS). The account switch flies here; while the new image is on its way, none is shown.
+            // The profile circle as tall as the bar, without a ring (`ProfileStyle` on tvOS). The account switch flies here; while the new image is on its way, none is shown.
             val transition = de.paulherter.swiftly.AccountSwitchTransition.transition
             val density = LocalDensity.current.density
             FocusArea(Modifier.focusRequester(profileSpot), magnifier = TvTheme.focusMagnifierSmall, focusChanged = { profileLit = it }, perform = profile) { focus ->
-                Box(Modifier.size(TvTheme.tabHeight)
+                Box(Modifier.size(TvTheme.stripHeight)
                         .onGloballyPositioned {
                             de.paulherter.swiftly.AccountSwitchTransition.targetReport(it.boundsInRoot(),
                                 it.findRootCoordinates().size.width.toFloat(), margin = TvSpec.accountSwitchTargetMargin * density)
@@ -802,7 +800,7 @@ private fun HeaderBar(app: SwiftlyApplication, active: TvSection, select: (TvSec
                     val miss = de.paulherter.swiftly.rememberPictureMiss(face)
                     androidx.compose.runtime.key(miss.tries) { SubcomposeAsyncImage(model = face, contentDescription = translated("Profil und Einstellungen"),
                         contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(CircleShape).background(Theme.raised),
-                        error = { AccountCircle(app.username(), null, TvTheme.tabHeight) },
+                        error = { AccountCircle(app.username(), null, TvTheme.stripHeight) },
                         onLoading = { miss.starts() }, onSuccess = { de.paulherter.swiftly.PictureProbe.shared.came(miss) }, onError = { miss.failed(de.paulherter.swiftly.PictureRetry.mayPass(it.result.throwable)) }) }
                     // tvOS `ProfileStyle`: no ring, never the accent; the picture rests under a light veil (`pictureDimIdle`) that opens on focus.
                     if (!focus) Box(Modifier.fillMaxSize().background(Theme.reason.copy(alpha = 0.22f), CircleShape))
@@ -812,14 +810,15 @@ private fun HeaderBar(app: SwiftlyApplication, active: TvSection, select: (TvSec
     }
 }
 
-/** tvOS `WatchlistGlyph` + `SymbolStyle`: only the filled bookmark, no surface at rest; accent while the watchlist is open,
- *  a white circle with the dark symbol in focus. Colour switches at once, only the size glides (focus rule 1). */
+/** tvOS `WatchlistGlyph` + `SymbolStyle`: only the filled bookmark, no surface at rest; in the accent on a round glass as high as the
+ *  bar while the watchlist is open, a white circle with the dark symbol in focus. Colour switches at once, only the size glides (focus rule 1). */
 @Composable
 private fun WatchlistSymbol(open: Boolean, perform: () -> Unit) {
     val label = translated("Merkliste")
     FocusArea(Modifier.semantics { contentDescription = label; selected = open }, magnifier = TvTheme.focusPillMagnifier,
               perform = perform) { focus ->
-        Box(Modifier.size(TvTheme.tabHeight).background(if (focus) TvTheme.focusWhite else Color.Transparent, CircleShape),
+        Box(Modifier.size(TvTheme.stripHeight).then(if (focus) Modifier.background(TvTheme.focusWhite, CircleShape)
+                else if (open) Modifier.tvGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Knopf, CircleShape) else Modifier),
             contentAlignment = Alignment.Center) {
             // Set as type like the tabs' glyphs beside it, so drawn at the same share of its size.
             Symbol(Glyph.BookmarkFilled, TvTheme.tabGlyph * 0.913f, filled = true,
@@ -904,9 +903,9 @@ private fun TvTakeoverBadge(app: SwiftlyApplication, offerings: List<Offering>, 
 }
 
 /**
- * Mirrors `SwiftlyTopTabTV` + `TVTabGlyph`: **the iPad sidebar row at the TV size**, glyph and name. Three states:
- * resting (quiet name, outline glyph, no surface), open (pure white name, filled glyph in the accent, on the shared glass without a rim) and
- * focused (white surface, dark glyph and name, the lift). Surface and colour switch at once; only the scale glides.
+ * Mirrors `SwiftlyTopTabTV` + `TVTabGlyph`: glyph and name in the one glass bar. Three states: resting (a step back, outline glyph, no
+ * surface), open (pure white name, filled glyph in the accent, a lighter capsule in the bar, never a second glass) and focused (white
+ * capsule, dark glyph and name). Surface and colour switch at once.
  */
 @Composable
 private fun PageTab(text: String, glyph: Glyph, selected: Boolean, target: FocusRequester, perform: () -> Unit) {
@@ -916,15 +915,13 @@ private fun PageTab(text: String, glyph: Glyph, selected: Boolean, target: Focus
               magnifier = TvTheme.focusPillMagnifier,
               focusChanged = { if (it) TvBarDown.tabCenter = center else if (TvBarDown.tabCenter == center) TvBarDown.tabCenter = null },
               perform = perform) { focus ->
-        val shape = smoothRoundedShape(TvTheme.tabCorner)
-        // The open tab rests on the one glass (chip level) without an edge line, its name pure white (`text.on-glass`); focus is the white surface.
-        val ink = if (focus) Theme.reason else if (selected) de.paulherter.swiftly.design.SwiftlyTokens.Colors.textOnGlass.color else Theme.fontQuiet
-        Row(Modifier.height(TvTheme.tabHeight).clip(shape)
-                .then(if (focus) Modifier.background(TvTheme.focusWhite)
-                      else if (selected) Modifier.tvGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Chip, shape, rim = false) else Modifier)
-                .padding(horizontal = TvTheme.tabPadding),
+        val onGlass = de.paulherter.swiftly.design.SwiftlyTokens.Colors.textOnGlass.color
+        val ink = if (focus) Theme.reason else if (selected) onGlass else onGlass.copy(alpha = SwiftlyTvLook.tabRest)
+        Row(Modifier.height(TvTheme.tabHeight).clip(CircleShape)
+                .background(if (focus) TvTheme.focusWhite else Color.White.copy(alpha = if (selected) SwiftlyTvLook.tabOpen else 0f))
+                .padding(start = TvTheme.tabLeading, end = TvTheme.tabTrailing),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvTheme.tabGlyphGap)) {
-            // The glyph takes its 30 pt slot like tvOS's `TVTabGlyph` (set as type: the drawing is about 0.91 x the point size). `Symbol`'s
+            // The glyph takes its 32 pt slot like tvOS's `TVTabGlyph` (set as type: the drawing is about 0.91 x the point size). `Symbol`'s
             // box is 1.2 x its size, which made every tab 6 px wider; the slot is fixed and the drawing sits in it.
             Box(Modifier.size(TvTheme.tabGlyph), contentAlignment = Alignment.Center) {
                 Symbol(glyph, TvTheme.tabGlyph * 0.913f, filled = selected, color = if (selected && !focus) Theme.accent else ink)
@@ -971,6 +968,7 @@ fun TvPanel(app: SwiftlyApplication,
     var pick by remember(w) { mutableStateOf(w.moreCompartment) }
     val firstOne = remember(w) { FocusRequester() }
     // Focus starts on the selected entry (the running season of ten), the first one otherwise.
+    val chooses = pick != null || w.selected != null
     val startRow = remember(w) { w.entries.indexOfFirst { it.value == w.selected }.coerceAtLeast(0) }
     var inside by remember(w) { mutableStateOf(false) }
     // Ask until the focus is inside: over the player, the closing settings sheet can still hold it for a moment.
@@ -978,13 +976,13 @@ fun TvPanel(app: SwiftlyApplication,
         delay(TvTheme.focusDeadline)
         repeat(12) { if (inside) return@LaunchedEffect; runCatching { firstOne.requestFocus() }; delay(80) }
     }
-    // At its trigger the page behind stays as it is; the question in the middle covers it (tvOS `TVAskLayer`, 94 %).
+    // At its trigger the page behind steps back a little; the question in the middle covers it (tvOS `TVAskLayer`, 94 %).
     val place = w.tvPlace
     val anchored = place == TvPanelPlace.Under || place == TvPanelPlace.Beside
     val trigger = remember(w) { FocusRemember.lastPlace }
     // Own content without a title in the middle (watch together) stands on the covered page itself: no card around it.
     val bare = place == TvPanelPlace.Center && w.content != null && w.title.isEmpty()
-    val veil = when { anchored -> Color.Transparent; place == TvPanelPlace.Center -> Theme.reason.copy(alpha = 0.94f); else -> Color.Black.copy(alpha = scrim) }
+    val veil = when { anchored -> Color.Black.copy(alpha = SwiftlyTvLook.menuVeil); place == TvPanelPlace.Center -> Theme.reason.copy(alpha = 0.94f); else -> Color.Black.copy(alpha = scrim) }
     val shown = remember(w) { androidx.compose.animation.core.Animatable(0f) }
     val fade = tvTween<Float>(TV_MENU_MS)
     LaunchedEffect(w) { shown.animateTo(1f, fade) }
@@ -1001,9 +999,8 @@ fun TvPanel(app: SwiftlyApplication,
                     .focusProperties { exit = { if (sharing[0]) FocusRequester.Default else FocusRequester.Cancel } }.focusGroup()) {
                 // The question in the middle: its words stand over the card, not in it.
                 if (place == TvPanelPlace.Center) TvPanelWords(w, inset = 0.dp)
-                Column(if (bare) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerArea)).background(if (place == TvPanelPlace.Side) Theme.area else Theme.raised)
-                    // Hairline instead of a shadow, like the iPhone sheets (Apple TV menu panel).
-                    .border(0.5.dp, Theme.margin, smoothRoundedShape(TvTheme.cornerArea)).padding(if (place == TvPanelPlace.Side) 10.dp else if (anchored && w.content != null) 0.dp else TvTheme.panelInset)) {
+                Column(if (bare) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().tvMenuGlass(smoothRoundedShape(TvTheme.cornerCard))
+                    .padding(if (anchored && w.content != null) 0.dp else TvTheme.panelInset)) {
                 if (place != TvPanelPlace.Center) TvPanelWords(w, inset = TvTheme.rowInner)
                 // Own content (the Seerr request panel draws the core's rows) instead of the entries.
                 val own = w.content
@@ -1022,14 +1019,14 @@ fun TvPanel(app: SwiftlyApplication,
                                 else selectAndClose { w.select(e.value) }
                             }
                         }
-                        if (place == TvPanelPlace.Side) TvRow(e.text, w.icons[e.value], right = w.locked[e.value], checkmark = mark, wraps = w.longRows, modifier = start, perform = press)
-                        else TvMenuRow(e.text, start, symbol = w.icons[e.value], selected = mark, cautionary = e.value in w.cautionary, right = w.locked[e.value],
-                                       wraps = w.longRows, perform = press)
+                        // One kind of row in every panel (tvOS `ActionPanel`): a selection shows its check on the left, an action its symbol.
+                        TvMenuRow(e.text, start, symbol = w.icons[e.value], check = if (chooses) mark else null, cautionary = e.value in w.cautionary,
+                                  right = w.locked[e.value], wraps = w.longRows, perform = press)
                     }
                 }
                 w.completion?.let { completion ->
                     val amount = pick.orEmpty()
-                    TvRow(w.completionText(amount.size)) { if (amount.isNotEmpty()) selectAndClose { completion(amount) } }
+                    TvMenuRow(w.completionText(amount.size), check = false) { if (amount.isNotEmpty()) selectAndClose { completion(amount) } }
                 }
                 }
             }
@@ -1043,7 +1040,7 @@ internal const val TV_MENU_MS = 220
 /** The panel's title and the paragraph under it; without a title no row (the title menu of movies and series has none on tvOS). */
 @Composable
 private fun TvPanelWords(w: SheetRequest, inset: androidx.compose.ui.unit.Dp) {
-    if (w.title.isNotEmpty()) Text(w.title, style = if (inset == 0.dp) TvTheme.rail else TvTheme.categoryLarge, color = Theme.fontText, maxLines = 2,
+    if (w.title.isNotEmpty()) Text(w.title, style = if (inset == 0.dp) TvTheme.rail else TvTheme.categoryLarge, color = Color.White, maxLines = 2,
          modifier = Modifier.padding(horizontal = inset, vertical = 10.dp))
     w.subline?.let { Text(it, style = TvTheme.body, color = Theme.fontQuiet, maxLines = if (inset == 0.dp) 2 else Int.MAX_VALUE,
          modifier = Modifier.padding(start = inset, end = inset, bottom = if (w.note == null) 12.dp else 4.dp)) }

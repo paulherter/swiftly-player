@@ -13,17 +13,22 @@ import de.paulherter.swiftly.SwiftlyApplication
  */
 @Suppress("UNUSED_PARAMETER")
 object Share {
+    const val BUILT = false
     val pages: Set<String> = emptySet()
     fun launched(app: SwiftlyApplication, intent: Intent?) {}
     fun start(app: SwiftlyApplication) {}
     fun storeAnswered(app: SwiftlyApplication) {}
     fun toFront(app: SwiftlyApplication) {}
     fun holds(app: SwiftlyApplication): Boolean = false
+    fun ended(app: SwiftlyApplication): String? = null
 
-    @Composable fun LinkWatcher(open: (Destination) -> Unit) {}
+    @Composable fun LinkWatcher(app: SwiftlyApplication, open: (Destination) -> Unit) {}
     @Composable fun Page(app: SwiftlyApplication, type: String, open: (Destination) -> Unit, back: () -> Unit) {}
     @Composable fun DevicesRow(app: SwiftlyApplication, open: (Destination) -> Unit) {}
+    @Composable fun ReceiveCard(app: SwiftlyApplication, open: (Destination) -> Unit) {}
+    @Composable fun CodeBody(app: SwiftlyApplication, close: () -> Unit, key: @Composable () -> Unit) = key()
     @Composable fun ReceiveRow(app: SwiftlyApplication, close: () -> Unit) {}
     @Composable fun TvDevicesRow(app: SwiftlyApplication, modifier: Modifier, open: (Destination) -> Unit) {}
-    @Composable fun TvAsk(app: SwiftlyApplication, first: FocusRequester, ask: @Composable () -> Unit) = ask()
+    @Composable fun TvReceiveRow(app: SwiftlyApplication) {}
+    @Composable fun TvAsk(app: SwiftlyApplication, first: FocusRequester, ask: @Composable (extra: @Composable () -> Unit) -> Unit) = ask {}
 }

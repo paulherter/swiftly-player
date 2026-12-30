@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.motion
 
@@ -69,7 +70,7 @@ fun SwiftlyLibraryRow(
     )
     Row(
         modifier.fillMaxWidth().height(SwiftlyLibraryRowRules.rowHeight.dp)
-            .clip(smoothRoundedShape(SwiftlyTokens.Radius.small.dp))
+            .clip(smoothRoundedShape(SwiftlyCorner.sideRow.dp))
             .background(if (marked) SwiftlyTokens.Colors.surfaceSelected.color else Color.Transparent).background(fill)
             .hoverable(interactionSource)
             .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick)

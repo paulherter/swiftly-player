@@ -115,7 +115,7 @@ struct PersonView: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
 
-            // top-veil: allow lint debt after beta 3, TV veil moves into the page frames (Design-Arbeit NACH-REDESIGN.md)
+            // top-veil: allow lint debt after beta 3, TV veil moves into the page frames
             SwiftlyTopVeil(strength: 1, together: true).allowsHitTesting(false)  // the iPad's top veil, no TV copy
 
             block

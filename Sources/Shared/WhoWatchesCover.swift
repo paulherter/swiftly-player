@@ -91,7 +91,7 @@ extension View {
 /// **First frame of a cold start**: faces from the device (`ImageCache.hydrateProfilePictures`) and server names from
 /// `ServerNameCache`, so nothing pops in or swaps from the domain to the name later.
 ///
-/// **A press** (v3, `Design-Arbeit/player/start-animation/v3`): the question, the button and the other people leave on the
+/// **A press**: the question, the button and the other people leave on the
 /// sheet's exit spring while the picked circle flies to the header's profile circle as ONE element on ONE spring (0.5 / 0.825),
 /// then hands over to it without a jump; Start's parts follow on `LaunchTiming`. The session switch starts at the press and
 /// Start loads behind (its rows stand at their places and fill when the answer arrives): no black, no loading phase.

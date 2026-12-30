@@ -260,7 +260,7 @@ class PlayerActivity : ComponentActivity() {
     // layer swallowed the key before Android 13.
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
         if ((application as SwiftlyApplication).isTv)
-            de.paulherter.swiftly.tv.KeysLock.check(event) || (backKey(event) ?: super.dispatchKeyEvent(event))
+            de.paulherter.swiftly.tv.KeysLock.check(event) || de.paulherter.swiftly.tv.TvPlayKeys.take(event) || (backKey(event) ?: super.dispatchKeyEvent(event))
         else super.dispatchKeyEvent(event)
 
     override fun onNewIntent(intent: Intent) {

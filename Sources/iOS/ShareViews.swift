@@ -42,7 +42,7 @@ struct ConnectedDevicesView: View {
                     .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
             }
         }
         .task { await run.load() }

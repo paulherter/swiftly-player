@@ -21,6 +21,7 @@ use std::sync::Arc;
 use swiftly_motion::catalogue::Id;
 use swiftly_render::{DrawList, RgbaImage};
 use swiftly_support::gift_flow::{CLAIM_MS, GiftOutcome};
+use swiftly_ui::field::TextHit;
 use swiftly_ui::nav::{Layers, Nav, NavStyle};
 use swiftly_ui::window_rows::{self, metric};
 use swiftly_ui::{Cx, Env, NavKey, Outcome};
@@ -309,10 +310,12 @@ pub struct Suite {
     under: Vec<Top>,
     /// A press that began in the sidebar while a page is pushed: it belongs to the tabs.
     side_press: bool,
-    /// The last press on the page `(time, x, y)`: a second one there soon after is a double click.
-    last_press: Option<(f64, f32, f32)>,
-    /// A double click took a word: where, until the pointer leaves the spot (a trembling hand keeps the word).
-    word_press: Option<(f32, f32)>,
+    /// Counts the presses that make a double and a triple click.
+    clicks: swiftly_ui::field::Clicks,
+    /// The mouse went down on a text field.
+    text_press: Option<TextPress>,
+    /// Shift is held.
+    shift: bool,
     /// The change of section in progress: since when its content comes in (`None` with [`Self::section_due`]: from the next
     /// frame on). The section left is gone at once.
     section: Option<f64>,
@@ -523,8 +526,9 @@ impl Suite {
             parked: Default::default(),
             under: Vec::new(),
             side_press: false,
-            last_press: None,
-            word_press: None,
+            clicks: Default::default(),
+            text_press: None,
+            shift: false,
             section: None,
             section_due: false,
             phase: None,
@@ -1407,7 +1411,7 @@ impl Suite {
             swiftly_vm::LibraryStatus::Loading | swiftly_vm::LibraryStatus::Offline
         );
         crate::desk::set_bookmarks(items, loaded);
-        let marked = !self.side_mark.is_empty();
+        let marked = crate::desk::marked_title().is_some();
         if self.top.is_none() || self.side_mark.iter().any(|(_, tab, ..)| *tab != self.tab) {
             self.side_mark.clear();
         }
@@ -4396,26 +4400,198 @@ impl Suite {
         true
     }
 
-    /// A finger or button goes down. On the desktop a double click in a text field takes the word under it.
+    /// A finger or button goes down. Text fields answer as in every PC app: a click puts the caret there, Shift marks up to
+    /// there, a double click takes the word, a triple click everything, a drag marks, and a click beside a field ends the typing.
     pub fn touch_down(&mut self, x: f32, y: f32, now: f64) {
-        self.press(x, y, now);
-        self.word_press = None;
+        self.text_press = None;
         if self.env.idiom != swiftly_ui::Idiom::Desktop {
+            self.press(x, y, now);
             return;
         }
-        let second = self
-            .last_press
-            .take()
-            .is_some_and(|(t, px, py)| now - t <= DOUBLE_CLICK_MS && near((x, y), (px, py)));
-        if !second {
-            self.last_press = Some((now, x, y));
-            return;
+        let mut press = TextPress {
+            at: (x, y),
+            clicks: self.clicks.press(x, y, now),
+            shift: self.shift,
+            routed: false,
+            placed: false,
+            held: true,
+            until: now + TEXT_PRESS_MS,
+        };
+        match self.text_hit(x, y) {
+            TextHit::Field { live: true } => {
+                self.busy_until = self.busy_until.max(now + 2500.0);
+                self.place_text(&mut press);
+                self.text_press = Some(press);
+            }
+            // The field gets the keyboard first; its text is there with the next picture.
+            TextHit::Field { live: false } => {
+                self.press(x, y, now);
+                press.routed = true;
+                self.text_press = Some(press);
+            }
+            TextHit::Button => self.press(x, y, now),
+            TextHit::Outside => {
+                self.leave_text();
+                self.press(x, y, now);
+            }
         }
-        if let Some(ev) = self.word_under(x, y)
-            && self.text_event(&ev)
+    }
+
+    /// Shift went down or up.
+    pub fn set_shift(&mut self, on: bool) {
+        self.shift = on;
+    }
+
+    /// What of a text field lies at `(x, y)` on the surface in front, in the order [`Suite::press`] asks them. `live`: that
+    /// field has the keyboard and its text can be marked.
+    fn text_hit(&self, x: f32, y: f32) -> TextHit {
+        let live = |hit: TextHit, typing: bool| match hit {
+            TextHit::Field { live } => TextHit::Field {
+                live: live && typing,
+            },
+            other => other,
+        };
+        if self.who_open() {
+            return TextHit::Outside;
+        }
+        if self.report.open() {
+            return live(self.report.text_hit(x, y), self.report.wants_text());
+        }
+        if self.delete.open()
+            || self.me.is_open()
+            || self.support_up()
+            || (self.player.is_none() && self.whats_new.open())
         {
-            self.word_press = Some((x, y));
+            return TextHit::Outside;
         }
+        if self.together_front() {
+            return live(
+                self.together_ui.text_hit(x, y),
+                self.together_ui.wants_text(),
+            );
+        }
+        if self.remote_front()
+            || self.player.is_some()
+            || self.discord.is_open()
+            || self.looks_open()
+        {
+            return TextHit::Outside;
+        }
+        if !self.sheet_modal() && !self.has_live_search() && self.top_row_hit(x, y).is_some() {
+            return live(self.top_row.text_hit(x, y), self.top_row.field.focused);
+        }
+        let typing = !self.top_row.field.focused && self.wants_text();
+        let (lx, ly) = self.cover_point(x, y);
+        let off = self.side();
+        let hit = match &self.top {
+            Some(Top::Settings(s)) => s.text_hit(lx, ly),
+            Some(Top::Login(l)) => l.text_hit(lx, ly),
+            Some(Top::Live(p)) => p.text_hit(x - off, y),
+            Some(Top::Page(p)) => p.text_hit(x - off, y),
+            Some(_) => TextHit::Outside,
+            None if self.tab == 3 => self.search.text_hit(x, y),
+            None => TextHit::Outside,
+        };
+        live(hit, typing)
+    }
+
+    /// A press beside every field: the page's field gives the keyboard back. The one field of a dialog and of the sign-in
+    /// keeps it, there is nothing else to type into.
+    fn leave_text(&mut self) {
+        if self.covered() || self.player.is_some() || self.top_row.field.focused {
+            return;
+        }
+        match &mut self.top {
+            Some(Top::Settings(s)) => s.unfocus(),
+            Some(Top::Live(p)) if p.wants_text() => p.unfocus(),
+            Some(Top::Page(p)) if p.wants_text() => p.unfocus(),
+            Some(_) => {}
+            None if self.tab == 3 && self.search.wants_text() => self.search.unfocus(),
+            None => {}
+        }
+    }
+
+    /// The page under the settings window, under "Problem melden" or under the watch-together panel gives the keyboard back:
+    /// only the field that takes the letters may look like it.
+    fn rest_fields_below(&mut self) {
+        let sheet = self.report.open() || self.together_front();
+        if !sheet && !self.window_page() {
+            return;
+        }
+        if self.tab == 3 && self.search.wants_text() {
+            self.search.unfocus();
+        }
+        let front = self.top.as_mut().filter(|_| sheet);
+        for page in self.under.iter_mut().chain(front) {
+            match page {
+                Top::Settings(s) if sheet && s.wants_text() => s.unfocus(),
+                Top::Live(p) if p.wants_text() => p.unfocus(),
+                Top::Page(p) if p.wants_text() => p.unfocus(),
+                _ => {}
+            }
+        }
+    }
+
+    /// Puts the caret or the mark where the press asked for it.
+    fn place_text(&mut self, press: &mut TextPress) {
+        let (x, y) = press.at;
+        let ev = match press.clicks {
+            1 => self.caret_event(x, y, press.shift),
+            2 => self
+                .text_point(x, y)
+                .and_then(|(tx, ty)| swiftly_ui::field::double_click_at(&self.cx, tx, ty)),
+            _ => Some(swiftly_text::TextInputEvent::SelectAll),
+        };
+        if let Some(ev) = ev {
+            let _ = self.text_event(&ev);
+        }
+        press.placed = true;
+    }
+
+    /// A press that gave its field the keyboard: once the text is drawn, the caret goes to the pointer.
+    fn settle_text_press(&mut self, now: f64) {
+        let Some(mut press) = self.text_press.take() else {
+            return;
+        };
+        if !press.placed {
+            if self.text_hit(press.at.0, press.at.1) == (TextHit::Field { live: true }) {
+                self.place_text(&mut press);
+            } else if now > press.until && !press.held {
+                return;
+            }
+        }
+        if press.held || !press.placed {
+            self.text_press = Some(press);
+        }
+    }
+
+    /// The pointer moves with the button down: the mark follows it. Whether the field keeps the move for itself.
+    fn drag_text(&mut self, x: f32, y: f32) -> bool {
+        let Some(mut press) = self.text_press.filter(|p| p.held) else {
+            return false;
+        };
+        if press.placed && !near((x, y), press.at) {
+            // From here on every step counts, however small.
+            press.at = (f32::MAX, f32::MAX);
+            if let Some(ev) = self.caret_event(x, y, true) {
+                let _ = self.text_event(&ev);
+            }
+            self.text_press = Some(press);
+        }
+        !press.routed
+    }
+
+    /// `(x, y)` in the text area of the field with the keyboard, in the field's own points.
+    fn text_point(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let ([fx, fy, ..], k) = self.front_field()?;
+        Some(((x - fx) * k, (y - fy) * k))
+    }
+
+    /// The event that puts the caret at `(x, y)`; `extend` marks up to there.
+    fn caret_event(&self, x: f32, y: f32, extend: bool) -> Option<swiftly_text::TextInputEvent> {
+        let (tx, ty) = self.text_point(x, y)?;
+        let index = swiftly_ui::field::caret_at(&self.cx, tx, ty)?;
+        Some(swiftly_text::TextInputEvent::SetCaret { index, extend })
     }
 
     /// How many points of the covering page in front one window point is.
@@ -4459,16 +4635,6 @@ impl Suite {
             Some(_) => None,
             None => Some((self.search.frame_of(swiftly_ui::field::CONTENT_KEY)?, 1.0)),
         }
-    }
-
-    /// The editor event for the word under `(x, y)` in the field with the keyboard.
-    fn word_under(&self, x: f32, y: f32) -> Option<swiftly_text::TextInputEvent> {
-        let ([fx, fy, _, fh], k) = self.front_field()?;
-        // The line is a little lower than the field around it.
-        if y < fy - 8.0 || y > fy + fh + 8.0 {
-            return None;
-        }
-        swiftly_ui::field::double_click_at(&self.cx, (x - fx) * k, (y - fy) * k)
     }
 
     /// What the field with the keyboard shows, and where its letter at byte `at` is in the window (tests).
@@ -4726,11 +4892,8 @@ impl Suite {
 
     /// The finger moves.
     pub fn touch_move(&mut self, x: f32, y: f32, now: f64) {
-        if let Some(at) = self.word_press {
-            if near((x, y), at) {
-                return;
-            }
-            self.word_press = None;
+        if self.drag_text(x, y) {
+            return;
         }
         self.snow.moved(now);
         if self.who_open() {
@@ -4806,7 +4969,15 @@ impl Suite {
 
     /// The finger lifts.
     pub fn touch_up(&mut self, x: f32, y: f32, now: f64) {
-        self.word_press = None;
+        if let Some(mut press) = self.text_press.take() {
+            press.held = false;
+            if !press.placed {
+                self.text_press = Some(press);
+            }
+            if !press.routed {
+                return;
+            }
+        }
         if self.top_row.field.focused {
             return;
         }
@@ -5985,6 +6156,7 @@ impl Suite {
 
     /// One frame at `now` ms. Returns the quads and whether another frame is wanted.
     pub fn frame(&mut self, now: f64) -> (DrawList, bool) {
+        self.settle_text_press(now);
         if self.top_row.field.focused
             && (!self.top_row_shown()
                 || self.sheet_modal()
@@ -5997,6 +6169,7 @@ impl Suite {
         {
             self.cancel_top_search();
         }
+        self.rest_fields_below();
         self.sync_sidebar(now);
         self.sync_live_shelf(now);
         self.sync_search_channels(now);
@@ -7566,11 +7739,12 @@ impl Suite {
             {
                 let closed = !on_top!(t, s => s.is_open());
                 if closed {
-                    form.retarget(false, now, self.env.reduce_motion);
+                    form.retarget(false, now);
                 }
-                let shown = form.sample(now).content;
-                if shown < 1.0 {
-                    over.fade(shown);
+                let left = form.sample(now);
+                let shown = left.content;
+                if closed {
+                    over = Self::ground_over(&over, crate::desk::ground(), left.ground);
                 }
                 if profile_cover && self.under.is_empty() {
                     self.profile_p = shown;
@@ -7747,6 +7921,15 @@ impl Suite {
         (list, wants)
     }
 
+    /// What is left of a page that closed: the ground in its place, giving way over the page behind (`TitleFade`).
+    fn ground_over(page: &DrawList, ground: swiftly_render::Color, alpha: f32) -> DrawList {
+        let mut list = DrawList::new(page.width(), page.height(), page.scale());
+        let all = swiftly_render::Rect::new(0.0, 0.0, page.width(), page.height());
+        list.fill(all, ground, 0.0);
+        list.fade(alpha);
+        list
+    }
+
     /// The settings window, with the sign-in page that stands in it, over the app: dimmed, standing still and out of reach.
     fn frame_window(&mut self, now: f64) -> (DrawList, bool) {
         self.drew_window = true;
@@ -7761,9 +7944,12 @@ impl Suite {
         if let Some(Top::Settings(s)) = place.and_then(|i| self.under.get_mut(i)) {
             if let Some(form) = self.form.as_mut() {
                 if closed {
-                    form.retarget(false, now, still);
+                    form.retarget(false, now);
                 }
-                over.fade(form.sample(now).content);
+                let left = form.sample(now);
+                if closed {
+                    over = Self::ground_over(&over, window_rows::ground(), left.ground);
+                }
                 wants |= form.moving;
             }
             let (mut page, more) = s.frame(now);
@@ -8088,12 +8274,31 @@ impl Suite {
     }
 }
 
-/// Two presses within this time and distance are a double click (the Windows and macOS default).
-const DOUBLE_CLICK_MS: f64 = 500.0;
-const DOUBLE_CLICK_PT: f32 = 4.0;
+/// A press on a text field. It is the field's own until the button goes up.
+#[derive(Clone, Copy)]
+struct TextPress {
+    /// Where; far outside the window once the drag has begun.
+    at: (f32, f32),
+    /// 1, 2 (a double click) or 3.
+    clicks: u8,
+    shift: bool,
+    /// The page got the press too, because the field had no keyboard yet.
+    routed: bool,
+    /// The caret or the mark is set.
+    placed: bool,
+    held: bool,
+    /// A field that never gets the keyboard is not waited for any longer.
+    until: f64,
+}
+
+/// How long a press waits for the text of its field.
+const TEXT_PRESS_MS: f64 = 400.0;
+
+/// A hand is never quite still: a drag begins beyond this.
+const DRAG_PT: f32 = 3.0;
 
 fn near(a: (f32, f32), b: (f32, f32)) -> bool {
-    (a.0 - b.0).abs() <= DOUBLE_CLICK_PT && (a.1 - b.1).abs() <= DOUBLE_CLICK_PT
+    (a.0 - b.0).abs() <= DRAG_PT && (a.1 - b.1).abs() <= DRAG_PT
 }
 
 fn profile_point(x: f32, y: f32, dy: f32) -> (f32, f32) {
@@ -9576,6 +9781,24 @@ mod sidebar_panel_tests {
             self.run(1500.0);
         }
 
+        /// The sidebar rows that are drawn as the chosen one.
+        fn marked_rows(&self) -> Vec<String> {
+            fn find(nodes: &[swiftly_ui::a11y::A11yNode], out: &mut Vec<String>) {
+                for n in nodes {
+                    if n.role == swiftly_ui::a11y::Role::Tab
+                        && n.selected == Some(true)
+                        && n.bounds.is_some_and(|b| b[0] < 220.0 && b[2] < 240.0)
+                    {
+                        out.push(n.label.clone());
+                    }
+                    find(&n.children, out);
+                }
+            }
+            let mut out = Vec::new();
+            find(&self.s.a11y_nodes().1, &mut out);
+            out
+        }
+
         /// The newest bookmark of the sidebar, clicked; its id.
         fn bookmark(&mut self) -> String {
             self.bookmark_at(0)
@@ -9734,6 +9957,106 @@ mod sidebar_panel_tests {
                 }
             }
         }
+    }
+
+    /// A film of the Merkliste opened over "Anfragen" leaves with it: the row clicked next is the marked one. Its mark stayed
+    /// behind, and from then on no row was marked, on any page.
+    #[test]
+    fn no_mark_stays_behind_after_requests() {
+        let mut c = Clicks::new("requests");
+        for row in ["Start", "Filme", "Serien"] {
+            c.requests();
+            c.bookmark();
+            c.row(row);
+            assert_eq!(crate::desk::side().mark, None, "{row}");
+            assert_eq!(c.marked_rows(), [row], "{row}");
+        }
+    }
+
+    /// Clicks anywhere, thousands of them in an order nobody would write down: whenever a section stands in front with nothing
+    /// over it, its row is the one that is marked.
+    #[test]
+    fn the_row_of_the_page_in_front_is_marked_whatever_was_clicked() {
+        let steps = std::env::var("SWIFTLY_CLICKS").map_or(250, |n| n.parse().expect("a number"));
+        let mut wrong = Vec::new();
+        for seed in 1..=4_u64 {
+            let mut c = Clicks::new("anywhere");
+            let mut dice = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut roll = move |n: usize| {
+                dice ^= dice << 13;
+                dice ^= dice >> 7;
+                dice ^= dice << 17;
+                (dice % n as u64) as usize
+            };
+            let mut way: Vec<String> = Vec::new();
+            for _ in 0..steps {
+                fn all(nodes: &[swiftly_ui::a11y::A11yNode], out: &mut Vec<(String, [f32; 4])>) {
+                    for n in nodes {
+                        if let Some(b) = n.bounds.filter(|b| b[2] > 0.0 && b[3] > 0.0) {
+                            out.push((n.label.clone(), b));
+                        }
+                        all(&n.children, out);
+                    }
+                }
+                let what = match roll(12) {
+                    0 | 1 => {
+                        let _ = c.s.back(c.now);
+                        "Back".to_owned()
+                    }
+                    2 => {
+                        let _ = c.s.open_settings(c.now);
+                        "Settings".to_owned()
+                    }
+                    3 => {
+                        if c.s.top.is_none() {
+                            c.requests();
+                        }
+                        "Anfragen".to_owned()
+                    }
+                    _ => {
+                        let mut nodes = Vec::new();
+                        all(&c.s.a11y_nodes().1, &mut nodes);
+                        // Half of the clicks go into the sidebar, where the marks are.
+                        if roll(2) == 0 {
+                            nodes.retain(|(_, b)| b[0] < 220.0 && b[2] < 240.0);
+                        }
+                        if nodes.is_empty() {
+                            continue;
+                        }
+                        let (name, b) = nodes.swap_remove(roll(nodes.len()));
+                        let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+                        c.s.pointer_move(x, y, c.now);
+                        c.s.touch_down(x, y, c.now);
+                        c.s.touch_up(x, y, c.now + 40.0);
+                        name
+                    }
+                };
+                c.now += 60.0;
+                c.run([120.0, 500.0, 1200.0][roll(3)]);
+                way.push(what);
+                if c.s.top.is_some() || c.s.player.is_some() || c.s.tab > 2 {
+                    continue;
+                }
+                // A window over the app stands without the rows.
+                let mut nodes = Vec::new();
+                all(&c.s.a11y_nodes().1, &mut nodes);
+                if !nodes.iter().any(|(n, b)| n == "Serien" && b[0] < 220.0) {
+                    continue;
+                }
+                let want = ["Start", "Filme", "Serien"][c.s.tab];
+                let got = c.marked_rows();
+                if got != [want] {
+                    let from = way.len().saturating_sub(12);
+                    wrong.push(format!(
+                        "seed {seed}: {want} in front, marked {got:?}, {} after {:?}",
+                        c.state(),
+                        &way[from..]
+                    ));
+                    break;
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Back is the one way that leads to the film again; there its row is marked again.

@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 parley = "0.12.0"
 swash = "0.2.10"
+# The version swash uses: its automatic hinter, which swash cannot be told to take.
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
 unicode-segmentation = "1.13"
 swiftly-render = { path = "../swiftly-render" }
 swiftly-design = { path = "../swiftly-design" }

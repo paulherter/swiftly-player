@@ -80,13 +80,32 @@ fun offeringsParse(answer: String): Pair<List<Offering>, List<RemoteLive>> {
 /** The offers without what moves with every poll (place and its text), to tell a changed list from a moved clock. */
 private fun List<Offering>.steady() = map { it.copy(spot = 0.0, pointText = "") }
 
+/** Swiftly Connect belongs to the server: Plex tells no device about another. */
+val SwiftlyApplication.connectOffered: Boolean get() = kind() != "plex"
+
+/** Moves the Swiftly Connect switch: clears what the others play when it goes off, and tells the server at once. */
+fun SwiftlyApplication.connectSet(on: Boolean) {
+    settings.swiftlyConnect = on
+    if (!on) connectClear()
+    applicationRun.launch { runCatching { rk.connectReport(on).await() }.onFailure { AppLog.writeOut("[Swiftly Connect] nicht gemeldet: ${it.message}") } }
+}
+
+/** Nothing of another device stays on screen. */
+private fun SwiftlyApplication.connectClear() {
+    offerings.value = emptyList(); playTargets.value = emptyList()
+    remoteLive.value = null; remoteAsked.value = null; remoteSheet.value = null; takeoverSelection.value = null
+}
+
 /** Mirrors `TakeoverModel.inTimesAsk`. Nothing is asked while something plays here. */
 suspend fun SwiftlyApplication.offeringsFetch() {
     if (play.value != null) return
     // Ask about groups on the same tick (`SharedModel.start`); the state arrives via `sharedListen`.
     runCatching { withContext(Dispatchers.IO) { rk.syncPlayOfferingsAsk().await() } }
+    if (!settings.swiftlyConnect) return
     val (offers, live) = runCatching { offeringsParse(withContext(Dispatchers.IO) { rk.takeoverOfferings().await() }) }
         .getOrDefault(emptyList<Offering>() to emptyList())
+    // Switched off while the server was answering.
+    if (!settings.swiftlyConnect) return
     offerings.value = offers
     live.firstOrNull()?.let { remoteLive.value = it }
     // The same answer feeds "Übergeben an …"; the core kept it.
@@ -266,8 +285,9 @@ fun TakeoverStatus(app: SwiftlyApplication) {
  * changed (a session came or went), so an open sheet is not touched by a clock that only moved on.
  */
 suspend fun SwiftlyApplication.offeringsRefresh() {
-    if (play.value != null) return
+    if (play.value != null || !settings.swiftlyConnect) return
     val (offers, live) = runCatching { offeringsParse(withContext(Dispatchers.IO) { rk.takeoverOfferings().await() }) }.getOrNull() ?: return
+    if (!settings.swiftlyConnect) return
     if (offers.steady() != offerings.value.steady()) offerings.value = offers
     val first = offerings.value.firstOrNull()?.session
     val state = live.firstOrNull { it.session == first }

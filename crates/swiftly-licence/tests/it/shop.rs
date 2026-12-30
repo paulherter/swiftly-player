@@ -1,4 +1,4 @@
-//! A stand-in for the service, in memory: the rules of `Gemeinsam/plan-2212/teilen-schnittstelle.md` as far as an app
+//! A stand-in for the service, in memory: its rules as far as an app
 //! can notice them. It checks every request signature and signs licences with a key made up here.
 
 use std::collections::HashMap;

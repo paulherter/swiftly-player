@@ -358,7 +358,7 @@ private fun TvAskDialog(model: ServerAdminModel) {
     Dialog(onDismissRequest = { model.cancel() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val first = firstFocus()
         Box(Modifier.fillMaxSize().background(Theme.reason.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
-            Column(Modifier.widthIn(max = 550.dp).fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(Theme.area).padding(tvDp(gaps.xl)),
+            Column(Modifier.widthIn(max = 550.dp).fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerCard)).background(Theme.area).padding(tvDp(gaps.xl)),
                    verticalArrangement = Arrangement.spacedBy(tvDp(gaps.sm))) {
                 Text(title, style = TvTheme.rail, color = Theme.fontText)
                 note?.let { Text(it, style = TvTheme.body, color = Theme.fontQuiet) }

@@ -689,6 +689,9 @@ impl Shell {
     /// scroll for every app, Windows and Linux leave that to the app.
     pub fn set_shift(&mut self, on: bool) {
         self.shift = on;
+        if let Some(s) = &mut self.suite {
+            s.set_shift(on);
+        }
     }
 
     /// `delta` as the scroll views get it: with Shift held a vertical wheel (or touchpad) delta becomes the horizontal

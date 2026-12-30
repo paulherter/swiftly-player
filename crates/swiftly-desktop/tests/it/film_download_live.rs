@@ -1,7 +1,7 @@
 //! The film's detail page starts a download in the live desktop app (Linux + Windows): the row's "Laden" opens the
 //! add sheet on the Downloads page from the live title, "Laden" in the sheet downloads the file and its subtitles, the
 //! finished row opens the title page and Play there the player, offline (the fixture server is killed first), the subtitle rows are labelled
-//! "Englisch · SRT · Datei" and the cue is measured on the frames. Needs `target/debug/xtask` (`cargo build -p xtask`);
+//! "Englisch · SRT · Datei" and the cue stands in the finished window. Needs `target/debug/xtask` (`cargo build -p xtask`);
 //! without it the test says so and passes. Runs in a child process with a temporary `SWIFTLY_CONFIG_DIR`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -242,7 +242,6 @@ fn the_film_page_downloads_the_title_and_it_plays_offline_with_its_subtitle() {
         run_until(&mut suite, &clock, 30.0, |s| s.player_open()),
         "the player did not open from the title page"
     );
-    swiftly_desktop::live_play::probe_arm(true);
     let mut labels = Vec::new();
     run_until(&mut suite, &clock, 20.0, |s| {
         labels = s
@@ -259,39 +258,54 @@ fn the_film_page_downloads_the_title_and_it_plays_offline_with_its_subtitle() {
     let index = row.index;
     suite.player_intent(swiftly_vm::PlayerIntent::SelectSubtitle(index), now(&clock));
 
-    // The cue (1-3 s): the band's white/ink share inside it differs from the same positions with the subtitle off.
-    let window = |suite: &mut Suite, clock: &Instant| {
-        let mut got: Vec<(f32, f32)> = Vec::new();
+    // The app draws a text cue itself, over the picture: what counts is the finished window, not the engine's frames.
+    let at_cue = |suite: &mut Suite, clock: &Instant| {
         run_until(suite, clock, 25.0, |s| {
-            let pos = s.player().map_or(0.0, |p| p.vm().transport().position);
-            if let Some(v) = swiftly_desktop::live_play::probe_take()
-                && (1.4..2.6).contains(&pos)
-            {
-                got.push(v);
-            }
-            pos > 2.7
-        });
-        let n = got.len().max(1) as f32;
-        (
-            got.iter().map(|v| v.0).sum::<f32>() / n,
-            got.iter().map(|v| v.1).sum::<f32>() / n,
-            got.len(),
-        )
+            s.player()
+                .is_some_and(|p| (1.4..2.4).contains(&p.vm().transport().position))
+        })
     };
-    let on = window(&mut suite, &clock);
-    let t = now(&clock);
-    suite.player_intent(swiftly_vm::PlayerIntent::SelectSubtitle(-1), t);
-    suite.player_intent(swiftly_vm::PlayerIntent::SeekTo(1.0), t + 50.0);
-    run_until(&mut suite, &clock, 1.0, |_| false);
-    let off = window(&mut suite, &clock);
-    println!(
-        "labels {names:?}; cue window on (white {:.5}, ink {:.5}, {} frames), off (white {:.5}, ink {:.5}, {} frames)",
-        on.0, on.1, on.2, off.0, off.1, off.2
-    );
-    assert!(on.2 > 3 && off.2 > 3, "too few frames measured");
-    #[cfg(feature = "mpv")]
+    let shows = |suite: &mut Suite, clock: &Instant, name: &str| {
+        let player = suite.player().expect("the player");
+        let (list, _) = player.frame(now(clock));
+        let img = player.render_software(&list);
+        if let Some(dir) = std::env::var_os("SWIFTLY_PROOF_DIR") {
+            let file = PathBuf::from(dir).join(format!("film-ohne-server-{name}.png"));
+            img.write_png(&file).expect("the picture");
+        }
+        let white = img
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[..3].iter().all(|c| *c >= 235))
+            .count();
+        (player.vm().transport().subtitle.clone(), white)
+    };
+    let back = |suite: &mut Suite, clock: &Instant| {
+        suite.player_intent(swiftly_vm::PlayerIntent::SeekTo(0.0), now(clock));
+        run_until(suite, clock, 1.0, |_| false);
+    };
+    back(&mut suite, &clock);
+    assert!(at_cue(&mut suite, &clock), "the film does not play");
     assert!(
-        (on.0 - off.0).abs().max((on.1 - off.1).abs()) > 0.0003,
-        "no cue drawn offline"
+        run_until(&mut suite, &clock, 0.5, |s| s.player().is_some_and(|p| p
+            .vm()
+            .transport()
+            .subtitle
+            .is_some())),
+        "no line at its time"
+    );
+    let on = shows(&mut suite, &clock, "an");
+    // The same moment without it: the line goes, everything else in the window stays.
+    suite.player_intent(swiftly_vm::PlayerIntent::SelectSubtitle(-1), now(&clock));
+    let off = shows(&mut suite, &clock, "aus");
+    println!("labels {names:?}; with the subtitle {on:?}, without {off:?} (text, white pixels)");
+    assert_eq!(on.0.as_deref(), Some("Hello from the fixture"));
+    assert_eq!(off.0, None);
+    // 22 letters, 36 points high.
+    assert!(
+        on.1 > off.1 + 1500,
+        "the line is not in the finished picture"
     );
 }

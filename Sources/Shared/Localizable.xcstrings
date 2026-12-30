@@ -5354,6 +5354,29 @@
         }
       }
     },
+    "Abos verlängern sich, bis du sie bei Google Play kündigst" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abos verlängern sich, bis du sie bei Google Play kündigst"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subscriptions renew until you cancel them on Google Play"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подписки продлеваются, пока вы не отмените их в Google Play"
+          }
+        }
+      }
+    },
     "Abspann" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21858,6 +21881,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Золото"
+          }
+        }
+      }
+    },
+    "Google Play antwortet nicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google Play antwortet nicht"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google Play isn't responding"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google Play не отвечает"
           }
         }
       }

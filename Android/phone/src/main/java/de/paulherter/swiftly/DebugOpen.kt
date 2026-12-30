@@ -3,7 +3,7 @@ package de.paulherter.swiftly
 /**
  * Debug builds only: opens a page straight away by launch extras, for screenshots without taps.
  * `page` = start, movies, series, downloads, search, movie-detail, series-detail, watchlist, profile,
- * settings, playback-settings, appearance, home-settings, server-choice, sign-in, selection-sheet, player.
+ * settings, playback-settings, appearance, home-settings, server-choice, sign-in, selection-sheet, player, support, support-hint.
  * Titles take `itemId` (+ optional `itemName`). No counterpart on Apple; there it is a launch argument.
  */
 class DebugOpen(val page: String, val itemId: String, val itemName: String) {

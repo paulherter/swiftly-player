@@ -559,7 +559,7 @@ impl App {
         // The system's media widgets: tell them what plays, and let their buttons drive the player.
         if let Some(m) = run.media.as_mut() {
             m.update(run.shell.now_playing().as_ref(), now_ms);
-            for intent in m.intents() {
+            for intent in m.intents(now_ms) {
                 run.shell.player_intent(intent, now_ms);
             }
         }
@@ -743,6 +743,11 @@ impl App {
             (self.opts.dump_frame.as_deref())
                 .filter(|_| !self.dumped && self.frames_drawn >= self.opts.after_frames.max(1))
         });
+        let (soft, all) = if shot.is_some() {
+            list.soft_letters()
+        } else {
+            (0, 0)
+        };
         let draw_began = Instant::now();
         let drawn = run.gpu.draw(frame, &list, &run.shell, dump);
         run.held = (!more && run.shell.player_open()).then_some((list, built_at));
@@ -751,6 +756,7 @@ impl App {
         }
         match drawn {
             Ok(()) if shot.is_some() => {
+                crate::script::trace(&format!("letters between pixels {soft} of {all}"));
                 crate::script::trace(&format!(
                     "shot {}",
                     shot.as_deref()
@@ -996,7 +1002,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
         }
-        // The first rectangle never leaves the work area (a 1440x900 default on a 1280x800 screen) and is centred.
+        // The first rectangle never leaves the work area (a 1280x800 default on a 1280x800 screen with a taskbar) and is centred.
         #[cfg(target_os = "windows")]
         if !self.opts.offscreen {
             crate::win_shell::place_in_work_area(
@@ -1628,7 +1634,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             // The media keys also count while the window draws nothing, a paused film included.
             if let Some(m) = run.media.as_mut() {
-                for intent in m.intents() {
+                for intent in m.intents(now) {
                     run.shell.player_intent(intent, now);
                     run.other = true;
                     run.window.request_redraw();
@@ -1839,6 +1845,15 @@ impl App {
                 player_open: run.shell.player_open(),
                 text_focus: run.shell.wants_text(),
             };
+            // The play key counts whatever is open in the player, like the system's own buttons, and once per press.
+            if crate::window_rules::is_play_key(key) && ctx.player_open && !repeat {
+                if run.media.as_mut().is_none_or(|m| m.window_key(now)) {
+                    let toggle = swiftly_vm::PlayerIntent::TogglePlay;
+                    run.shell.player_intent(toggle, now);
+                }
+                self.input_changed();
+                return;
+            }
             if let Some(action) = crate::window_rules::resolve(key, self.mods, repeat, ctx)
                 && crate::window_rules::apply(action, &run.window, &mut run.shell, now)
             {

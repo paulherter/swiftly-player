@@ -223,3 +223,86 @@ fn an_appear_frame_is_skipped_on_the_first_build_and_under_reduce_motion() {
     u.set_parts(true);
     assert_eq!(button_x(&u.frame(16.0)), Some(96.0));
 }
+
+/// A placeholder that goes is drawn below the content that takes its place: over it, its grey tiles dimmed the content and the
+/// gaps between them stood out as bright stripes. What closes over the page (a menu, a box) still leaves above it.
+#[test]
+fn a_placeholder_leaves_below_its_content_and_a_box_above_it() {
+    const OLD: f32 = 120.0;
+    const NEW: f32 = 200.0;
+    let field = |w: f32| {
+        Node::rect(Color::new(1.0, 1.0, 1.0, 1.0), 0.0).frame(
+            Some(w),
+            Some(40.0),
+            Alignment::TOP_LEADING,
+        )
+    };
+    let page = |kids: Vec<Node>| {
+        Node::zstack(Alignment::TOP_LEADING, kids)
+            .frame(Some(400.0), Some(300.0), Alignment::TOP_LEADING)
+            .background(
+                Node::rect(Color::new(0.0, 0.0, 0.0, 1.0), 0.0),
+                Alignment::CENTER,
+            )
+    };
+    // Which of the three quads (ground, old, new) come in which order while the old one fades.
+    let order = |u: &mut Ui<bool>| {
+        let _ = u.frame(0.0);
+        u.set_parts(true);
+        let _ = u.frame(8.0);
+        let list = u.frame(60.0);
+        list.quads()
+            .iter()
+            .filter(|q| q.kind == QuadKind::Shape && q.opacity > 0.01)
+            .map(|q| q.rect.w)
+            .collect::<Vec<f32>>()
+    };
+    let swap = move |on: &bool, _: &Env, _: &Cx| {
+        page(vec![if *on {
+            field(NEW).key("content")
+        } else {
+            field(OLD).reveal_as("loading")
+        }])
+    };
+    let mut u = Ui::new(swap, false, env(), Cx::deterministic());
+    assert_eq!(
+        order(&mut u),
+        [400.0, OLD, NEW],
+        "over the ground, below the content"
+    );
+    run(&mut u, 60.0, 2000.0);
+    let left = u.frame(2000.0);
+    assert!(
+        left.quads().iter().all(|q| (q.rect.w - OLD).abs() > 0.5),
+        "it goes"
+    );
+    assert!(!u.needs_frame());
+
+    // The node it stood in goes as well: the nearest one that stays draws it, below what came there.
+    let deeper = move |on: &bool, _: &Env, _: &Cx| {
+        page(vec![if *on {
+            field(NEW).key("content")
+        } else {
+            Node::zstack(
+                Alignment::TOP_LEADING,
+                vec![field(OLD).reveal_as("loading")],
+            )
+            .key("room")
+        }])
+    };
+    let mut u = Ui::new(deeper, false, env(), Cx::deterministic());
+    assert_eq!(order(&mut u), [400.0, OLD, NEW]);
+
+    let boxed = move |on: &bool, _: &Env, _: &Cx| {
+        page(vec![if *on {
+            field(NEW).key("content")
+        } else {
+            field(OLD)
+                .exit_to(1.0, 0.0)
+                .opacity(1.0, swiftly_ui::feel::reveal())
+                .key("box")
+        }])
+    };
+    let mut u = Ui::new(boxed, false, env(), Cx::deterministic());
+    assert_eq!(order(&mut u), [400.0, NEW, OLD], "a box leaves above");
+}

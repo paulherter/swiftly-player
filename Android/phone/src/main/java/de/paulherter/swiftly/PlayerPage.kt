@@ -449,6 +449,8 @@ class PlayItem(
     }
     /** Whether sound comes or would come by itself: playing, waiting for data, or paused only by a short loss of the audio focus. */
     val playsByItself: Boolean get() = player.isPlaying || focusPause || startVeil == PlayerStartVeil.OPENING || (imageFree && !midFailed && player.wantsPlay)
+    /** Whether the next press of play/pause pauses (TV). */
+    val playsOn: Boolean get() = de.paulherter.swiftly.tv.TvPlayerRules.playsOn(imageFree, running, player.wantsPlay, atFileEnd)
     /** The app is off the screen (TV only, [screenLeft]). */
     private var away = false
     fun screenLeft() { away = true; comeBack.staysStill() }
@@ -523,7 +525,19 @@ class PlayItem(
         // The core answers "gone" by its time limit alone, and that limit may be over by now: this start is uncovered by a picture or a running
         // clock only. Without this a retry that was refused again ended in a black player instead of its page.
         veilOwed = true
-        if (formatRefused) { run.launch { decoderRetry(position) }; return }
+        val converted = p.method == "Transcode"
+        val sound = p.audioCodec?.let { EngineChoice.audioMime(it) }
+        // Refused again on the new way, the title goes on to the server's conversion by itself (`errorStep`).
+        val path = if (converted) RetryPath.Same else retryPath(player.lastError, player.tracksArrived, ffmpegAudioTried || deviceSoundFailures.knows(sound),
+            player.ffmpegDecodes(sound), softwareDecoder)
+        AppLog.writeOut("[Player] neuer Weg: $path")
+        when (path) {
+            RetryPath.Same -> {}
+            RetryPath.FfmpegSound -> { ffmpegAudioTried = true; player.ffmpegAudioPrefer(true) }
+            RetryPath.SoftwarePicture -> softwareDecoder = true
+            RetryPath.Device -> { ffmpegAudioTried = false; player.ffmpegAudioPrefer(false); softwareDecoder = p.softwareDecoder }
+        }
+        if (formatRefused && path != RetryPath.SoftwarePicture) { run.launch { decoderRetry(position) }; return }
         run.launch { mediaOpen(p.url, position.takeIf { it > 1 }) }
     }
     /** The stream broke off after the first picture and nothing brought it back (iOS `phase == .failed`): the page over the last picture, on every device. */
@@ -877,7 +891,7 @@ class PlayItem(
                     val code = player.lastError
                     val spot = if (imageFree) pointNow() else position
                     val facts = ErrorFacts(retryPassthrough ?: app.settings.passthrough, imageFree, plan?.dolbyVision, dvFirstFrameFailed,
-                        ffmpegAudioTried, code?.audio == true && player.ffmpegDecodes(code.audioMime), plan?.method == "Transcode", switches)
+                        ffmpegAudioTried || deviceSoundFailures.knows(code?.audioMime), code?.audio == true && player.ffmpegDecodes(code.audioMime), plan?.method == "Transcode", switches)
                     when (errorStep(code, facts)) {
                         // Decoded by the device or the FFmpeg extension, before telling the viewer.
                         ErrorStep.PcmOnly -> {
@@ -895,6 +909,7 @@ class PlayItem(
                         // E-AC-3, AC-3, DTS, TrueHD ..., before or after the first picture (a build without the FFmpeg libraries has none).
                         ErrorStep.FfmpegSound -> {
                             ffmpegAudioTried = true
+                            deviceSoundFailures.note(code?.audioMime)
                             player.ffmpegAudioPrefer(true)
                             AppLog.writeOut("[Media3] Ton-Dekoder des Geräts scheitert (${code?.name}, ${code?.audioMime}): neuer Versuch mit FFmpeg")
                             plan?.let { run.launch { mediaOpen(it.url, spot) } }
@@ -1121,6 +1136,7 @@ class PlayItem(
         if (dvOff) AppLog.writeOut("[Media3] Dolby Vision aus für diesen Titel (Profil $dv): Basisschicht als HDR10" +
             (if (dv7NoDecoder) " · das Gerät hat keinen Profil-7-Dekoder" else if (dvNoDecoder) " · das Gerät hat keinen Dolby-Vision-Dekoder" else if (dvFirstFrameFailed) " · kein Bild mit Dolby Vision" else ""))
         player.media3Configure(retryPassthrough ?: app.settings.passthrough, dvOff, app.settings.bufferLevel, app.settings.multiChannelAudio)
+        player.softwarePicturePrefer(softwareDecoder)
         player.openMedia3(address, since, subtitles, subtitleFormats)
         if (paused || homeHeld) player.pause() else player.play()
         // The speed the viewer set (shown in the UI) goes on now.
@@ -2275,8 +2291,13 @@ class PlayItem(
             val reported = if (timeHeld) lastGoodPoint else (player.time / 1000.0).coerceAtLeast(0.0)
             // "Next episode automatically" off: the core offers no card, so nothing advances by itself.
             app.rk.nextAutomaticSet(app.settings.nextAutomatic)
+            // **One loading from the press to the running film.** The tracks are chosen as soon as the file names them, still behind the loader:
+            // a subtitle track that is on makes the player read from a little earlier, and doing that after the first picture showed the
+            // film, then black, then the loader once more.
+            if (!imageFree && !tracksSelected && player.tracksArrived && player.audioTracksCount > 0) languagesApply()
+            val prepares = !imageFree && player.pictureHidden
             val answer = JSONObject(app.rk.playbackTick(
-                if (timeHeld) maxOf(length, duration) else length, reported, showsImage[0], player.isPlaying,
+                if (timeHeld) maxOf(length, duration) else length, reported, showsImage[0] && !prepares, player.isPlaying && !prepares,
                 player.audioTracksCount > 0, atPush, app.settings.introOutroAutomatic))
             if (startVeil == PlayerStartVeil.OPENING && !imageFree && !homeHeld &&
                 SystemClock.elapsedRealtime() - startedAt > playerStartTimeoutSeconds() * 1000)
@@ -2301,7 +2322,7 @@ class PlayItem(
                     AppLog.writeOut("[Karte] erstes Bild nach $since ms")
                 }
             }
-            if (answer.optBoolean("spurenAnwenden")) languagesApply()
+            if (answer.optBoolean("spurenAnwenden") && !tracksSelected) languagesApply()
             // After a seek the core returns the target position until VLC is there.
             if (!atPush && answer.has("position")) position = answer.getDouble("position")
             // A file whose header has no length (a cue-less MKV) reports none: the core's answer then carries the item's known runtime.
@@ -2626,10 +2647,13 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
     // The video's live copy for the small glass on it (buttons, pills, the hand-over box), which blurs it as the iPhone blurs the
     // live picture: taken while the controls or a menu show, about thirty times a second while it plays, four while it stands.
     val livePicture = remember { mutableStateOf<de.paulherter.swiftly.design.parts.SwiftlyPlayerPicture?>(null) }
-    val pictureWanted = visible || menuSession.isOpen
+    // Behind the start's loader the film is already read for its subtitles: the buttons over the loader must not take on its colours.
+    val behindLoader = !pictureUp && mediaWork.cardsSwitch == null
+    val pictureWanted = (visible || menuSession.isOpen) && !behindLoader
     val veilTop = with(LocalDensity.current) { 200.dp.toPx() }
     val veilBottom = with(LocalDensity.current) { 260.dp.toPx() }
-    LaunchedEffect(pictureWanted) {
+    LaunchedEffect(pictureWanted, behindLoader) {
+        if (behindLoader) livePicture.value = null
         if (!pictureWanted) return@LaunchedEffect
         while (true) {
             val engine = live?.engine ?: mediaWork.player
@@ -2843,10 +2867,26 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
             })
         }
 
+        // **The stream holds** (iOS `holdLayer`): the loader in place of play/pause, after eight seconds with the message.
+        val waits = playerWaits(pictureUp, isLive, smallWindow, mediaWork.cardsSwitch != null, mediaWork.restoring, mediaWork.switches,
+            mediaWork.running, mediaWork.buffers || mediaWork.pictureMissing) && !mediaWork.midFailed
+        val hold = rememberPlayerHold(waits, mayHint = !mediaWork.switches)
+        PlayerHoldLayer(hold, below = footBottom + rowBlock + PlayerMetric.bar)
+
+        // `Playerschleier`: flat, pure black at 42 % (`Theme.reason` lifted HDR video on iOS). **While the next
+        // episode's card is up it dims the picture** as with open controls, and the card lies in front.
+        // The veil as iOS `PlayerScrim` draws it: the flat picture tone plus a band at the top (200) and one at the bottom (260).
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = de.paulherter.swiftly.design.parts.SwiftlyVeilCurve.veil(maxOf(scrimCoverage, cardScrim)) }
+            .drawBehind { drawPlayerVeil(1f, 200.dp.toPx(), 260.dp.toPx()) })
+        // **The captions above the veil, below the buttons** (r12-r8; `SubtitleOverlay` sits above `scrim` on Apple): inside the video frame they lay
+        // under the 42 % veil and came out grey (brightest pixel 148 of 255).
+        if (!isLive) CaptionHost(mediaWork.player, captionArea, shown = !behindLoader)
+
         // **Start veil**: black until VLC has the first frame. Closing works earlier through the real top bar, which is
         // up over this veil (`topBarPresent`); the veil carries no buttons of its own (mirrors `startScrim`). Fades on the landing role, like `firstImagePresent` on iOS.
-        // If the card zooms into the picture it covers the change, so no loading screen on top.
-        PlayerFade(!pictureUp && mediaWork.cardsSwitch == null, SwiftlyMotion.Role.EmphasizedLand, instantIn = true) {
+        // If the card zooms into the picture it covers the change, so no loading screen on top. Above the captions: they come out from under
+        // it with the picture, never over a loader still standing.
+        PlayerFade(behindLoader, SwiftlyMotion.Role.EmphasizedLand, instantIn = true) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 val h = mediaWork.hint
                 // The title's picture under the loader (iOS `startScrim`), so a long start is not a black wall. Not for live, not on a failure.
@@ -2873,21 +2913,6 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
             }
         }
 
-        // **The stream holds** (iOS `holdLayer`): the loader in place of play/pause, after eight seconds with the message.
-        val waits = playerWaits(pictureUp, isLive, smallWindow, mediaWork.cardsSwitch != null, mediaWork.restoring, mediaWork.switches,
-            mediaWork.running, mediaWork.buffers || mediaWork.pictureMissing) && !mediaWork.midFailed
-        val hold = rememberPlayerHold(waits, mayHint = !mediaWork.switches)
-        PlayerHoldLayer(hold, below = footBottom + rowBlock + PlayerMetric.bar)
-
-        // `Playerschleier`: flat, pure black at 42 % (`Theme.reason` lifted HDR video on iOS). **While the next
-        // episode's card is up it dims the picture** as with open controls, and the card lies in front.
-        // The veil as iOS `PlayerScrim` draws it: the flat picture tone plus a band at the top (200) and one at the bottom (260).
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = de.paulherter.swiftly.design.parts.SwiftlyVeilCurve.veil(maxOf(scrimCoverage, cardScrim)) }
-            .drawBehind { drawPlayerVeil(1f, 200.dp.toPx(), 260.dp.toPx()) })
-        // **The captions above the veil, below the buttons** (r12-r8; `SubtitleOverlay` sits above `scrim` on Apple): inside the video frame they lay
-        // under the 42 % veil and came out grey (brightest pixel 148 of 255).
-        if (!isLive) CaptionHost(mediaWork.player, captionArea)
-
         // **The stream broke off** (iOS `midFailure`): the start's error page with the core's words for it, over the dimmed last picture.
         PlayerFade(!isLive && mediaWork.midFailed && !smallWindow, SwiftlyMotion.Role.Select) {
             val failure = remember { playerFailureWords(playerMidFailure(), mediaWork.formatRefused) }
@@ -2907,7 +2932,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
             // iOS `EpisodeCardView.card`: the glass card (the part's own size) on the right margin of the controls, `playerBottom` above the bottom.
             EpisodeCard(mediaWork, cardPresent, parts = true, card = { w, h, d ->
                 val safeWidth = w / d - edgePage.value * 2
-                val width = minOf(SwiftlyPending.playerNextWidth, safeWidth * 0.6f)
+                val width = SwiftlyPlayerNextCard.width(safeWidth, PlayerMetric.page.value)
                 val height = SwiftlyPlayerNextCard.height
                 val x = w / d - edgePage.value - PlayerMetric.page.value - width
                 val y = h / d - edgeBottom.value - SwiftlyPending.playerBottom - height
@@ -3165,6 +3190,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean
         }
         LaunchedEffect(menuSession.isOpen, menuSession.kind) {
             menuSession.tracksArrived = { mediaWork.player.tracksArrived }
+            menuSession.pictureShown = { mediaWork.player.picturesShown }
             if (menuSession.isOpen && menuSession.kind != null) {
                 if (live != null) liveTrackMarks(live, menuSession)
                 else { menuSession.audioSelected = mediaWork.audioSelectedId(); menuSession.subtitleSelected = mediaWork.player.spuTrack }

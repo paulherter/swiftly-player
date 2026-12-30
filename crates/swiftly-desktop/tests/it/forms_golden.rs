@@ -141,8 +141,14 @@ fn scenes(f: &Form) {
     let mut now = 0.0;
     // Settings: the profile hub, then the page with a choice list open, then the confirm question.
     let mut s = SettingsScreen::new(env(f), Cx::deterministic(), false);
+    // Where support can be shared the desktop page Konto ends with the row to the looks: a picture of its own.
+    let shared = if cfg!(feature = "share") && matches!(f.idiom, Idiom::Desktop) {
+        "_share"
+    } else {
+        ""
+    };
     check(
-        &format!("settings_{}_initial", f.name),
+        &format!("settings_{}_initial{shared}", f.name),
         &shoot!(s, &mut now, 400.0),
     );
     let mut s = SettingsScreen::new(env(f), Cx::deterministic(), true);

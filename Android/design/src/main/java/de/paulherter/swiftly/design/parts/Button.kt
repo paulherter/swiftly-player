@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Constraints
 import de.paulherter.swiftly.design.LocalReduceMotion
 import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.TypeToken
 import de.paulherter.swiftly.design.animateAlphaAsState
@@ -174,7 +175,7 @@ data class SwiftlyButtonStyle(
 
         fun radius(mode: SwiftlyButtonMode, stretches: Boolean): Float = when (mode) {
             SwiftlyButtonMode.Play, SwiftlyButtonMode.Primary -> SwiftlyTokens.Radius.button
-            SwiftlyButtonMode.Secondary -> SwiftlyTokens.Radius.control
+            SwiftlyButtonMode.Secondary -> SwiftlyCorner.control
             SwiftlyButtonMode.Icon -> if (stretches) SwiftlyTokens.Radius.button else SwiftlyTokens.Radius.pill
             SwiftlyButtonMode.Quiet -> SwiftlyTokens.Radius.small
             SwiftlyButtonMode.IconColumn -> SwiftlyTokens.Radius.button
@@ -591,7 +592,7 @@ fun Modifier.swiftlyDimPress(
     val pressed by interactionSource.collectIsPressedAsState()
     val focusedRaw by interactionSource.collectIsFocusedAsState()
     val focused = focusedRaw && markShown
-    val shape = smoothRoundedShape(SwiftlyTokens.Radius.control.dp)
+    val shape = smoothRoundedShape(SwiftlyCorner.control.dp)
     val dim by animateFloatAsState(
         if (pressed) SwiftlyPartsTheme.dimPressed else 1f,
         if (pressed) motion(SwiftlyMotion.Role.Instant) else motion(SwiftlyMotion.Role.Press), label = "dimPress",
@@ -653,7 +654,7 @@ fun Modifier.swiftlyWashFeedback(interactionSource: MutableInteractionSource, ki
         if (shown) motion(SwiftlyMotion.Role.Instant) else motion(SwiftlyMotion.Role.Press), label = "washDim",
     )
     // Rounded like every other surface: a wash was a hard rectangle with sharp corners.
-    val shape = smoothRoundedShape(SwiftlyTokens.Radius.control.dp)
+    val shape = smoothRoundedShape(SwiftlyCorner.control.dp)
     val tone = SwiftlyTokens.Colors.textPrimary.color
     return this
         .drawBehind {

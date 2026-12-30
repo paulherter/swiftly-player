@@ -781,7 +781,7 @@ pub(crate) fn cat_field_in(
             Alignment::CENTER,
         )
         .overlay(forms::focus_line(FIELD_RADIUS, focused), Alignment::CENTER);
-    let field = forms::tappable(n, f, key, FIELD_RADIUS);
+    let field = forms::typable(n, f, key, FIELD_RADIUS);
     match trailing {
         Some(extra) => field.overlay(extra, Alignment::TRAILING),
         None => field,

@@ -110,7 +110,7 @@ public struct SwiftlySupportOffer<ID: Hashable, Buy: View>: View {
                         ScrollView { choice(.leading).padding(.top, 56) }
                             // The light runs on behind this column: the system's own shade at its top would show as an edge.
                             .swiftlyTopEdgeIsOurs()
-                            .scrollIndicators(.hidden)
+                            .swiftlyNoScrollBars()
                             .scrollBounceBehavior(.basedOnSize)
                         footer
                     }
@@ -128,7 +128,7 @@ public struct SwiftlySupportOffer<ID: Hashable, Buy: View>: View {
                             }
                             .padding(.bottom, 8)
                         }
-                        .scrollIndicators(.hidden)
+                        .swiftlyNoScrollBars()
                         .scrollBounceBehavior(.basedOnSize)
                         footer.padding(.horizontal, 20).padding(.bottom, 4)
                     }
@@ -350,7 +350,7 @@ public struct SwiftlySupportCodeOffer: View {
                         .overlay(alignment: .trailing) { Rectangle().fill(.white.opacity(0.07)).frame(width: 1) }
                     ScrollView { pairing.padding(.top, 56).padding(.bottom, 32) }
                         .swiftlyTopEdgeIsOurs()
-                        .scrollIndicators(.hidden)
+                        .swiftlyNoScrollBars()
                         .scrollBounceBehavior(.basedOnSize)
                         .padding(.horizontal, 32)
                 }
@@ -363,7 +363,7 @@ public struct SwiftlySupportCodeOffer: View {
                     .padding(.top, 36)
                     .padding(.bottom, 20)
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
                 .scrollBounceBehavior(.basedOnSize)
             }
         }

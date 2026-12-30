@@ -57,6 +57,7 @@ import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.design.smoothRoundedShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.SwiftlyPartsTheme
 import de.paulherter.swiftly.design.parts.SwiftlySpinner
@@ -245,7 +246,7 @@ private fun IssueThread(d: SeerrIssueDetail, model: AdminIssuesModel) {
 /** One message of the thread: who and when over the words, the managers' names in the accent (`Bubble`). */
 @Composable
 private fun Bubble(m: SeerrIssueMessage) {
-    Column(Modifier.fillMaxWidth().clip(smoothRoundedShape(SwiftlyTokens.Radius.control.dp)).background(Theme.groupsArea)
+    Column(Modifier.fillMaxWidth().clip(smoothRoundedShape(SwiftlyCorner.control.dp)).background(Theme.groupsArea)
                .padding(horizontal = SwiftlyTokens.Spacing.md.dp, vertical = SwiftlyTokens.Spacing.sm.dp).semantics(mergeDescendants = true) { },
            verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
         Text(listOfNotNull(m.author, m.whenText).joinToString(" · "), style = Theme.small.copy(fontWeight = FontWeight.SemiBold),

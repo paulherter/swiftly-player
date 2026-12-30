@@ -2,7 +2,7 @@ import JellyfinKit
 import SwiftUI
 import SwiftlyDesign
 
-/// **The player in the state "läuft auf <device>"** (GLEICHHEIT-GERAETE.md row "Kapsel angetippt", DESIGN-REGELN B9): a tap
+/// **The player in the state "läuft auf <device>"**: a tap
 /// on the mini player of another device's playback opens the player frame, not playback here. The title's picture, the title with "Läuft auf …" under it, the X; the middle and the timeline steer the other
 /// device; "Hier weiterschauen" is the grey glass button in the slot of "Intro überspringen", a second choice.
 /// Built from the player's own parts (`BarTop`, `SwiftlyPlayerTransport`, `SwiftlyPlayerTimeRow`, `SwiftlyPlayerSkipPill`).

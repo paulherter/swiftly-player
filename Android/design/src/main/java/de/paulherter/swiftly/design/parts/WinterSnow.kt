@@ -26,7 +26,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * The Winter snow field (Rust-Pool/abn9-schnee-belege/REZEPT.md), from the one recipe (`design/tokens/snow.json` →
+ * The Winter snow field, from the one recipe (`design/tokens/snow.json` →
  * [SnowRecipe]). Nothing is stepped or stored: every flake's place is a formula of the snow's own [clock] and a seeded
  * hash, so a pause, a slow frame or a new width never makes it jump, stand still or start anew. The same steps as
  * `Werkzeuge/gen-snow-recipe.py` (its probe values are the test), `SnowField.swift` and `swiftly_design::snow_field`.

@@ -252,7 +252,7 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                              hint = if (series?.proofShown == true && !series.lossless) series.method else null,
                              buttonAlpha = fadeInAlpha, modifier = Modifier.tvSection(a, "kopf", TvSectionKind.Header),
                              logo = if (app.settings.titleAsLogo) series?.logo else null,
-                             heroTrim = 20.dp /* 40 pt: the series rail starts higher than the film one */,
+                             heroTrim = 15.dp /* 40 pt on tvOS, less 5 dp: the season's name stands higher in its line box than a row's name */,
                              scrollingBackdrop = backdropOwn, backdropStand = series?.tileImage, onDescriptionCut = { descriptionCut = it }) {
                     // Until the core knows the words the button is empty, dimmed and as wide as usual (tvOS `SeriesView`), and still a focus target.
                     // Mirrors `SeriesView.starte`: without a plan it reports instead of silently doing nothing.

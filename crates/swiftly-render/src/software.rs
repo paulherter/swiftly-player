@@ -203,6 +203,18 @@ fn run_out_mask(q: &DrawQuad, x: f32, s: f32) -> f32 {
     ((end * s - x) / (depth * s)).clamp(0.0, 1.0)
 }
 
+/// How strong the band of light of a [`QuadKind::Plane`] is at its middle.
+const PLANE_LIGHT: f32 = 0.42;
+
+/// White laid over `v` as soft light (W3C compositing).
+fn soft_white(v: f32) -> f32 {
+    if v <= 0.25 {
+        ((16.0 * v - 12.0) * v + 4.0) * v
+    } else {
+        v.sqrt()
+    }
+}
+
 /// Premultiplied colour of quad `q` at pixel centre `(x, y)`; `None` = untouched.
 fn shade(q: &DrawQuad, x: f32, y: f32, s: f32, src: &Sources) -> Option<Rgba> {
     let mask = round_clip_mask(q, x, y, s) * run_out_mask(q, x, s);
@@ -262,6 +274,36 @@ fn shade_unmasked(q: &DrawQuad, x: f32, y: f32, s: f32, src: &Sources) -> Option
             let k = c[3] * q.opacity;
             let t = sample(page, u, v);
             return Some(t.map(|v| v * k));
+        }
+        QuadKind::Plane => {
+            let page = src.images?;
+            let (nx, ny) = ((x - ox) / w, (y - oy) / h);
+            let (a, b, g) = (q.color2, q.border_color, q.gradient);
+            let depth = b.b * nx + b.a * ny + g[0];
+            if depth <= 0.0 {
+                return None;
+            }
+            let (u, v) = (
+                (a.r * nx + a.g * ny + a.b) / depth,
+                (a.a * nx + b.r * ny + b.g) / depth,
+            );
+            if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+                return None;
+            }
+            let (pw, ph) = page.size();
+            let (tu, tv) = region_uv(q.uv, u, v, pw, ph);
+            let mut t = sample(page, tu, tv);
+            for (v, tint) in t.iter_mut().zip(c) {
+                *v *= tint;
+            }
+            if g[1] != 0.0 || g[2] != 0.0 {
+                let shine = (1.0 - (g[1] * u + g[2] * v + g[3]).abs()).max(0.0) * PLANE_LIGHT;
+                for v in &mut t[..3] {
+                    *v += (soft_white(*v) - *v) * shine;
+                }
+            }
+            t[3] *= q.opacity;
+            return Some(premul(t));
         }
         _ => {}
     }

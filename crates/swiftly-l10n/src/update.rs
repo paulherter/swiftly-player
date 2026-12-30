@@ -264,6 +264,50 @@ pub fn notes_headline(notes: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The finished 1.2.0 has the version of its betas: only "Build 40" in the release text tells them apart. A beta 12 hears of
+    /// it, the finished app does not hear of itself. The largest number in the text counts, so the Mac's 70 must not stand there.
+    #[test]
+    fn a_beta_hears_of_the_finished_version_and_the_finished_version_does_not() {
+        let release = |text: &str| {
+            serde_json::json!([
+                {"tag_name": "v1.2.0", "body": text, "assets": [
+                    {"name": "Swiftly-Player-1.2.0-win-x64-Setup.exe", "browser_download_url": "https://x/s.exe", "size": 5},
+                    {"name": "swiftly-jellyfin_1.2.0_amd64.deb"},
+                    {"name": "Swiftly-Player-1.2.0.dmg"},
+                ]},
+                {"tag_name": "v1.2.0-beta.12", "prerelease": true, "body": "| Linux | GitHub | build 12 |",
+                 "assets": [{"name": "swiftly-jellyfin_1.2.0_amd64.deb"}]},
+            ])
+            .to_string()
+        };
+        let found = |text: &str, here: &str, build: i64, package| {
+            parse_releases(200, release(text).as_bytes(), here, build, package)
+                .unwrap()
+                .map(|r| (r.version, r.build))
+        };
+        let good = "Swiftly 1.2.0\r\n\r\nA new look on every device.\r\n\r\nBuild 40\r\n";
+        for package in [DesktopPackage::Windows, DesktopPackage::Linux] {
+            let new = Some(("1.2.0".to_owned(), Some(40)));
+            assert_eq!(found(good, "1.2.0", 12, package), new, "beta 12");
+            assert_eq!(found(good, "1.1.1", 6, package), new, "1.1.1");
+            assert_eq!(
+                found(good, "1.2.0", 40, package),
+                None,
+                "the finished 1.2.0"
+            );
+            assert_eq!(
+                found("A new look.", "1.2.0", 12, package),
+                None,
+                "no number"
+            );
+            let both = "Build 40, Mac: build 70";
+            assert!(
+                found(both, "1.2.0", 40, package).is_some(),
+                "the Mac's number too"
+            );
+        }
+    }
+
     fn release(tag: &str, body: &str, assets: &str) -> Vec<u8> {
         format!(r#"{{"tag_name":"{tag}","body":{body:?},"assets":{assets}}}"#).into_bytes()
     }

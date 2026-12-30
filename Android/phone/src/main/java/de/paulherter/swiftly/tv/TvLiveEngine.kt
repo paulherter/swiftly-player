@@ -153,6 +153,7 @@ class TvLiveEngine(private val context: Context,
             if (p != null && liveSoundRetry(errorKindOf(error), ffmpegSoundFirst, ::ffmpegAudioDecodes)) {
                 de.paulherter.swiftly.AppLog.writeOut("[LiveTV] sound decoder failed, FFmpeg takes the sound")
                 ffmpegSoundFirst = true
+                de.paulherter.swiftly.deviceSoundFailures.note(errorKindOf(error).audioMime)
                 p.seekToDefaultPosition()
                 p.prepare()
                 return

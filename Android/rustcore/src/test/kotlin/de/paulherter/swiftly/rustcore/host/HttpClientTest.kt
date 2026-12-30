@@ -18,6 +18,8 @@ import org.junit.Test
 import java.net.URL
 
 class HttpClientTest {
+    private companion object { const val FILM = 3 * 1024 * 1024 + 7 }
+
     private val seen = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
     private val server = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
@@ -28,6 +30,9 @@ class HttpClientTest {
                     "/post303" -> MockResponse().setResponseCode(303).addHeader("Location", "/final")
                     "/post307" -> MockResponse().setResponseCode(307).addHeader("Location", "/final")
                     "/slow" -> MockResponse().setBodyDelay(1500, java.util.concurrent.TimeUnit.MILLISECONDS).setBody("late")
+                    // A server that ignores `Range` and sends the whole film; the second one names no length.
+                    "/film" -> MockResponse().setBody(okio.Buffer().write(ByteArray(FILM)))
+                    "/film-chunked" -> MockResponse().setChunkedBody(okio.Buffer().write(ByteArray(FILM)), 64 * 1024)
                     "/404" -> MockResponse().setResponseCode(404).setBody("nope")
                     else -> MockResponse().addHeader("X-Test", "1").setBody("ok")
                 }
@@ -103,6 +108,15 @@ class HttpClientTest {
 
     @Test fun requestTimeoutIsReportedAsNsUrlTimeout() = runBlocking {
         try { client.send(req("/slow", timeout = 200UL)); fail() } catch (e: HttpFailure.Network) { assertEquals(-1001, e.code) }
+    }
+
+    /** The start of the next episode is asked for with `Range`: more than that never lands in memory. */
+    @Test fun aWholeFilmInsteadOfItsStartIsAFailedAnswer() = runBlocking {
+        for (path in listOf("/film", "/film-chunked")) {
+            val start = req(path).let { it.copy(headers = it.headers + NetHeader("Range", "bytes=0-1048575")) }
+            try { client.send(start); fail(path) } catch (e: HttpFailure.Network) { assertEquals(path, -1017, e.code) }
+            assertEquals(path, FILM, client.send(req(path)).body.size)
+        }
     }
 
     @Test fun refusedConnectionIsMinus1004() = runBlocking {

@@ -1238,11 +1238,12 @@ pub fn search_field(cx: &Cx, icons: &Icons, v: &swiftly_ui::field::FieldView, tv
         )
         .key("field")
         .on_tap(Action::from("field.focus"))
+        .text_box()
 }
 
 /// The Mac's live search field (`SwiftlySearchField(.floating)`, `Field.swift:236-273`): a glass capsule 48 high, 16 either
 /// side (4 at the end while there is text to clear), the 17 pt magnifier and the 17/400 text 8 apart, the clear glyph in a
-/// 44 x 44 field; no focus ring (`focusEffectDisabled`). The caller sets the width and the place.
+/// 44 x 44 field. The caller sets the width and the place.
 pub fn search_field_mac(cx: &Cx, icons: &Icons, v: &swiftly_ui::field::FieldView) -> Node {
     let look = search_look_mac();
     let filled = !v.display.text.is_empty();
@@ -1280,9 +1281,13 @@ pub fn search_field_mac(cx: &Cx, icons: &Icons, v: &swiftly_ui::field::FieldView
         .frame(None, Some(high), Alignment::LEADING)
         .background(crate::desk::glass_chip(high / 2.0), Alignment::CENTER)
         .overlay(crate::desk::glass_rim(high), Alignment::CENTER)
-        .cursor(swiftly_ui::Cursor::Text)
+        .overlay(
+            crate::forms::focus_line(high / 2.0, v.focused),
+            Alignment::CENTER,
+        )
         .key("field")
         .on_tap(Action::from("field.focus"))
+        .text_box()
 }
 
 /// Type and colours of the Mac search field (`labelField`: 17 regular, +0.02): on its glass the typed word is pure white, the

@@ -323,7 +323,7 @@ public struct SwiftlySelectionList<Record: Identifiable>: View {
         }
         // As tall as the entries, at most `sheetListMax`: a bare `maxHeight` would leave dead space below the last row.
         .frame(height: min(contentHeight, SwiftlyPartsTheme.sheetListMax))
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
         .swiftlySheetListFade()
 
         SwiftlySheetEnd { opened = false }
@@ -590,7 +590,7 @@ private struct CardFromBelow<SheetContent: View>: ViewModifier {
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
                 .scrollDisabled(!scrolls)
                 .frame(height: min(contentHeight, contentMax))
             }

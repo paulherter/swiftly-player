@@ -1825,6 +1825,11 @@ impl LoginScreen {
         self.sync();
         true
     }
+    /// What of a text field lies at `(x, y)`.
+    pub(crate) fn text_hit(&self, x: f32, y: f32) -> swiftly_ui::field::TextHit {
+        self.ui.text_hit(x, y)
+    }
+
     /// The mouse went down at `(x, y)` (page coordinates): the field under it gets the keyboard and the caret goes where
     /// the pointer is (a double click selects the word).
     pub fn pointer_press(&mut self, x: f32, y: f32, shift: bool) {
@@ -1877,12 +1882,7 @@ impl LoginScreen {
             None,
             swiftly_text::Align::Start,
         );
-        let shown = layout.hit_test(x - tx, 0.0);
-        let index = crate::field_book::committed_index(
-            state.editor.text(),
-            state.editor.is_password(),
-            shown,
-        );
+        let index = layout.hit_test(x - tx, 0.0);
         let _ = self
             .book
             .apply(&TextInputEvent::SetCaret { index, extend }, 0.0);

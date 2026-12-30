@@ -48,6 +48,7 @@ import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.clockText
 import de.paulherter.swiftly.uniqueRowKeys
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import de.paulherter.swiftly.CaptionLayer
@@ -620,31 +621,31 @@ private fun DayBox(live: TvLiveModel, current: LiveDayChip?, anchor: androidx.co
         val a = anchor ?: return@Box
         val width = 210.dp
         val x = with(density) { (a.right - origin.x).toDp() } - width
-        val y = with(density) { (a.bottom - origin.y).toDp() } + 6.dp
-        Column(Modifier.offset(x = maxOf(0.dp, x), y = y).width(width)
-                .shadow(15.dp, smoothRoundedShape(TvTheme.cornerArea), ambientColor = Color.Black.copy(alpha = 0.5f), spotColor = Color.Black.copy(alpha = 0.5f))
-                .clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.area).padding(tvDp(SwiftlyTokens.TV.Spacing.xs))
+        val y = with(density) { (a.bottom - origin.y).toDp() } + TvTheme.panelGap
+        // The page goes dark behind the open box, as behind every menu.
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = de.paulherter.swiftly.design.parts.SwiftlyTvLook.menuVeil)))
+        Column(Modifier.offset(x = maxOf(0.dp, x), y = y).width(width).tvMenuGlass(smoothRoundedShape(TvTheme.cornerCard)).padding(TvTheme.panelInset)
                 .focusProperties { exit = { FocusRequester.Cancel } }.focusGroup(),
             verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs))) {
-            Text(live.daySheetTitle, style = TvTheme.small, color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.md), vertical = tvDp(SwiftlyTokens.TV.Spacing.xs)))
-            Column(Modifier.heightIn(max = 215.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs))) {
+            Text(live.daySheetTitle, style = TvTheme.small, color = SwiftlyTokens.Colors.textOnGlass.color, modifier = Modifier.padding(horizontal = TvTheme.rowInner, vertical = tvDp(SwiftlyTokens.TV.Spacing.xs)))
+            Column(Modifier.heightIn(max = 215.dp).verticalScroll(rememberScrollState())) {
                 live.days.forEach { d ->
                     val chosen = d.dayStartUtcMs == current?.dayStartUtcMs
                     FocusArea(if (chosen || (current == null && d === live.days.first())) Modifier.focusRequester(first) else Modifier,
                               magnifier = 1f, perform = { choose(d) }) { focus ->
-                        // tvOS `DayRowStyle`: quiet at rest, the day on screen in primary text, the focused row white with dark text.
-                        Row(Modifier.fillMaxWidth().height(36.dp).clip(smoothRoundedShape(TvTheme.corner))
-                                .background(if (focus) TvTheme.focusWhite else Color.Transparent).padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.md)),
+                        // A row of a menu (tvOS `TVMenuRowStyle`), the day on screen ticked at its end.
+                        val ink = if (focus) Theme.reason else SwiftlyTokens.Colors.textOnGlass.color
+                        Row(Modifier.fillMaxWidth().height(TvTheme.menuRowHeight).clip(smoothRoundedShape(TvTheme.cornerMenuRow))
+                                .background(if (focus) TvTheme.focusWhite else Color.Transparent).semantics { selected = chosen }.padding(horizontal = TvTheme.rowInner),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Text(d.title, style = TvTheme.button,
-                                 color = if (focus) SwiftlyTokens.Colors.baseBlack.color else if (chosen) Theme.fontText else Theme.fontQuiet, maxLines = 1, modifier = Modifier.weight(1f))
-                            if (chosen) Symbol(Glyph.Checkmark, 12.dp, color = if (focus) SwiftlyTokens.Colors.baseBlack.color else Theme.font, strength = Strength.Semibold)
+                            Text(d.title, style = TvTheme.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = ink, maxLines = 1, modifier = Modifier.weight(1f))
+                            if (chosen) Symbol(Glyph.Checkmark, 12.dp, color = ink, strength = Strength.Semibold)
                         }
                     }
                 }
             }
             if (live.daySheetFootnote.isNotEmpty())
-                Text(live.daySheetFootnote, style = TvTheme.small, color = Theme.fontVeryQuiet, modifier = Modifier.padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.md), vertical = tvDp(SwiftlyTokens.TV.Spacing.xs)))
+                Text(live.daySheetFootnote, style = TvTheme.small, color = SwiftlyTokens.Colors.textOnGlass.color, modifier = Modifier.padding(horizontal = TvTheme.rowInner, vertical = tvDp(SwiftlyTokens.TV.Spacing.xs)))
         }
     }
 }
@@ -680,7 +681,7 @@ private fun LoadingRows(focus: FocusRequester, held: (Boolean) -> Unit) {
     val words = translated("Wird aktualisiert")
     Column(Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { held(it.isFocused) }.focusable()
             .semantics { contentDescription = words }, verticalArrangement = Arrangement.spacedBy(cellGap)) {
-        repeat(4) { LoadField(Modifier.fillMaxWidth().height(cellHeight), TvTheme.corner) }
+        repeat(4) { LoadField(Modifier.fillMaxWidth().height(cellHeight), TvTheme.cornerCell) }
     }
 }
 
@@ -744,7 +745,7 @@ private fun Grid(live: TvLiveModel, focus: LiveFocus?, scrollMin: Int, snap: Boo
                 style = Theme.group.copy(letterSpacing = 0.sp, fontFeatureSettings = "tnum"), color = Theme.onAccent, maxLines = 1,
                 modifier = Modifier.layout { m, c ->
                         val p = m.measure(c.copy(minWidth = 0, maxWidth = androidx.compose.ui.unit.Constraints.Infinity))
-                        layout(c.maxWidth, p.height) { p.place((nowX.dp.toPx() - p.width / 2f).toInt(), 0) }
+                        layout(c.maxWidth, p.height) { p.place((nowX.dp.toPx() - p.width / 2f).toInt(), 1.5.dp.roundToPx()) }
                     }.height(18.dp).background(Theme.accent, androidx.compose.foundation.shape.CircleShape)
                     .padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.xs)).wrapContentHeight(Alignment.CenterVertically))
         }
@@ -781,7 +782,7 @@ private fun Grid(live: TvLiveModel, focus: LiveFocus?, scrollMin: Int, snap: Boo
                             val w = maxOf(cellMinWidth.value, rawW - (x - rawX))
                             // A cell too narrow for its text keeps its block but hides the words (tvOS `showsText`).
                             val showsText = w >= 16f + cellMinWidth.value
-                            Column(Modifier.offset(x = x.dp).width(w.dp).height(cellHeight).clip(smoothRoundedShape(TvTheme.corner))
+                            Column(Modifier.offset(x = x.dp).width(w.dp).height(cellHeight).clip(smoothRoundedShape(TvTheme.cornerCell))
                                     .background(if (on) TvTheme.focusWhite else Theme.area).padding(horizontal = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs), Alignment.CenterVertically)) {
                                 if (showsText) Text(if (gap) translated("Keine Programmdaten") else cell.title, style = TvTheme.tile,
@@ -871,6 +872,7 @@ fun TvLivePlayer(live: TvLiveModel, onClose: () -> Unit) {
         menu.audioSelected = t?.audio?.firstOrNull { it.selected }?.index?.toInt() ?: -1
         menu.subtitleSelected = if (t?.subtitlesOff == true) -1 else t?.subtitles?.firstOrNull { it.selected }?.index?.toInt() ?: -1
         menu.tracksArrived = { true }
+        menu.pictureShown = { true }
         menu.open(kind)
     }
     // A sheet closed: back to the pill that opened it, with the controls up.
@@ -1257,7 +1259,7 @@ private fun TvLiveSearch(live: TvLiveModel, onTune: (String) -> Unit, onLater: (
 @Composable
 private fun TvResultRow(time: String, title: String, meta: String?, airing: Boolean = false, perform: () -> Unit) {
     FocusArea(Modifier.fillMaxWidth(), magnifier = 1f, perform = perform) { focus ->
-        Row(Modifier.fillMaxWidth().height(42.dp).clip(smoothRoundedShape(TvTheme.corner)).background(tvRowSurface(focus)).padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.lg)),
+        Row(Modifier.fillMaxWidth().height(42.dp).clip(smoothRoundedShape(TvTheme.cornerRow)).background(tvRowSurface(focus)).padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.lg)),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.md))) {
             Text(time, style = TvTheme.small.copy(fontFeatureSettings = "tnum"), color = tvRowInk(focus).copy(alpha = 0.6f), maxLines = 1, modifier = Modifier.width(75.dp))
             Text(title, style = TvTheme.tile, color = tvRowInk(focus), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -1300,7 +1302,7 @@ fun TvLiveOnNowRail() {
 @Composable
 private fun TvOnNowCard(logo: String?, title: String, meta: String, perform: () -> Unit) {
     FocusArea(Modifier.semantics { contentDescription = "$title, $meta" }, magnifier = 1f, perform = perform) { focus ->
-        Column(Modifier.size(TvTheme.landscapeWidth, TvTheme.landscapeHeight).clip(smoothRoundedShape(TvTheme.corner)).background(tvRowSurface(focus))
+        Column(Modifier.size(TvTheme.landscapeWidth, TvTheme.landscapeHeight).clip(smoothRoundedShape(TvTheme.cornerWide)).background(tvRowSurface(focus))
                 .padding(tvDp(SwiftlyTokens.TV.Spacing.sm)), verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.xs))) {
             logo?.let { ServerPicture(it, null, Modifier.height(28.dp), alignment = Alignment.CenterStart, contentScale = androidx.compose.ui.layout.ContentScale.Fit) }
             Spacer(Modifier.weight(1f))

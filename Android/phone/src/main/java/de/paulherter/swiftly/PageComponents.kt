@@ -409,11 +409,13 @@ fun LoadField(modifier: Modifier, corner: Dp = Theme.cornerTile) =
 /** Mirrors `ArtworkPlaceholder`: 2:3 poster, then the real tile's caption (title line, caption gap, quiet line) at the tokens' line heights. */
 @Composable
 fun TilePlaceholder() {
+    // The caption's lines grow with the system text size, up to the cap of a fixed-height part.
+    val grow = LocalDensity.current.fontScale.coerceAtMost(de.paulherter.swiftly.design.SwiftlyPending.typeCapFixedHeight)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LoadField(Modifier.fillMaxWidth().aspectRatio(2f / 3f))
         Column(verticalArrangement = Arrangement.spacedBy(de.paulherter.swiftly.design.parts.SwiftlyTileTheme.captionGap.dp)) {
-            LoadField(Modifier.fillMaxWidth().height(SwiftlyTokens.TypeScale.labelTile.lineHeight.dp), 3.dp)
-            LoadField(Modifier.size(42.dp, SwiftlyTokens.TypeScale.captionSmall.lineHeight.dp), 3.dp)
+            LoadField(Modifier.fillMaxWidth().height((SwiftlyTokens.TypeScale.labelTile.lineHeight * grow).dp), 3.dp)
+            LoadField(Modifier.size(42.dp, (SwiftlyTokens.TypeScale.captionSmall.lineHeight * grow).dp), 3.dp)
         }
     }
 }
@@ -621,6 +623,8 @@ class SheetRequest(val title: String, val entries: List<Choice>, val selected: S
                    * status bar, ground `reason` instead of `area`. The content column fills it.
                    */
                   val full: Boolean = false,
+                  /** Where the page has the room, a `full` sheet is a window of this size in the middle (the support page on a tablet). */
+                  val window: androidx.compose.ui.geometry.Size? = null,
                   /** One quiet line under the title, for a question that needs a word of reassurance (`note`). */
                   val note: String? = null,
                   /** Drawn behind the content over the whole card (`SheetModifier.light`, `LookGlowLayer`). */
@@ -675,7 +679,7 @@ private fun PartSheet(w: SheetRequest, opened: Boolean, close: () -> Unit) {
         val draw = w.backdrop
         val light: (@Composable () -> Unit)? = if (draw != null) ({ Box(Modifier.fillMaxSize(), content = draw) }) else null
         de.paulherter.swiftly.design.parts.SwiftlySheetCarrier(
-            opened, { if (!it) close() }, dimmed = w.dimmed, large = w.full, scrollsContent = w.scrollContent,
+            opened, { if (!it) close() }, dimmed = w.dimmed, large = w.full, scrollsContent = w.scrollContent, window = w.window,
             light = light,
         ) {
             val own = w.content

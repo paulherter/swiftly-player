@@ -433,8 +433,7 @@ struct OriginGuardTests {
             let task = session.dataTask(with: first)
             defer { task.cancel() }
             let sent = Followed(next)
-            (session.delegate as? any URLSessionTaskDelegate)?.urlSession?(
-                session, task: task, willPerformHTTPRedirection: answer, newRequest: next) { sent.request = $0 }
+            session.askDelegate(task, answered: answer, next: next) { sent.request = $0 }
             let names = Set((sent.request?.allHTTPHeaderFields ?? [:]).keys.map { $0.lowercased() })
             #expect(names.isDisjoint(with: Self.access))
         }
@@ -455,8 +454,7 @@ struct OriginGuardTests {
         let task = session.dataTask(with: first)
         defer { task.cancel() }
         let sent = Followed(next)
-        (session.delegate as? any URLSessionTaskDelegate)?.urlSession?(
-            session, task: task, willPerformHTTPRedirection: answer, newRequest: next) { sent.request = $0 }
+        session.askDelegate(task, answered: answer, next: next) { sent.request = $0 }
         return Set((sent.request?.allHTTPHeaderFields ?? [:]).keys.map { $0.lowercased() }).intersection(access)
     }
 
@@ -496,8 +494,7 @@ struct OriginGuardTests {
             let answer = try #require(HTTPURLResponse(url: first.url!, statusCode: status, httpVersion: nil, headerFields: nil))
             let task = session.dataTask(with: first)
             defer { task.cancel() }
-            (session.delegate as? any URLSessionTaskDelegate)?.urlSession?(
-                session, task: task, willPerformHTTPRedirection: answer, newRequest: next) { sent.request = $0 }
+            session.askDelegate(task, answered: answer, next: next) { sent.request = $0 }
             if stays {
                 #expect(sent.request?.httpMethod == method, "\(status)")
                 #expect(sent.request?.httpBody == first.httpBody, "\(status)")
@@ -521,8 +518,7 @@ struct OriginGuardTests {
                                      ("http://jf.guard.test/a?ApiKey=made-up-1&b=a+b%2f", "http://jf.guard.test/a?b=a+b%2f"),
                                      ("https://jf.guard.test/c?ApiKey=made-up-1", "https://jf.guard.test/c?ApiKey=made-up-1")] {
                 let next = URLRequest(url: try #require(URL(string: goal))), sent = Followed(next)
-                (session.delegate as? any URLSessionTaskDelegate)?.urlSession?(
-                    session, task: task, willPerformHTTPRedirection: answer, newRequest: next) { sent.request = $0 }
+                session.askDelegate(task, answered: answer, next: next) { sent.request = $0 }
                 #expect(sent.request?.url?.absoluteString == expected)
             }
         }
@@ -700,6 +696,7 @@ struct OriginGuardTests {
         #expect(settled == (elsewhere ? [] : [report.id]))
     }
 
+    #if os(macOS)
     /// Also when it has moved to https.
     @available(macOS 15, *)
     @Test(arguments: [ServerKind.jellyfin, .emby, .plex])
@@ -712,6 +709,7 @@ struct OriginGuardTests {
         #expect(!secure.text.isEmpty, "it was asked over https")
         #expect(!applies)
     }
+    #endif
 
     private final class Way: @unchecked Sendable { var back = "" }
 
@@ -801,6 +799,20 @@ struct OriginGuardTests {
         init(_ request: URLRequest) { self.request = request }
     }
 }
+}
+
+private extension URLSession {
+    /// Puts a redirect to the session's own delegate, as the system does. Its method is optional on Apple's systems and always there on
+    /// Linux, so `?` after its name does not build there.
+    func askDelegate(_ task: URLSessionTask, answered: HTTPURLResponse, next: URLRequest,
+                     then: @escaping @Sendable (URLRequest?) -> Void) {
+        let own = delegate as? any URLSessionTaskDelegate
+        #if canImport(FoundationNetworking)
+        own?.urlSession(self, task: task, willPerformHTTPRedirection: answered, newRequest: next, completionHandler: then)
+        #else
+        own?.urlSession?(self, task: task, willPerformHTTPRedirection: answered, newRequest: next, completionHandler: then)
+        #endif
+    }
 }
 
 /// Whether a test server has ended.

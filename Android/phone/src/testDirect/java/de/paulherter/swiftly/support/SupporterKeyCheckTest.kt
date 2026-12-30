@@ -212,4 +212,15 @@ class SupporterKeyCheckTest {
         val code = java.io.File("src/direct/java/de/paulherter/swiftly/support/FlavorSupport.kt").readText()
         assertTrue(code.contains("override val keyEntry = \"Unterstützer-Schlüssel\""))
     }
+
+    /** The line that names the stores stands over the code of this build, in every language, and in none of the folders Google Play gets. */
+    @Test fun theLineThatNamesTheStoresStaysHere() {
+        val key = Regex("CODE_LINE = \"(.+)\"").find(java.io.File("src/shareDirect/kotlin/de/paulherter/swiftly/share/OwnPurchase.kt").readText())!!.groupValues[1]
+        for (language in listOf("de", "en", "ru")) {
+            assertTrue(language, java.io.File("src/shareDirect/assets/texts/$language.sharedirect.json").readText().contains("\"$key\": "))
+        }
+        val others = listOf("src/main", "src/play", "src/share", "src/sharePlay").flatMap { java.io.File(it).walkTopDown().filter { f -> f.extension in setOf("kt", "json") } }
+        assertTrue("only ${others.size} files read", others.size > 100)
+        assertTrue(others.none { key in it.readText() })
+    }
 }

@@ -562,7 +562,7 @@ struct SeriesDetailView: View {
     }
 
     private var extrasSection: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             LazyHStack(spacing: SwiftlyTokens.Spacing.md) {
                 ForEach(more?.extras ?? [], id: \.rowKey) { extra in
                     ExtraEntry(model: model, extra: Item(rust: extra), look: RustTileLook(extra), prepares: $prepares,
@@ -573,6 +573,7 @@ struct SeriesDetailView: View {
             }
             .padding(.horizontal, Theme.margin(wide: wide))
         }
+        .swiftlyNoScrollBars()
         .padding(.top, SwiftlyTokens.Spacing.page)
     }
 
@@ -919,7 +920,7 @@ struct EpisodesRow: View {
                     Image(icon: "arrow.down.circle.fill", size: 16)
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.5), radius: 2)
-                        // lint-components: allow lint debt after beta 3, replace with token/component (Design-Arbeit NACH-REDESIGN.md)
+                        // lint-components: allow lint debt after beta 3, replace with token/component
                         .padding(6)
                         .accessibilityHidden(true)
                 }
@@ -1041,7 +1042,7 @@ struct SeasonView: View {
                     }
                 }
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             // The header is an inset of the scroll area with the same fade as the settings pages: the episodes run
             // underneath instead of being cut at a hard edge below it.
             .fadingUnderSubpageHeader(title: season.shownSeasonName) { back() }

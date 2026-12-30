@@ -9,6 +9,9 @@
 //! a freshly built app), a copied test executable (cargo's `name-0123456789abcdef`), a run with a check option
 //! ([`crate::cli::Options::is_check_run`]) and everything started with `SWIFTLY_OWN_DIR_REQUIRED=1`. An installed app
 //! started by a person is none of these.
+//!
+//! One such program is started by people: the app they built themselves, or the plain window of a demo. It gets one fixed
+//! folder beside the profile ([`crate::store::developer_dir`]) instead of being stopped, see [`choose_for_a_person`].
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -39,20 +42,60 @@ pub fn is_required() -> bool {
     static BUILD_OUTPUT: OnceLock<bool> = OnceLock::new();
     cfg!(test)
         || REQUIRED.load(Ordering::Relaxed)
-        || std::env::var_os("SWIFTLY_OWN_DIR_REQUIRED").is_some_and(|v| !v.is_empty() && v != "0")
+        || is_ordered()
         || *BUILD_OUTPUT
             .get_or_init(|| std::env::current_exe().is_ok_and(|exe| is_build_output(&exe)))
+}
+
+/// Whether the environment asks for a folder of its own.
+fn is_ordered() -> bool {
+    std::env::var_os("SWIFTLY_OWN_DIR_REQUIRED").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Set once this process uses the folder for people who build the app.
+static DEVELOPER: AtomicBool = AtomicBool::new(false);
+
+/// Whether this process uses [`crate::store::developer_dir`].
+pub(crate) fn is_developer() -> bool {
+    DEVELOPER.load(Ordering::Relaxed)
+}
+
+/// Whether this program was built here and not installed.
+pub fn is_built_here() -> bool {
+    std::env::current_exe().is_ok_and(|exe| is_build_output(&exe))
+}
+
+/// Gives a run that a person started, and that would be stopped for naming no folder, the fixed one for people who build the
+/// app, and returns it. Called by `main` alone, after it has ruled out the check runs. From then on the run is like one that
+/// named the folder itself: the rules of [`allowed`] stay, and the sign-ins never go to the system vault.
+///
+/// `None` changes nothing: the installed app, a run that chose its folder, a test executable, and a run with
+/// `SWIFTLY_OWN_DIR_REQUIRED`.
+pub fn choose_for_a_person() -> Option<PathBuf> {
+    let is_test =
+        cfg!(test) || std::env::current_exe().map_or(true, |exe| is_test_executable(&exe));
+    if !is_required() || is_ordered() || is_test || crate::store::config_dir_is_chosen() {
+        return None;
+    }
+    // Without a home folder the place would depend on where the program was started.
+    let dir = Some(crate::store::developer_dir()).filter(|d| d.is_absolute())?;
+    crate::store::set_config_dir_override(&dir);
+    DEVELOPER.store(true, Ordering::Relaxed);
+    Some(dir)
+}
+
+/// Whether `exe` carries the name cargo gives a test executable (`name-0123456789abcdef`), wherever it lies.
+fn is_test_executable(exe: &Path) -> bool {
+    exe.file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.rsplit_once('-'))
+        .is_some_and(|(_, tail)| tail.len() == 16 && tail.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Whether `exe` was built here and not installed: it lies in a cargo profile folder, or it is a test executable copied
 /// from one.
 fn is_build_output(exe: &Path) -> bool {
-    let hashed = exe
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .and_then(|s| s.rsplit_once('-'))
-        .is_some_and(|(_, tail)| tail.len() == 16 && tail.bytes().all(|b| b.is_ascii_hexdigit()));
-    hashed
+    is_test_executable(exe)
         || exe
             .ancestors()
             .skip(1)

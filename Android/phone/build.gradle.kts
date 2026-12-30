@@ -86,7 +86,7 @@ android {
         minSdk = 28
         targetSdk = 36
         // `versionCode` only rises (Google Play) and is never shown; bump it with `Werkzeuge/bump-version.sh`.
-        versionCode = 56
+        versionCode = 59
         versionName = "1.2.0"
         // The number people see: "Build N" = CURRENT_PROJECT_VERSION in project.yml, which restarts at 1 for every new
         // version (same as the Apple apps and the desktop apps).
@@ -182,6 +182,7 @@ if (share) {
     android.sourceSets.getByName("main").assets.srcDir("src/share/assets")
     // What counts as this device's purchase besides the store's: the stored key in the direct build, nothing in the Play build.
     android.sourceSets.getByName("direct").kotlin.srcDir("src/shareDirect/kotlin")
+    android.sourceSets.getByName("direct").assets.srcDir("src/shareDirect/assets")
     android.sourceSets.getByName("play").kotlin.srcDir("src/sharePlay/kotlin")
     // The link in the QR code opens the app (`ShareLinkActivity`).
     androidComponents.onVariants { it.sources.manifests.addStaticManifestFile("src/share/AndroidManifest.xml") }

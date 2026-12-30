@@ -68,12 +68,15 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.LocalReduceMotion
 import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.TypeToken
 import de.paulherter.swiftly.design.motion
@@ -180,8 +183,8 @@ object SwiftlyTileMetrics {
     fun radius(mode: SwiftlyTileMode, size: SwiftlyTileSize): Float {
         val base = when (mode) {
             SwiftlyTileMode.Poster -> SwiftlyTokens.Radius.tile
-            SwiftlyTileMode.Landscape -> SwiftlyTokens.Radius.tileWide
-            SwiftlyTileMode.Square -> SwiftlyTokens.Radius.tileSmall
+            SwiftlyTileMode.Landscape -> SwiftlyCorner.tileWide
+            SwiftlyTileMode.Square -> SwiftlyCorner.tileSmall
             SwiftlyTileMode.Channel -> SwiftlyTokens.Radius.thumb
             SwiftlyTileMode.Person -> return SwiftlyTokens.Radius.pill
         }
@@ -576,14 +579,18 @@ fun SwiftlyTileBreathe(modifier: Modifier = Modifier) {
     }
 }
 
+/** The room one line of [style] takes at the current text size: a box of the bare token height cut descenders with larger text. */
+@Composable
+private fun lineRoom(style: TextStyle): Dp = with(LocalDensity.current) { style.lineHeight.toDp() }
+
 /** Two bars where the caption's two lines will stand: same line heights, so nothing moves when the text arrives. */
 @Composable
 fun SwiftlyTileCaptionPlaceholder(factor: Float, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy((SwiftlyTileTheme.captionGap * factor).dp)) {
-        Box(Modifier.fillMaxWidth().height(SwiftlyTokens.TypeScale.labelTile.lineHeight.times(factor).dp), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.fillMaxWidth().height(lineRoom(partText(SwiftlyTileCaptionRules.scaled(SwiftlyTileCaptionRules.titleToken, factor)))), contentAlignment = Alignment.CenterStart) {
             Box(Modifier.fillMaxWidth().height((SwiftlyTileTheme.captionBarHeight * factor).dp).clip(smoothRoundedShape((SwiftlyTileTheme.captionBarCorner * factor).dp))) { SwiftlyTileBreathe() }
         }
-        Box(Modifier.height(SwiftlyTokens.TypeScale.captionSmall.lineHeight.times(factor).dp), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.height(lineRoom(partText(SwiftlyTileCaptionRules.scaled(SwiftlyTileCaptionRules.subtitleToken, factor)))), contentAlignment = Alignment.CenterStart) {
             Box(
                 Modifier.width((SwiftlyTileTheme.captionSubWidth * factor).dp).height((SwiftlyTileTheme.captionSubHeight * factor).dp)
                     .clip(smoothRoundedShape((SwiftlyTileTheme.captionSubCorner * factor).dp)),
@@ -598,7 +605,6 @@ fun SwiftlyTileCaptionPlaceholder(factor: Float, modifier: Modifier = Modifier) 
 object SwiftlyTileCaptionRules {
     val titleToken: TypeToken get() = SwiftlyTokens.TypeScale.labelTile
     val subtitleToken: TypeToken get() = SwiftlyTokens.TypeScale.captionSmall
-    fun lineHeight(token: TypeToken, fixed: Boolean): Float? = if (fixed) token.lineHeight else null
     fun scaled(token: TypeToken, factor: Float): TypeToken =
         if (factor == 1f) token else TypeToken(token.size * factor, token.weight, token.tracking * factor, token.lineHeight * factor)
 }
@@ -607,7 +613,7 @@ object SwiftlyTileCaptionRules {
  * Caption under a tile: the title (label.tile) and one quiet line below it (caption.small). Model-free: strings and the two
  * colours go in. The width is the tile's; the part only sets type, gap and line limits.
  *
- * - [fixedLines]: every line gets its token line height, so tiles of a row end at the same height.
+ * - [fixedLines]: every line gets its style's line height, grown with the system text size, so tiles of a row end at the same height.
  * - [factor]: type multiplier (TV 2).
  */
 @Composable
@@ -638,23 +644,23 @@ fun SwiftlyTileCaption(
             horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
         ) {
             // One line unless the caller allows more: two would end the tiles of a row at different heights.
-            val titleH = SwiftlyTileCaptionRules.lineHeight(titleToken, fixedLines)
-            Box(Modifier.fillMaxWidth().then(if (titleH != null) Modifier.height(titleH.dp) else Modifier), contentAlignment = box) {
+            val titleH = if (fixedLines) lineRoom(titleStyle) else null
+            Box(Modifier.fillMaxWidth().then(if (titleH != null) Modifier.height(titleH) else Modifier), contentAlignment = box) {
                 BasicText(title, style = titleStyle, maxLines = titleLines, overflow = TextOverflow.Ellipsis)
             }
             val lineMark = LocalSwiftlyTileLineMark.current
             if (lineMark != null) {
-                val subH = SwiftlyTileCaptionRules.lineHeight(subToken, fixedLines)
+                val subH = if (fixedLines) lineRoom(subStyle) else null
                 Row(
-                    Modifier.fillMaxWidth().then(if (subH != null) Modifier.height(subH.dp) else Modifier),
+                    Modifier.fillMaxWidth().then(if (subH != null) Modifier.height(subH) else Modifier),
                     Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start), Alignment.CenterVertically,
                 ) {
                     lineMark()
                     if (subtitle != null) BasicText(subtitle, style = subStyle, maxLines = subtitleLines, overflow = TextOverflow.Ellipsis)
                 }
             } else if (subtitle != null) {
-                val subH = SwiftlyTileCaptionRules.lineHeight(subToken, fixedLines)
-                Box(Modifier.fillMaxWidth().then(if (subH != null) Modifier.height(subH.dp) else Modifier), contentAlignment = box) {
+                val subH = if (fixedLines) lineRoom(subStyle) else null
+                Box(Modifier.fillMaxWidth().then(if (subH != null) Modifier.height(subH) else Modifier), contentAlignment = box) {
                     BasicText(subtitle, style = subStyle, maxLines = subtitleLines, overflow = TextOverflow.Ellipsis)
                 }
             }

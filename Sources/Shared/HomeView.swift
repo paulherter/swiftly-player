@@ -507,7 +507,7 @@ struct HomeView: View {
         .onChange(of: atTop) { _, _ in settleNotice() }
         // The "when" for the "how" above: the genre rows cross-fade when they arrive.
         .animation(Theme.reveal, value: state.genreRails.map(\.name))
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
         #if DEBUG
         // Proof hook: `-SwiftlyHomeScrollY <pt>` scrolls the page that far after the rows arrived (screenshots of the bars).
         .scrollPosition($debugScroll)
@@ -669,7 +669,7 @@ struct HomeView: View {
     /// Your genres as chips, the same ones that would otherwise be rows.
     /// Corner like a button, not round: round is what an image is.
     private var genreChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 ForEach(model.startGenres, id: \.self) { name in
                     NavigationLink(value: GenreRoute(name: name)) {
@@ -682,6 +682,7 @@ struct HomeView: View {
             }
             .padding(.horizontal, Theme.margin(wide: wide))
         }
+        .swiftlyNoScrollBars()
     }
 
     /// What the Start load depends on; the `.task` restarts, and reloads, only when this changes.
@@ -961,7 +962,7 @@ private struct Rail: View {
             }
             #endif
 
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal) {
                 // Align top: without it the stack centers, and a tile with only one text line
                 // (a movie without an episode code) sits lower than the series beside it.
                 // **`LazyHStack`, not `HStack`.** A row can hold twenty posters, three are
@@ -1002,9 +1003,10 @@ private struct Rail: View {
                 }
                 .padding(.horizontal, Theme.margin(wide: wide))
             }
+            .swiftlyNoScrollBars()
             // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
             .swiftlyRailHoverRoom()
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .railPaging(landscape ? .landscape(wide: wide) : .posters(wide: wide))
         }
         // So `LazyVStack` does not have to estimate; the reasoning is at `railsHeightValue`.

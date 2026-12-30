@@ -66,6 +66,13 @@ def generate(doc):
             for b in notes:
                 z.append(f"- **{b['name']}** — {b['notiz']}")
             z.append("")
+    z.append("## Agent skills \"motion\" and \"break-the-ui\"\n")
+    z.append(
+        "The skills in `.agents/skills/motion` and `.agents/skills/break-the-ui` are adapted from Emil Kowalski's skills "
+        "(https://github.com/emilkowalski/skills), MIT License, Copyright (c) 2026 Emil Kowalski. They were changed by the "
+        "Swiftly project and are not reviewed or endorsed by him. They are documentation for contributors and not part of "
+        "the apps. The license text is in `LICENSE-emil-kowalski.txt` in both folders.\n"
+    )
     z.append("## License texts\n")
     texts = sorted({t for b in doc["bausteine"] for t in b["texte"]})
     for t in texts:

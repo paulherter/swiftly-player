@@ -12,10 +12,20 @@ use swiftly_desktop::{app, cli, headless};
 fn main() -> ExitCode {
     swiftly_desktop::win_shell::attach_parent_console();
     // A check run (a script, a picture, a smoke run) never touches the profile of the person, not even its crash.log.
-    if let Ok(Some(opts)) = cli::parse(std::env::args().skip(1))
-        && opts.is_check_run()
-    {
-        swiftly_desktop::own_dir::require();
+    if let Ok(Some(opts)) = cli::parse(std::env::args().skip(1)) {
+        if opts.is_check_run() {
+            swiftly_desktop::own_dir::require();
+        }
+        // The app somebody built, or a demo opened by hand: a folder for that, beside the profile.
+        if !opts.is_automatic()
+            && let Some(dir) = swiftly_desktop::own_dir::choose_for_a_person()
+        {
+            eprintln!(
+                "swiftly-desktop: settings, sign-in and cache of this start are in {}, apart from the installed app \
+                 (SWIFTLY_CONFIG_DIR chooses another folder)",
+                dir.display()
+            );
+        }
     }
     // While there is only this thread.
     swiftly_desktop::local_address::keep_from_the_proxy();
@@ -30,6 +40,27 @@ fn main() -> ExitCode {
             );
             ExitCode::from(swiftly_desktop::crash::EXIT_CRASH)
         }
+    }
+}
+
+/// For somebody who built the app: a demo is not the app, and without libmpv nothing plays. One line each, in the terminal.
+fn say_what_this_build_is(live: bool) {
+    const REAL_APP: &str = "cargo run -p swiftly-desktop --features mpv -- --app";
+    if !live {
+        eprintln!(
+            "swiftly-desktop: this is the demo with built-in content, not the real app. The real app: {REAL_APP}"
+        );
+    } else if cfg!(not(feature = "mpv")) {
+        eprintln!("swiftly-desktop: this build cannot play video. With video: {REAL_APP}");
+    }
+    #[cfg(feature = "mpv")]
+    if live {
+        // Beside the start: loading the library takes a moment.
+        std::thread::spawn(|| {
+            if let Err(e) = swiftly_player_surface::mpv::is_installed() {
+                eprintln!("swiftly-desktop: no video, {e}");
+            }
+        });
     }
 }
 
@@ -49,15 +80,11 @@ fn run() -> ExitCode {
     };
     let mut opts = opts;
     // A release build starts the real app unless a demo or a headless run was asked for.
-    let asked = opts.app
-        || opts.player
-        || opts.home.is_some()
-        || opts.gpu_bench
-        || opts.frames.is_some()
-        || opts.autoplay
-        || opts.smoke_play.is_some();
-    if !cfg!(debug_assertions) && !asked && opts.smoke.is_none() {
+    if !cfg!(debug_assertions) && !opts.asks_for_a_demo() && opts.smoke.is_none() {
         opts.live = true;
+    }
+    if !opts.is_automatic() && swiftly_desktop::own_dir::is_built_here() {
+        say_what_this_build_is(opts.live);
     }
     // The real app runs once per user; a second launch hands its links and files to the first.
     if opts.live {

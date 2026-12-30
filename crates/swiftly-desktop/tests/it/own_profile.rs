@@ -167,3 +167,167 @@ fn every_test_of_this_binary_has_a_folder_of_its_own() {
         "no test writes to the system vault"
     );
 }
+
+/// The built app itself, started by a person or by a script. Only on Linux: without a display its window fails right after the
+/// app has touched its folder, elsewhere it would open one.
+#[cfg(target_os = "linux")]
+mod the_built_app {
+    use super::{Home, Path, PathBuf, STOPPED};
+    use std::process::{Command, Output, Stdio};
+    use std::time::{Duration, Instant};
+
+    /// The folder for people who build the app, below a home folder.
+    const DEVELOPER: &str = ".config/swiftly-dev";
+
+    fn built() -> &'static Path {
+        Path::new(env!("CARGO_BIN_EXE_swiftly-desktop"))
+    }
+
+    /// The same program under another name, in a folder where nothing was built.
+    fn copied(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("own-profile-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(name);
+        std::fs::hard_link(built(), &exe).unwrap();
+        exe
+    }
+
+    fn start(exe: &Path, home: &Home, args: &str, env: &[(&str, &Path)]) -> Output {
+        let run = home.0.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let mut c = Command::new(exe);
+        c.args(args.split_whitespace())
+            .current_dir(&run)
+            .env("HOME", &home.0)
+            .env("XDG_CONFIG_HOME", home.0.join(".config"))
+            .env("XDG_RUNTIME_DIR", &run)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for name in [
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "WAYLAND_SOCKET",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "LOCALAPPDATA",
+            "SWIFTLY_CONFIG_DIR",
+            "SWIFTLY_CACHE_DIR",
+            "SWIFTLY_OWN_DIR_REQUIRED",
+        ] {
+            c.env_remove(name);
+        }
+        c.envs(env.iter().copied());
+        let mut child = c.spawn().unwrap();
+        let begin = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if begin.elapsed() > Duration::from_secs(60) {
+                child.kill().unwrap();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child.wait_with_output().unwrap()
+    }
+
+    /// What lies in the decoy home besides the folder of the developer and the one the child ran in.
+    fn profile(home: &Home) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut all = home.content();
+        all.retain(|p, _| {
+            !p.starts_with(home.0.join(DEVELOPER)) && !p.starts_with(home.0.join("run"))
+        });
+        all
+    }
+
+    fn assert_own_folder(exe: &Path, args: &str) -> String {
+        let home = Home::new("person");
+        // The tracks of the old app lie beside both folders and belong to the person too.
+        std::fs::write(
+            home.0.join(".config/de.paulherter.swiftly.plist"),
+            "decoy tracks",
+        )
+        .unwrap();
+        let before = profile(&home);
+        let out = start(exe, &home, args, &[]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(profile(&home), before, "{args}: the profile changed");
+        assert_eq!(out.status.code(), Some(1), "no display, {args}: {said}");
+        let own = home.0.join(DEVELOPER);
+        assert!(own.join("crash.log").exists(), "{args}: {said}");
+        let named = said
+            .lines()
+            .filter(|l| l.contains(&*own.to_string_lossy()))
+            .count();
+        assert_eq!(named, 1, "one line names the folder, {args}: {said}");
+        said
+    }
+
+    #[test]
+    fn started_by_a_person_it_uses_the_folder_for_developers() {
+        let real = "cargo run -p swiftly-desktop --features mpv -- --app";
+        for demo in ["--demo app", "--demo home --state empty"] {
+            let said = assert_own_folder(built(), demo);
+            let lines = said.lines().filter(|l| l.contains("this is the demo"));
+            assert_eq!(lines.filter(|l| l.contains(real)).count(), 1, "{said}");
+        }
+        assert_own_folder(built(), "");
+        let said = assert_own_folder(built(), "--app");
+        assert!(!said.contains("this is the demo"), "{said}");
+        // An installed app opens a demo there as well, never over the profile, and says nothing about building.
+        let said = assert_own_folder(&copied("swiftly-player"), "--demo app");
+        assert!(!said.contains("cargo run"), "{said}");
+    }
+
+    fn assert_stops(exe: &Path, args: &str, env: &[(&str, &Path)]) {
+        let home = Home::new("alone");
+        let before = home.content();
+        let out = start(exe, &home, args, env);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(STOPPED), "{args}: {said}");
+        assert!(said.contains("SWIFTLY_CONFIG_DIR"), "{args}: {said}");
+        let mut after = home.content();
+        after.remove(&home.0.join("run"));
+        assert_eq!(after, before, "{args}: something was written");
+    }
+
+    #[test]
+    fn a_check_run_and_a_copied_test_executable_still_stop() {
+        for args in [
+            "--app --quit-after 1",
+            "--app --offscreen",
+            "--app --script none.txt",
+            "--app --dump-frame a.png",
+            "--demo app --quit-after 1",
+            "--demo app --offscreen",
+            "--demo app --script none.txt",
+            "--demo app --dump-frame a.png",
+            "--demo app --latency",
+        ] {
+            assert_stops(built(), args, &[]);
+        }
+        for args in ["", "--app", "--demo app"] {
+            assert_stops(
+                built(),
+                args,
+                &[("SWIFTLY_OWN_DIR_REQUIRED", Path::new("1"))],
+            );
+            assert_stops(&copied("it-c48633e818a277ec"), args, &[]);
+        }
+    }
+
+    /// Neither named nor through a link in the place of the folder for developers.
+    #[test]
+    fn the_profile_is_no_folder_for_developers() {
+        let home = Home::new("link");
+        std::os::unix::fs::symlink(home.0.join(".config/swiftly"), home.0.join(DEVELOPER)).unwrap();
+        let before = profile(&home);
+        for args in ["--app", "--demo app"] {
+            let out = start(built(), &home, args, &[]);
+            assert_eq!(out.status.code(), Some(STOPPED), "{args}");
+            let own = home.0.join(".config/swiftly");
+            let out = start(built(), &home, args, &[("SWIFTLY_CONFIG_DIR", &own)]);
+            assert_eq!(out.status.code(), Some(STOPPED), "{args}");
+        }
+        assert_eq!(profile(&home), before, "the profile changed");
+    }
+}

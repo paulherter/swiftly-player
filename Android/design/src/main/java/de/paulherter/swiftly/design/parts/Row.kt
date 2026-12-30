@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.paulherter.swiftly.design.ColorToken
 import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.TypeToken
 import de.paulherter.swiftly.design.motion
@@ -302,8 +303,8 @@ private fun defaultMargin(size: SwiftlyDevice): Float = when (size) {
 }
 
 private fun groupRadius(size: SwiftlyDevice): Float = when (size) {
-    SwiftlyDevice.Phone, SwiftlyDevice.Pad -> SwiftlyTokens.Radius.group
-    SwiftlyDevice.Desktop -> SwiftlyTokens.Radius.tileSmall
+    SwiftlyDevice.Phone, SwiftlyDevice.Pad -> SwiftlyCorner.group
+    SwiftlyDevice.Desktop -> SwiftlyCorner.tileSmall
     SwiftlyDevice.Tv -> SwiftlyPartsTheme.rowGroupRadiusTV
 }
 

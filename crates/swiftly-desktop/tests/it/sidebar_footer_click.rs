@@ -41,6 +41,20 @@ fn named(s: &Shell, label: &str) -> Option<[f32; 4]> {
 }
 
 #[test]
+fn a_screen_reader_can_press_the_profile_avatar() {
+    let mut s = shell();
+    let mut now = 0.0;
+    run(&mut s, &mut now, 600.0);
+    let mut v = Vec::new();
+    flat(&s.a11y_nodes().1, &mut v);
+    let face = v
+        .iter()
+        .find(|n| n.label == "Profil")
+        .expect("the profile avatar is announced");
+    assert!(face.activatable, "the avatar offers no press: {face:?}");
+}
+
+#[test]
 fn a_click_anywhere_on_the_profile_avatar_leads_to_the_settings() {
     // Fractions of the avatar's width and height.
     for (fx, long) in [0.2_f32, 0.5, 0.8]

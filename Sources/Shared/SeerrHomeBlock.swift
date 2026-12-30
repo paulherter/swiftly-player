@@ -104,7 +104,7 @@ struct SeerrHomeBlock: View {
         VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
             RailTitle(name: info.railTitle)
                 .padding(.horizontal, Theme.margin(wide: wide))
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
                     ForEach(info.rail) { card in
                         SeerrTitleLink(card, row: "seerr-requests") {
@@ -115,9 +115,10 @@ struct SeerrHomeBlock: View {
                 }
                 .padding(.horizontal, Theme.margin(wide: wide))
             }
+            .swiftlyNoScrollBars()
             // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
             .swiftlyRailHoverRoom()
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .railPaging(.posters(wide: wide))
         }
     }
@@ -267,7 +268,7 @@ private struct SwipeAwayCard: View {
             }
             .scrollTargetLayout()
         }
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
         .scrollClipDisabled()
         .scrollTargetBehavior(.viewAligned)
         // The card starts in the middle field, without a scroll animation (a scroll position set after the first frame

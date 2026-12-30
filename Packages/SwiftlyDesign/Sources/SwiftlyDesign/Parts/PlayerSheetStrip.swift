@@ -168,7 +168,7 @@ public struct SwiftlyPlayerSheetStrip<Content: View>: View {
                 LazyHStack(alignment: .top, spacing: SwiftlyPending.playerTileGap) { content }
                     .scrollTargetLayout()
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .scrollClipDisabled()
             .onAppear { if let focus { reader.scrollTo(focus, anchor: .center) } }
         }

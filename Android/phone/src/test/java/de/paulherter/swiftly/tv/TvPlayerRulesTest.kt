@@ -30,12 +30,21 @@ class TvPlayerRulesTest {
         val player = listOf("src/main/java", "phone/src/main/java").map { File(it, "de/paulherter/swiftly/tv/TvPlayer.kt") }.first { it.isFile }
         val code = player.readLines().filter { !it.trimStart().startsWith("//") }.joinToString(" ").replace(Regex("\\s+"), " ")
         assertTrue("Play/Pause tries again there, whatever was wanted before",
-            code.contains("runSet(if (mediaWork.midFailed) true else if (mediaWork.inGroup) !mediaWork.running else !wanted[0], source)"))
+            code.contains("runSet(if (mediaWork.midFailed) true else if (mediaWork.inGroup) !mediaWork.running else !mediaWork.playsOn, source)"))
         val keys = code.substringAfter("fun runSet(should: Boolean, source: String) { ", "")
         assertTrue("the page answers first, before a group", keys.startsWith("if (mediaWork.midFailed) {"))
         val page = keys.substringBefore("return }")
         assertTrue("Play is the button, Pause only halts",
             page.contains("if (should) { runCatching { remoteHandset.requestFocus() }; mediaWork.midAgain() } else mediaWork.halt()"))
         assertFalse("the button keeps the focus", page.contains("barTake()") || page.contains("showItem()"))
+    }
+
+    /** One press each time: the answer follows what the engine was told, not its late report. */
+    @Test fun aPressPausesWhateverIsMeantToPlay() {
+        assertTrue("plays", TvPlayerRules.playsOn(pictureUp = true, running = true, wantsPlay = true, atEnd = false))
+        assertTrue("buffers or lands after a seek, nothing reported yet", TvPlayerRules.playsOn(pictureUp = true, running = false, wantsPlay = true, atEnd = false))
+        assertFalse("something else paused it a moment ago", TvPlayerRules.playsOn(pictureUp = true, running = true, wantsPlay = false, atEnd = false))
+        assertFalse("the end: play starts it over", TvPlayerRules.playsOn(pictureUp = true, running = false, wantsPlay = true, atEnd = true))
+        assertFalse("still opening", TvPlayerRules.playsOn(pictureUp = false, running = false, wantsPlay = true, atEnd = false))
     }
 }

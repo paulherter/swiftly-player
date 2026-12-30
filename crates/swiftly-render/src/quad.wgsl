@@ -58,6 +58,11 @@ const KIND_GLYPH: u32 = 4u;
 const KIND_COLOR_GLYPH: u32 = 7u;
 const KIND_BACKDROP: u32 = 5u;
 const KIND_RADIAL: u32 = 6u;
+// A picture in a plane turned in depth. color2, border_color and grad.x are the projective way from the rect's unit square
+// back to the picture's, grad.yzw is the band of light over it.
+const KIND_PLANE: u32 = 8u;
+// How strong that light is at its middle.
+const PLANE_LIGHT: f32 = 0.42;
 
 const SHADOW_STEPS: i32 = 8;
 
@@ -287,6 +292,28 @@ fn shape_main(in: Varyings) -> vec4<f32> {
         let uv = mix(in.uv.xy, in.uv.zw, (p - origin) / size);
         let t = textureSampleLevel(color_tex, tex_sampler, uv, 0.0);
         return t * (in.color.a * opacity);
+    }
+
+    if kind == KIND_PLANE {
+        let n = vec3<f32>((p - origin) / size, 1.0);
+        let depth = dot(n, vec3<f32>(in.border_color.zw, in.grad.x));
+        if depth <= 0.0 {
+            discard;
+        }
+        let at = vec2<f32>(dot(n, in.color2.xyz), dot(n, vec3<f32>(in.color2.w, in.border_color.xy))) / depth;
+        if at.x < 0.0 || at.y < 0.0 || at.x > 1.0 || at.y > 1.0 {
+            discard;
+        }
+        let uv = region_clamped(in.uv, at, vec2<f32>(textureDimensions(image_tex)));
+        var t = textureSampleLevel(image_tex, tex_sampler, uv, 0.0) * in.color;
+        if in.grad.y != 0.0 || in.grad.z != 0.0 {
+            let shine = max(1.0 - abs(dot(in.grad.yz, at) + in.grad.w), 0.0) * PLANE_LIGHT;
+            // White as soft light (W3C compositing).
+            let dark = ((16.0 * t.rgb - 12.0) * t.rgb + 4.0) * t.rgb;
+            let lit = select(sqrt(t.rgb), dark, t.rgb <= vec3<f32>(0.25));
+            t = vec4<f32>(mix(t.rgb, lit, shine), t.a);
+        }
+        return premul(vec4<f32>(t.rgb, t.a * opacity));
     }
 
     // Fill colour (premultiplied) of the shape kinds.

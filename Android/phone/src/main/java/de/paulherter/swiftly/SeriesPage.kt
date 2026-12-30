@@ -568,7 +568,7 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
                         if (seriesDisturbed && episodes.isEmpty()) DisturbHint(app.serverAddress(), seriesCause, retry = { seriesDisturbed = false; section.launch { load() } })
                         else if (episodesDisturbed) DisturbHint(app.serverAddress(), episodesCause, retry = { s?.id?.let { id -> season?.let { st -> section.launch { episodesLoad(id, st) } } } })
                         else if (episodes.isEmpty()) {
-                            if (s == null || s.seed || (s.seasons.isNotEmpty() && episodesLoads)) repeat(4) { EpisodesPlaceholder() }
+                            if (s == null || s.seed || (s.seasons.isNotEmpty() && episodesLoads)) EpisodesFlow(wide, scroll) { repeat(4) { EpisodesPlaceholder() } }
                             else EmptyHint(translated(if (s.seasons.isEmpty()) "Keine Folgen" else "Keine Folgen in dieser Staffel"))
                         }
                         // A downloaded episode always plays, also when the server is away and the list never came.
@@ -612,20 +612,9 @@ private fun SeriesPageBody(app: SwiftlyApplication, target: Destination, open: (
                                 }
                             }
                         }
-                        Column(Modifier.readColumn(wide, Theme.margin(wide))) {
-                            // Only over rows that are there: the line has no place over an empty or unread season.
-                            if (noNetwork && episodes.isNotEmpty()) OfflineEpisodesLine()
-                            if (wide) {
-                                // Two columns, 32 apart (each row carries the margin on both sides, the pair takes it back).
-                                episodes.chunked(2).forEach { pair ->
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(de.paulherter.swiftly.design.SwiftlyTokens.Spacing.cardGap.dp - Theme.margin(true) * 2),
-                                        verticalAlignment = Alignment.Top) {
-                                        Box(Modifier.weight(1f)) { episodeRow(pair[0]) }
-                                        Box(Modifier.weight(1f)) { if (pair.size > 1) episodeRow(pair[1]) }
-                                    }
-                                }
-                            } else episodes.forEach { f -> episodeRow(f) }
-                        }
+                        // Only over rows that are there: the line has no place over an empty or unread season.
+                        if (noNetwork && episodes.isNotEmpty()) OfflineEpisodesLine()
+                        EpisodesFlow(wide, scroll) { episodes.forEach { f -> Box { episodeRow(f) } } }
                     }
                     1 -> {
                         val folks = s?.actors.orEmpty()

@@ -200,12 +200,7 @@ struct MacSettingsView: View {
     private var foot: AnyView? {
         switch area {
         case .account:
-            AnyView(VStack(spacing: 0) {
-                ProfileLookEntry()
-                #if SWIFTLY_SHARE
-                ProfileDevicesEntry()
-                #endif
-            })
+            AnyView(ProfileLookEntry())
         case .downloads:
             AnyView(ProfileDownloadsEntry(model: model))
         case .server:

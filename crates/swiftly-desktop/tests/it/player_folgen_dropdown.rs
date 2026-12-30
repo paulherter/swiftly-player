@@ -228,3 +228,92 @@ fn the_season_button_says_the_season_once_in_the_language_of_the_app() {
         );
     }
 }
+
+/// The episodes of [`Two`] with a white picture each, and how often one was fetched.
+struct Pictures(Arc<std::sync::atomic::AtomicUsize>);
+
+impl EpisodeSource for Pictures {
+    fn seasons(&self, a: &str, b: Option<&str>) -> Pending<Option<(Vec<SeasonRow>, usize)>> {
+        Two.seasons(a, b)
+    }
+    fn episodes(&self, a: &str, b: &str) -> Pending<Option<Vec<EpisodeCardData>>> {
+        let (tx, p) = Pending::channel();
+        let mut cards = Two.episodes(a, b).0.try_recv().unwrap().unwrap();
+        for c in &mut cards {
+            c.image = Some(format!("http://127.0.0.1/{}", c.id));
+        }
+        let _ = tx.send(Some(cards));
+        p
+    }
+    fn still(&self, _: &str, _: Option<&str>) -> swiftly_desktop::player_card::StillSource {
+        let count = Arc::clone(&self.0);
+        Arc::new(move || {
+            let white = swiftly_render::Color::new(1.0, 1.0, 1.0, 1.0);
+            let white = swiftly_render::RgbaImage::filled(320, 180, white);
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            white.to_png().ok()
+        })
+    }
+}
+
+/// The list opens with its pictures: they are fetched while the episode plays, and the list read again on opening does not
+/// fetch them again. All of them went dark and came back once over the open list.
+#[test]
+fn the_pictures_of_the_strip_stand_while_it_opens() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let env = Env::new(Size::new(1280.0, 560.0), 1.0, Idiom::Desktop);
+    let mut s = PlayerScreen::new(env, Cx::deterministic(), PlayerScenario::Playing, 0.0);
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.set_episode_source(Arc::new(Pictures(Arc::clone(&count))));
+    let mut now = run(&mut s, 0.0, 120);
+    for _ in 0..200 {
+        if count.load(SeqCst) >= 6 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(count.load(SeqCst), 6, "fetched before the strip opens");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    for time in ["first", "second"] {
+        s.pointer_move(640.0, 400.0, now);
+        now = run(&mut s, now, 30);
+        let [x, y, w, h] = s.frame_of("folgen").expect("the key");
+        s.touch_down(x + w / 2.0, y + h / 2.0, now);
+        s.touch_up(x + w / 2.0, y + h / 2.0, now + 40.0);
+        now += 40.0;
+        let mut light: Vec<i32> = Vec::new();
+        let mut tile = (0.0, 0.0);
+        for _ in 0..50 {
+            now = run(&mut s, now, 1);
+            // The third tile: neither the running one nor under the pointer.
+            let Some([x, y, w, _]) = s.frame_of("pm:5") else {
+                continue;
+            };
+            let img = picture(&mut s, now);
+            let p = img.pixel((x + w / 2.0) as usize, (y + w * 9.0 / 32.0) as usize);
+            light.push(i32::from(p[0]));
+            tile = (x + w / 2.0, y + w * 9.0 / 32.0);
+        }
+        assert!(
+            light.last().is_some_and(|l| *l > 200),
+            "{time} time, no picture: {light:?}"
+        );
+        assert!(
+            light.windows(2).all(|p| p[1] + 3 >= p[0]),
+            "{time} time, the picture goes dark while the strip opens: {light:?}"
+        );
+        assert_eq!(count.load(SeqCst), 6, "{time} time, fetched again");
+        now = tap_key(&mut s, "pm-close", now);
+        let mut going = Vec::new();
+        for _ in 0..20 {
+            let p = picture(&mut s, now).pixel(tile.0 as usize, tile.1 as usize);
+            going.push(i32::from(p[0]));
+            now = run(&mut s, now, 1);
+        }
+        assert!(
+            going.windows(2).all(|p| p[0] - p[1] < 100),
+            "{time} time, the picture is gone before the strip: {going:?}"
+        );
+        now = run(&mut s, now, 60);
+    }
+}

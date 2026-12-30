@@ -175,7 +175,7 @@ struct PlayerSettingsContent: View {
                 .frame(minHeight: centred ? box.size.height : nil, alignment: .center)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
         }
         .frame(height: room)
         #if os(tvOS)
@@ -346,7 +346,7 @@ struct PlayerTracksContent: View {
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
                 // Centred: only as tall as its rows, so the pair can sit in the middle; a longer list still scrolls.
                 .frame(maxHeight: centred ? CGFloat(tab.rows.count) * SheetLook.row : nil)
             }
@@ -373,7 +373,7 @@ struct PlayerTracksContent: View {
             }
         }
         .contentMargins(.horizontal, bleed, for: .scrollContent)
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .padding(.horizontal, -bleed)
     }

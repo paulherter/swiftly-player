@@ -1,0 +1,450 @@
+{
+ "_about": "Rules of check.py for this project. `find` is a regular expression per line; the first group is the raw value when `token` is set.",
+ "scan": [
+  "^Sources/(Shared|iOS|tvOS)/.*\\.swift$",
+  "^Packages/SwiftlyDesign/Sources/.*\\.swift$",
+  "^Android/(phone|shared|design)/src/main/.*\\.kt$",
+  "^crates/swiftly-(desktop|ui)/src/.*\\.rs$"
+ ],
+ "skip": [
+  "generated",
+  "Generated",
+  "/debug/"
+ ],
+ "allow": [
+  "design: allow",
+  "token-lint: allow",
+  "lint-components: allow",
+  "glass-check: allow"
+ ],
+ "tokens": [
+  {
+   "language": "swift",
+   "file": "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Tokens.generated.swift",
+   "spelling": "{group}.{name}",
+   "skip": "^SwiftlyTokens\\.(TV|Desktop)|sheetSymbol|sheetCheck|sheetChevron|lookMini|skeleton|[pP]layer",
+   "groups": {
+    "radius": "\\.Radius\\.",
+    "space": "\\.Spacing\\.(xs|sm|md|lg|xl|page|pageWide)$",
+    "font": "\\.TypeScale\\."
+   },
+   "patterns": {
+    "color": "static let (\\w+) = ColorToken\\(light: 0x([0-9A-F]{6}), dark: 0x[0-9A-F]{6}, alpha: ([\\d.]+)",
+    "radius": "static let (\\w+) = CGFloat\\(([\\d.]+)\\)",
+    "space": "static let (\\w+) = CGFloat\\(([\\d.]+)\\)",
+    "font": "static let (\\w+) = TypeToken\\(size: ([\\d.]+)"
+   }
+  },
+  {
+   "language": "kotlin",
+   "file": "Android/design/src/main/java/de/paulherter/swiftly/design/SwiftlyTokens.kt",
+   "spelling": "{group}.{name}",
+   "skip": "^SwiftlyTokens\\.(TV|Desktop)|sheetSymbol|sheetCheck|sheetChevron|lookMini|skeleton|[pP]layer",
+   "groups": {
+    "radius": "\\.Radius\\.",
+    "space": "\\.Spacing\\.(xs|sm|md|lg|xl|page|pageWide)$",
+    "font": "\\.TypeScale\\."
+   },
+   "patterns": {
+    "color": "val (\\w+) = ColorToken\\(light = 0x([0-9A-F]{6}), dark = 0x[0-9A-F]{6}, alpha = ([\\d.]+)",
+    "radius": "val (\\w+) = ([\\d.]+)f$",
+    "space": "val (\\w+) = ([\\d.]+)f$",
+    "font": "val (\\w+) = TypeToken\\(size = ([\\d.]+)"
+   }
+  },
+  {
+   "language": "rust",
+   "file": "crates/swiftly-design/src/tokens_generated.rs",
+   "spelling": "{group}::{name}",
+   "skip": "^tv\\.|MUSIC",
+   "groups": {
+    "radius": "RADIUS_",
+    "space": "SPACE_(XS|SM|MD|LG|XL|PAGE)$",
+    "font": "TEXT_"
+   },
+   "patterns": {
+    "color": "pub const (\\w+): crate::types::Color = .*rgba8: 0x([0-9A-F]{8})",
+    "radius": "pub const (\\w+): f32 = ([\\d.]+);",
+    "space": "pub const (\\w+): f32 = ([\\d.]+);",
+    "font": "pub const (\\w+): crate::types::TextStyle = crate::types::TextStyle \\{ size: ([\\d.]+)"
+   }
+  }
+ ],
+ "texts": {
+  "folder": "translations/en",
+  "say": "Add it to translations/en/app.json and translations/de/app.json, then run the text command in CONTRIBUTING.md.",
+  "used": {
+   "swift": [
+    "\\bText\\(\"((?:[^\"\\\\]|\\\\.)+)\"\\)",
+    "\\bString\\(localized: \"((?:[^\"\\\\]|\\\\.)+)\"",
+    "\\b(?:SettingGroup|RailSection)\\(title: \"((?:[^\"\\\\]|\\\\.)+)\"",
+    "\\bLocalizedStringKey\\(\"((?:[^\"\\\\]|\\\\.)+)\"\\)"
+   ],
+   "kotlin": [
+    "\\btranslated\\(\"((?:[^\"\\\\]|\\\\.)+)\""
+   ],
+   "rust": [
+    "\\btr\\(\\s*\"((?:[^\"\\\\]|\\\\.)+)\""
+   ]
+  }
+ },
+ "rules": [
+  {
+   "id": "color",
+   "language": "swift",
+   "find": "\\b(?:UI)?Color\\(\\s*(?:red|white|hue|hex):?|#[0-9A-Fa-f]{6}\\b",
+   "say": "Take a color from SwiftlyTokens.Colors.",
+   "token": "color",
+   "not_in": [
+    "(^|/)(Style|StylePlayer|Colors|Tokens|TokensPending|PartsTheme|TVLook|SwiftlyCorner|PartSpacing)\\.swift$"
+   ]
+  },
+  {
+   "id": "radius",
+   "language": "swift",
+   "find": "cornerRadius(?:\\(|:)\\s*([1-9][\\d.]*)",
+   "say": "Take the corner from SwiftlyCorner (8 small picture, 16 card or row, 24 surface).",
+   "not_in": [
+    "(^|/)(Style|StylePlayer|Colors|Tokens|TokensPending|PartsTheme|TVLook|SwiftlyCorner|PartSpacing)\\.swift$"
+   ]
+  },
+  {
+   "id": "font",
+   "language": "swift",
+   "find": "\\.(?:system|app|custom)\\([^)]*?size:\\s*([1-9][\\d.]*)",
+   "say": "Take a text style: .swiftlyText(SwiftlyTokens.TypeScale.…).",
+   "token": "font",
+   "not_in": [
+    "(^|/)(Style|StylePlayer|Colors|Tokens|TokensPending|PartsTheme|TVLook|SwiftlyCorner|PartSpacing)\\.swift$"
+   ]
+  },
+  {
+   "id": "space",
+   "language": "swift",
+   "find": "\\.padding\\(\\s*(?:[.\\[\\]a-zA-Z, ]+,\\s*)?([1-9][\\d.]*)\\s*\\)|\\bspacing:\\s*([1-9][\\d.]*)\\s*[,)]",
+   "say": "Take a distance from SwiftlyTokens.Spacing.",
+   "token": "space",
+   "not_in": [
+    "(^|/)(Style|StylePlayer|Colors|Tokens|TokensPending|PartsTheme|TVLook|SwiftlyCorner|PartSpacing)\\.swift$"
+   ]
+  },
+  {
+   "id": "motion",
+   "language": "swift",
+   "find": "\\.(?:easeInOut|easeIn|easeOut|linear|spring|interactiveSpring|smooth|snappy|bouncy)\\(\\s*(?:duration|response):\\s*[0-9]",
+   "say": "Name the motion instead of typing it: SwiftlyMotion (see the motion skill).",
+   "not_in": [
+    "SwiftlyMotion\\.swift$",
+    "SpringDriver\\.swift$"
+   ]
+  },
+  {
+   "id": "button",
+   "language": "swift",
+   "find": ":\\s*(?:Primitive)?ButtonStyle\\b|\\.buttonStyle\\(\\.(?:bordered|borderedProminent|glass)",
+   "say": "Use SwiftlyButton, or add a mode to it; no button look of its own.",
+   "not_in": [
+    "^Packages/SwiftlyDesign/"
+   ]
+  },
+  {
+   "id": "control",
+   "language": "swift",
+   "find": "\\b(?:Toggle|ProgressView|Slider|Picker|Stepper|DatePicker|Form|List)\\s*[({]|:\\s*ToggleStyle\\b|\\.toggleStyle\\(|\\.pickerStyle\\(",
+   "say": "This is the system control. Use the shared part: SwiftlyRow (with a switch: .toggle), SwiftlySegmented, SwiftlySheet, SwiftlyStatusPage. All parts: COMPONENTS.md.",
+   "not_in": [
+    "^Packages/SwiftlyDesign/"
+   ]
+  },
+  {
+   "id": "menu",
+   "language": "swift",
+   "find": "\\bMenu\\s*[({]|\\.contextMenu\\b|\\.confirmationDialog\\(|\\.alert\\(",
+   "say": "Use the shared menu or sheet; the system ones look different on every device.",
+   "not_in": [
+    "^Packages/SwiftlyDesign/"
+   ]
+  },
+  {
+   "id": "sheet",
+   "language": "swift",
+   "find": "\\.sheet\\(|\\.popover\\(",
+   "say": "Use SwiftlySheet.",
+   "not_in": [
+    "^Packages/SwiftlyDesign/"
+   ]
+  },
+  {
+   "id": "search-field",
+   "language": "swift",
+   "find": "\\.searchable\\(",
+   "say": "Use the shared search field in the page header."
+  },
+  {
+   "id": "glass",
+   "language": "swift",
+   "find": "\\.shadow\\(|\\.glassEffect\\(|\\.glassBackgroundEffect\\(|\\.(?:ultraThin|thin|regular|thick|ultraThick)Material\\b|UIBlurEffect\\(",
+   "say": "Depth comes from the lighter surface, glass from .swiftlyGlass(level, in: shape): flat, no shadow, no shine.",
+   "not_in": [
+    "Parts/Glass\\.swift$"
+   ]
+  },
+  {
+   "id": "own-part",
+   "language": "swift",
+   "find": "\\bstruct [A-Za-z]*(?:Tile|Row|Button|Chip|Toast|Sheet|Card|Poster|Segment|Switch|Field)[A-Za-z]*\\s*(?:<[^>]*>)?\\s*:\\s*View\\b",
+   "say": "A new part next to the shared ones. Look in COMPONENTS.md first; if it is missing there, extend the closest part.",
+   "not_in": [
+    "^Packages/SwiftlyDesign/"
+   ]
+  },
+  {
+   "id": "color",
+   "language": "kotlin",
+   "find": "\\bColor\\(\\s*(?:red\\s*=\\s*)?0x[0-9A-Fa-f]+|\\bColor\\.(?:Red|Green|Blue|Cyan|Gray|Yellow|Magenta)\\b|parseColor\\(",
+   "say": "Take a color from SwiftlyTokens.Colors.",
+   "token": "color",
+   "not_in": [
+    "(^|/)(Style|Tokens|TvStyle|TvSpec|PartsTheme|SwiftlyTokens|SwiftlyCorner|SwiftlyLook|SwiftlyMotion)\\.kt$"
+   ]
+  },
+  {
+   "id": "radius",
+   "language": "kotlin",
+   "find": "RoundedCornerShape\\(\\s*([1-9][\\d.]*)\\.dp",
+   "say": "Take the corner from SwiftlyCorner with smoothRoundedShape (8 small picture, 16 card or row, 24 surface).",
+   "not_in": [
+    "(^|/)(Style|Tokens|TvStyle|TvSpec|PartsTheme|SwiftlyTokens|SwiftlyCorner|SwiftlyLook|SwiftlyMotion)\\.kt$"
+   ]
+  },
+  {
+   "id": "font",
+   "language": "kotlin",
+   "find": "\\bfontSize\\s*=\\s*([1-9][\\d.]*)\\.sp",
+   "say": "Take a text style from SwiftlyTokens.TypeScale.",
+   "token": "font",
+   "not_in": [
+    "(^|/)(Style|Tokens|TvStyle|TvSpec|PartsTheme|SwiftlyTokens|SwiftlyCorner|SwiftlyLook|SwiftlyMotion)\\.kt$"
+   ]
+  },
+  {
+   "id": "space",
+   "language": "kotlin",
+   "find": "(?:\\bpadding\\([^)]*?|spacedBy\\(\\s*)\\b([1-9][\\d.]*)\\.dp",
+   "say": "Take a distance from SwiftlyTokens.Spacing.",
+   "token": "space",
+   "not_in": [
+    "(^|/)(Style|Tokens|TvStyle|TvSpec|PartsTheme|SwiftlyTokens|SwiftlyCorner|SwiftlyLook|SwiftlyMotion)\\.kt$"
+   ]
+  },
+  {
+   "id": "motion",
+   "language": "kotlin",
+   "find": "\\btween\\(\\s*(?:durationMillis\\s*=\\s*)?[1-9]|\\bspring\\(\\s*(?:dampingRatio|stiffness)?\\s*=?\\s*[0-9]",
+   "say": "Name the motion instead of typing it: SwiftlyMotion (see the motion skill).",
+   "not_in": [
+    "(^|/)(Style|Tokens|TvStyle|TvSpec|PartsTheme|SwiftlyTokens|SwiftlyCorner|SwiftlyLook|SwiftlyMotion)\\.kt$"
+   ]
+  },
+  {
+   "id": "control",
+   "language": "kotlin",
+   "find": "(?<![\\w.])(?:Button|TextButton|OutlinedButton|FilledTonalButton|IconButton|FloatingActionButton|Switch|Checkbox|RadioButton|Slider|OutlinedTextField|TextField|CircularProgressIndicator|LinearProgressIndicator|FilterChip|AssistChip|SegmentedButton|Card|ListItem)\\(",
+   "say": "This is the Material control. Use the shared part (SwiftlyButton, SwiftlyRow, SwiftlyChip, …).",
+   "not_in": [
+    "^Android/design/"
+   ]
+  },
+  {
+   "id": "menu",
+   "language": "kotlin",
+   "find": "\\b(?:DropdownMenu|ExposedDropdownMenu\\w*|AlertDialog|ModalBottomSheet|BottomSheetScaffold)\\(",
+   "say": "Use the shared menu or sheet.",
+   "not_in": [
+    "^Android/design/"
+   ]
+  },
+  {
+   "id": "header",
+   "language": "kotlin",
+   "find": "\\b(?:TopAppBar|CenterAlignedTopAppBar|LargeTopAppBar|NavigationBar)\\(",
+   "say": "Use the page frames in PageFrames.kt."
+  },
+  {
+   "id": "text-raw",
+   "language": "kotlin",
+   "find": "\\bText\\(\\s*(?:text\\s*=\\s*)?\\\"[A-ZÄÖÜ][^\\\"$]*[a-zäöü][^\\\"$]*\\\"",
+   "say": "A text on screen goes through translated(\"…\")."
+  },
+  {
+   "id": "color",
+   "language": "rust",
+   "find": "\\brgba?\\(\\s*0x[0-9A-Fa-f]{6,8}\\b|\\bColor::(?:new|rgb|from_rgba8)\\(\\s*(?!0\\.0, 0\\.0, 0\\.0, [01]\\.0|1\\.0, 1\\.0, 1\\.0, 1\\.0)(?:0x)?[\\d.]+\\s*,\\s*[\\d.]+\\s*,\\s*[\\d.]+\\s*[,)]",
+   "say": "Take a color from swiftly_design (color::…).",
+   "token": "color",
+   "not_in": [
+    "^crates/swiftly-ui/src/(tuning|corner)\\.rs$",
+    "/look_glow\\.rs$"
+   ]
+  },
+  {
+   "id": "radius",
+   "language": "rust",
+   "find": "\\bNode::(?:rect|image)\\([^()]*(?:\\([^()]*\\))?[^()]*,\\s*([1-9][\\d.]*)\\s*\\)|\\bradius:\\s*([1-9][\\d.]*)\\s*[,}]",
+   "say": "Take the corner from swiftly_ui::corner (SMALL 8, CONTROL 16, CARD 24).",
+   "not_in": [
+    "^crates/swiftly-ui/src/(tuning|corner)\\.rs$",
+    "/look_glow\\.rs$"
+   ]
+  },
+  {
+   "id": "font",
+   "language": "rust",
+   "find": "\\bTextStyle::new\\(\\s*([1-9][\\d.]*)|\\bsmall\\(\\s*([1-9][\\d.]*)\\s*,",
+   "say": "Take a text style from swiftly_design (touch::TEXT_…, desktop::TEXT_…).",
+   "token": "font",
+   "not_in": [
+    "^crates/swiftly-ui/src/(tuning|corner)\\.rs$",
+    "/look_glow\\.rs$"
+   ]
+  },
+  {
+   "id": "space",
+   "language": "rust",
+   "find": "EdgeInsets::(?:all|symmetric|horizontal|vertical)\\(\\s*([1-9][\\d.]*)|\\b[hv]stack\\([^,]+,\\s*Some\\(\\s*([1-9][\\d.]*)\\s*\\)",
+   "say": "Take a distance from swiftly_design (touch::SPACE_…, desktop::SPACE_…).",
+   "token": "space",
+   "not_in": [
+    "^crates/swiftly-ui/src/(tuning|corner)\\.rs$",
+    "/look_glow\\.rs$"
+   ]
+  },
+  {
+   "id": "motion",
+   "language": "rust",
+   "find": "\\bMotion::\\w+\\(\\s*[0-9]|\\bspring\\(\\s*[0-9.]+\\s*,",
+   "say": "Name the motion instead of typing it (see the motion skill).",
+   "not_in": [
+    "^crates/swiftly-ui/src/(tuning|corner)\\.rs$",
+    "/look_glow\\.rs$",
+    "/anim\\.rs$"
+   ]
+  },
+  {
+   "id": "text-raw",
+   "language": "rust",
+   "find": "Node::text\\(\\s*cx,\\s*\\\"[A-ZÄÖÜ][^\\\"]*[a-zäöü]",
+   "say": "A text on screen goes through tr(\"…\")."
+  }
+ ],
+ "also": {
+  "components": [
+   "scripts/contribute/components.py",
+   "--check"
+  ]
+ },
+ "guide": {
+  "pages": [
+   "docs/contributing/START.md",
+   "DESIGN.md",
+   "COMPONENTS.md",
+   "CONTRIBUTING.md",
+   "README.md"
+  ],
+  "roots": [
+   "Sources/",
+   "Packages/",
+   "Android/",
+   "crates/",
+   "xtask/",
+   "translations/",
+   "scripts/",
+   "Documentation/",
+   "Werkzeuge/",
+   ".github/",
+   ".agents/",
+   "LICENSES/",
+   "references/"
+  ],
+  "made": [
+   "Packages/SwiftlyCore/SwiftlyCoreFFI.xcframework",
+   "Swiftly.xcodeproj"
+  ]
+ },
+ "next": [
+  {
+   "files": "^crates/(swiftly-(?!desktop|ui/)[a-z0-9-]+)/",
+   "test": [
+    "cargo test -p {0}",
+    "cargo clippy -p {0} --all-targets -- -D warnings"
+   ],
+   "look": [
+    "./dev demo"
+   ]
+  },
+  {
+   "files": "^crates/(swiftly-(?:desktop|ui))/",
+   "test": [
+    "cargo test -p {0}",
+    "cargo clippy -p {0} --all-targets -- -D warnings"
+   ],
+   "look": [
+    "./dev demo"
+   ]
+  },
+  {
+   "files": "^crates/swiftly-uniffi/",
+   "test": [
+    "cargo run --locked -p xtask -- swift-bindings --features share --check"
+   ]
+  },
+  {
+   "files": "^translations/",
+   "test": [
+    "cargo run --locked -q -p swiftly-l10n --features supporter-key --bin l10n -- check --strict"
+   ],
+   "look": [
+    "./dev demo"
+   ]
+  },
+  {
+   "files": "^Sources/(?:Shared|iOS)/|^Packages/SwiftlyDesign/",
+   "only": "apple",
+   "test": [
+    "./dev iphone --build"
+   ],
+   "look": [
+    "./dev iphone"
+   ]
+  },
+  {
+   "files": "^Sources/(?:Shared|tvOS)/|^Packages/SwiftlyDesign/",
+   "only": "apple",
+   "test": [
+    "./dev appletv --build"
+   ],
+   "look": [
+    "./dev appletv"
+   ]
+  },
+  {
+   "files": "^Packages/JellyfinKit/",
+   "only": "apple",
+   "in": "Packages/JellyfinKit",
+   "test": [
+    "swift test"
+   ]
+  },
+  {
+   "files": "^Android/",
+   "only": "android",
+   "in": "Android",
+   "test": [
+    "./gradlew :phone:assembleDirectDebug :phone:testDirectDebugUnitTest"
+   ],
+   "look": [
+    "./dev android"
+   ]
+  }
+ ]
+}

@@ -357,7 +357,8 @@ fun HeaderInfo(title: String, secondLine: String?, detailsRow: String?, rating: 
             else Modifier.height(TvTheme.titleSlot).wrapContentHeight(Alignment.Bottom, unbounded = true)) {
             TitleMark(title, logo, row = 28.dp) {
                 Text(title, style = TvTheme.infoTitle, color = Theme.fontText, maxLines = if (descriptionReserved) 1 else 2, overflow = TextOverflow.Ellipsis,
-                     modifier = Modifier.heightIn(min = TvTheme.titleSlot))
+                     // The Android line box holds the letters 1.5 dp higher than tvOS; only the picture moves, the slot stays.
+                     modifier = Modifier.heightIn(min = TvTheme.titleSlot).offset(y = 1.5.dp))
             }
         }
         secondLine?.let {
@@ -389,7 +390,7 @@ fun HeaderInfo(title: String, secondLine: String?, detailsRow: String?, rating: 
         // Two lines always (design body 30/400, line height 1.45), white as on tvOS; mt 22 without, 20 with an episode title.
         Text(description.orEmpty(), style = TvTheme.flowText, color = Theme.fontText,
              maxLines = 2, overflow = TextOverflow.Ellipsis, onTextLayout = { onDescriptionCut(it.multiParagraph.didExceedMaxLines) },
-             modifier = Modifier.padding(top = if (secondLine == null) 17.dp else 10.dp)
+             modifier = Modifier.padding(top = if (secondLine == null) TvTheme.descriptionGap else TvTheme.descriptionGap - 7.dp)
                  .then(if (descriptionReserved) Modifier.height(TvTheme.descriptionHeight(2))
                        // Own height; no text at all is no height (an empty tvOS `Text` is zero high, the padding above stays).
                        else if (description.isNullOrEmpty()) Modifier.height(0.dp)

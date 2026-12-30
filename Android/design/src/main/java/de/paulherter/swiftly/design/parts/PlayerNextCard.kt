@@ -38,6 +38,9 @@ object SwiftlyPlayerNextCard {
     val height: Float
         get() = SwiftlyPending.playerNextPad * 3 + SwiftlyPending.playerNextThumbHeight + SwiftlyPlayerTheme.pillHeight
 
+    /** The card's width between the page margins of a screen: its own, less only where the screen is narrower. */
+    fun width(safeWidth: Float, page: Float): Float = minOf(SwiftlyPending.playerNextWidth, safeWidth - 2 * page).coerceAtLeast(0f)
+
     /** The glyph of the play pill. */
     internal const val playGlyph = 16f // PlayerNextCard.swift:55
 }

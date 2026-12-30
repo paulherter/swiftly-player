@@ -1,5 +1,5 @@
 //! **"Support Swiftly" on the desktop**, the shared parts drawn once for Player and Music: the fan of look icons, the hint
-//! on the home page, the row in a profile, the wheel to leaf through the looks, their light and the thank-you page. Twin of
+//! on the home page, the row in a profile, the wheel to leaf through the looks and their light. The thank-you page is [`crate::support_ticket`]. Twin of
 //! `SwiftlyDesign/Parts/Support*.swift`. Model-free: pictures and words go in, taps come out under the keys the caller gives.
 
 use swiftly_design::tokens_generated::color as tone;
@@ -412,7 +412,8 @@ pub fn support_row(cx: &Cx, glyphs: &Icons, title: &str, text: &str, icons: &[Im
             Some(10.0),
             vec![
                 lead,
-                Node::spacer_min(0.0),
+                // Last in line for the width, or the icons would give way in a row that has room for them.
+                Node::spacer_min(0.0).layout_priority(-1.0),
                 glyphs.node("caret-right", 14.0, true, color(tone::TEXT_PRIMARY)),
             ],
         )
@@ -680,60 +681,6 @@ pub fn look_light(
 /// A light falling off from its middle.
 const LIGHT_STOPS: [(f32, f32); 2] = [(0.0, 1.0), (1.0, 0.0)];
 
-// ---- Thank you -------------------------------------------------------------------------------------------------------
-
-/// The others in the order they are drawn, the far ones first, with their angle from the middle: 14 degrees a step. With an
-/// odd number of them (Winter) the fuller side stands closer, so both sides reach equally far.
-fn arc(count: usize, chosen: usize) -> Vec<(usize, f32)> {
-    let others: Vec<usize> = (0..count).filter(|i| *i != chosen).collect();
-    let left = others.len() / 2;
-    let right = others.len() - left;
-    let reach = left.max(1) as f32 * 14.0;
-    let mut out: Vec<(usize, f32)> = others
-        .into_iter()
-        .enumerate()
-        .map(|(n, look)| {
-            let angle = if n < left {
-                -((left - n) as f32) * 14.0
-            } else {
-                (n - left + 1) as f32 * reach / right as f32
-            };
-            (look, angle)
-        })
-        .collect();
-    out.sort_by(|(_, a), (_, b)| b.abs().total_cmp(&a.abs()).then(a.total_cmp(b)));
-    out
-}
-
-/// The height of the icons on the thank-you page of the window.
-pub const THANKS_ARC: f32 = 262.0;
-
-/// **All icons opening behind the chosen one** on the thank-you page, `width` wide. `out` once the page has come.
-pub fn thanks_arc(looks: &[WheelLook], chosen: usize, out: bool, width: f32) -> Node {
-    let motion = Motion::of(Id::SupportThanks);
-    let mut stack: Vec<Node> = arc(looks.len(), chosen)
-        .into_iter()
-        .map(|(look, angle)| {
-            icon_tile(&looks[look].icon, 84.0)
-                .scaled(if out { 0.86 } else { 0.8 }, motion)
-                .scale_about(0.5, 2.4)
-                .turned(if out { angle } else { 0.0 }, 0.5, 2.4)
-                .key(format!("arc.{look}").as_str())
-        })
-        .collect();
-    if let Some(l) = looks.get(chosen) {
-        stack.push(
-            icon_tile(&l.icon, 124.0)
-                .scaled(if out { 1.0 } else { 0.92 }, motion)
-                .offset(0.0, THANKS_ARC * 0.03, motion)
-                .key("arc.middle"),
-        );
-    }
-    Node::zstack(Alignment::CENTER, stack)
-        .frame(Some(width), Some(THANKS_ARC), Alignment::CENTER)
-        .a11y_hidden()
-}
-
 /// The offer making room for the thank-you page (`Support.turn`), short under Reduce Motion by the tree itself.
 pub fn turn() -> Motion {
     feel::of(Id::SupportTurn)
@@ -742,6 +689,33 @@ pub fn turn() -> Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_row_shows_its_icons_wherever_they_fit() {
+        for (width, shown) in [(660.0, true), (400.0, true), (240.0, false)] {
+            let cx = Cx::deterministic();
+            let glyphs = Icons::new(&cx, 1.0);
+            let icons: Vec<ImageId> = (0..5)
+                .filter_map(|_| cx.add_image(1, 1, &[255; 4]))
+                .collect();
+            assert_eq!(icons.len(), 5);
+            let title = "Swiftly unterstützen";
+            let row = support_row(&cx, &glyphs, title, "Danke, dass du Swiftly nutzt", &icons)
+                .frame(Some(width), None, Alignment::LEADING);
+            let env = crate::Env::new(
+                swiftly_layout::Size::new(700.0, 200.0),
+                1.0,
+                crate::Idiom::Desktop,
+            );
+            let ui = crate::Ui::new(
+                move |_: &(), _: &crate::Env, _: &Cx| row.clone(),
+                (),
+                env,
+                cx,
+            );
+            assert_eq!(ui.frame_of("fan.2").is_some(), shown, "{width} pt");
+        }
+    }
 
     #[test]
     fn the_fan_is_a_mirror_around_the_middle_icon() {
@@ -800,25 +774,5 @@ mod tests {
             w.advance(f64::from(t) * 100.0);
         }
         assert!((w.spread() - 1.0).abs() < 1e-3 && !w.is_active());
-    }
-
-    #[test]
-    fn the_thanks_open_evenly_to_both_sides() {
-        for (count, chosen) in [(9, 0), (9, 4), (9, 8), (10, 0), (10, 4), (10, 8)] {
-            let a = arc(count, chosen);
-            assert_eq!(a.len(), count - 1);
-            assert!(
-                a.iter()
-                    .all(|(look, angle)| *look != chosen && *angle != 0.0)
-            );
-            assert!(
-                a.windows(2).all(|w| w[0].1.abs() >= w[1].1.abs() - 1e-3),
-                "the far ones are drawn first"
-            );
-            // Both sides reach equally far, also with one more on the right (Winter).
-            let least = a.iter().map(|(_, s)| *s).fold(0.0, f32::min);
-            let most = a.iter().map(|(_, s)| *s).fold(0.0, f32::max);
-            assert!((least + 56.0).abs() < 1e-3 && (most - 56.0).abs() < 1e-3);
-        }
     }
 }

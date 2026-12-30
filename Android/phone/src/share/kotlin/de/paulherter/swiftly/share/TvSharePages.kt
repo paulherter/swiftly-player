@@ -42,6 +42,8 @@ import de.paulherter.swiftly.rustcore.ShareAgain
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
+import de.paulherter.swiftly.design.parts.SwiftlySupportTvLink
+import de.paulherter.swiftly.tv.LocalBesideRestore
 import de.paulherter.swiftly.tv.LocalSettingsLook
 import de.paulherter.swiftly.tv.QrCode
 import de.paulherter.swiftly.tv.TvAction
@@ -51,9 +53,11 @@ import de.paulherter.swiftly.tv.TvEmpty
 import de.paulherter.swiftly.tv.TvField
 import de.paulherter.swiftly.tv.TvGroup
 import de.paulherter.swiftly.tv.TvLinkButton
+import de.paulherter.swiftly.tv.TvSupportColumn
 import de.paulherter.swiftly.tv.TvStatusDisc
 import de.paulherter.swiftly.tv.TvTheme
 import de.paulherter.swiftly.tv.firstFocus
+import de.paulherter.swiftly.tv.supportPress
 import kotlinx.coroutines.delay
 
 /** Eight boxes of a code stand in one line. */
@@ -187,35 +191,44 @@ private fun TvQuestion(device: ShareDevice, name: String, replaces: Boolean) =
 
 /** The support page [ask], or the code that takes its place. */
 @Composable
-internal fun TvAskOrReceive(app: SwiftlyApplication, first: FocusRequester, ask: @Composable () -> Unit) {
-    // Nothing is sold here: the page is the code alone, and back leads out of it.
-    val alone = remember { !app.support.available }
+internal fun TvAskOrReceive(app: SwiftlyApplication, first: FocusRequester, ask: @Composable (extra: @Composable () -> Unit) -> Unit) {
+    // Nothing is sold here: the page is the code, and back leads out of it.
+    val alone = remember { !app.support.sells }
     var receiving by remember { mutableStateOf(alone) }
     var returned by remember { mutableStateOf(false) }
-    if (receiving) { TvReceiveBody(app) { if (alone) app.support.tvPanel.value = null else { returned = true; receiving = false } }; return }
+    if (app.support.byCode) {
+        if (receiving) { TvSupportColumn { TvReceiveBody(app, { receiving = false }) { app.support.tvPanel.value = null } }; return }
+        // From the field back to the code.
+        BackHandler { receiving = true }
+        LaunchedEffect(Unit) { delay(TvTheme.focusDeadline); runCatching { first.requestFocus() } }
+        return ask {}
+    }
+    if (receiving) { TvSupportColumn { TvReceiveBody(app) { if (alone) app.support.tvPanel.value = null else { returned = true; receiving = false } } }; return }
     // Back from the code: its button is gone, so the page takes the focus again.
     LaunchedEffect(Unit) { if (returned) { delay(TvTheme.focusDeadline); runCatching { first.requestFocus() } } }
-    ask()
-    Column(Modifier.padding(top = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        TvLinkButton(translated("Ich bin schon Unterstützer")) { receiving = true }
-        Share.receiveRun(app).ended?.let { Text(it, style = TvTheme.small, color = Theme.fontVeryQuiet, textAlign = TextAlign.Center) }
+    ask {
+        if (LocalBesideRestore.current) SwiftlySupportTvLink(translated("Ich bin schon Unterstützer"), supportPress, Share.receiveRun(app).ended) { receiving = true }
+        else Column(Modifier.padding(top = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            TvLinkButton(translated("Ich bin schon Unterstützer")) { receiving = true }
+            Share.receiveRun(app).ended?.let { Text(it, style = TvTheme.small, color = Theme.fontVeryQuiet, textAlign = TextAlign.Center) }
+        }
     }
 }
 
-/** "Ich bin schon Unterstützer": the QR code and the short code. Connected, the support page changes to its thanks by itself. */
+/** "Ich bin schon Unterstützer", or "Swiftly unterstützen" where nothing is sold ([key] leads to that build's own field): the QR code and the short code. Connected, the support page changes to its thanks by itself. */
 @Composable
-private fun TvReceiveBody(app: SwiftlyApplication, back: () -> Unit) {
+private fun TvReceiveBody(app: SwiftlyApplication, key: (() -> Unit)? = null, back: () -> Unit) {
     val run = Share.receiveRun(app)
     LaunchedEffect(Unit) { run.open() }
     DisposableEffect(Unit) { onDispose { run.close() } }
     BackHandler(onBack = back)
     val focus = firstFocus()
     Column(Modifier.width(PageWidth).padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(translated("Ich bin schon Unterstützer"), style = TvTheme.titleLarge, color = Theme.font)
+        Text(translated(if (key != null) "Swiftly unterstützen" else "Ich bin schon Unterstützer"), style = TvTheme.titleLarge, color = Theme.font)
         when (val step = run.step) {
             ReceiveStep.Idle, ReceiveStep.Opening, ReceiveStep.Done -> Text(translated("Code wird geholt"), style = TvTheme.body, color = Theme.fontQuiet)
             is ReceiveStep.Showing -> {
-                Text(translated("Scann den Code mit dem Handy, auf dem du Unterstützer bist. Oder tipp ihn dort im Profil unter „Verbundene Geräte“ ein."),
+                Text(translated(if (key != null) "Scann den Code mit dem Handy." else "Scann den Code mit dem Handy, auf dem du Unterstützer bist. Oder tipp ihn dort im Profil unter „Verbundene Geräte“ ein."),
                      style = TvTheme.body, color = Theme.fontQuiet, textAlign = TextAlign.Center)
                 QrCode(step.link, 130.dp, translated("Code"))
                 TvCodeBoxes(step.code.filter { it != '-' }, split = CODE_LENGTH / 2)
@@ -229,5 +242,6 @@ private fun TvReceiveBody(app: SwiftlyApplication, back: () -> Unit) {
             }
         }
         TvButton(translated("Abbrechen"), modifier = Modifier.focusRequester(focus), perform = back)
+        if (key != null) app.support.keyWord?.let { TvLinkButton(it, perform = key) }
     }
 }

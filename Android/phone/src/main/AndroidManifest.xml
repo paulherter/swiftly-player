@@ -236,5 +236,13 @@
             android:exported="true"
             android:grantUriPermissions="false"
             tools:ignore="ExportedContentProvider" />
+        <!-- The support and the looks, for Swiftly Music on the same device. No permission fits two apps with different store signatures:
+             `PassedOnProvider` checks package and certificate in every call and answers nobody else. -->
+        <provider
+            android:name=".support.PassedOnProvider"
+            android:authorities="${applicationId}.passedon"
+            android:exported="true"
+            android:grantUriPermissions="false"
+            tools:ignore="ExportedContentProvider" />
     </application>
 </manifest>

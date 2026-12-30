@@ -1,11 +1,14 @@
 //! How a page of the desktop window comes and goes (Mac Catalyst, `ZoomTransition.swift` `SwiftlyMacZoom`, `SwiftlyMacPush`).
-//! No page travels sideways. A title page shows its header at once, then its ground and its content arrive in sequence;
-//! every other page stands whole from its first frame. Each closes the same way: the page fades out where it stands, even
-//! in the middle of its opening.
+//! No page travels sideways and two pages are never seen together: the old one is gone at once, only the new one's opacity
+//! moves. A title page shows its header over the plain ground at once, then its content fades in; every other page stands
+//! whole from its first frame. Closing is the same way back: the page is gone at once and the one behind it fades in.
 use swiftly_motion::catalogue::Id;
 
+/// What the page in front shows of itself.
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct Opacity {
+    /// The plain ground. Of a page that closes it is all that is left: it gives way over the page behind, which so comes out
+    /// of the ground as a whole.
     pub ground: f32,
     pub content: f32,
     pub header: f32,
@@ -18,12 +21,10 @@ pub(crate) struct TitleFade {
     /// The page stands at once as a whole (`swiftlyZoomDestination` is only on the title pages).
     whole: bool,
     start: f64,
-    from: Opacity,
-    reduced: bool,
 }
 
 impl TitleFade {
-    /// A page that stands at once and only fades when it goes.
+    /// A page that stands at once.
     pub fn whole() -> TitleFade {
         TitleFade {
             whole: true,
@@ -39,50 +40,41 @@ impl TitleFade {
         }
     }
 
-    pub fn retarget(&mut self, open: bool, now: f64, reduced: bool) -> bool {
+    /// Opacity alone, and that short, is also what Reduce Motion asks for: there is no second way.
+    pub fn retarget(&mut self, open: bool, now: f64) -> bool {
         if self.open == open {
             return false;
         }
-        self.from = self.sample(now);
         self.start = now;
         self.open = open;
-        self.reduced = reduced;
         self.moving = !(open && self.whole);
         true
     }
 
     pub fn sample(&mut self, now: f64) -> Opacity {
-        if !self.moving {
-            let value = f32::from(self.open);
-            return Opacity {
-                ground: value,
-                content: value,
-                header: value,
-            };
-        }
         let elapsed = (now - self.start).max(0.0) / 1000.0;
-        let progress = |id: Id| {
-            let curve = if self.reduced { Id::Reduced } else { id }.curve();
-            curve.progress(elapsed) as f32
-        };
-        let p = progress(if self.open {
+        let id = if self.open {
             Id::TitleContent
         } else {
             Id::TitleClose
-        });
+        };
+        let p = if self.moving {
+            id.curve().progress(elapsed) as f32
+        } else {
+            1.0
+        };
         self.moving = p < 1.0;
         if self.open {
-            let enter = |x: f32, t: f32| x + (1.0 - x) * t;
             Opacity {
-                ground: enter(self.from.ground, progress(Id::TitleGround)),
-                content: enter(self.from.content, p),
+                ground: 1.0,
+                content: p,
                 header: 1.0,
             }
         } else {
             Opacity {
-                ground: self.from.ground * (1.0 - p),
-                content: self.from.content * (1.0 - p),
-                header: self.from.header * (1.0 - p),
+                ground: 1.0 - p,
+                content: 0.0,
+                header: 0.0,
             }
         }
     }
@@ -97,68 +89,65 @@ mod tests {
         id.curve().settle_seconds() * 1000.0
     }
 
+    fn values(o: Opacity) -> (f32, f32, f32) {
+        (o.header, o.ground, o.content)
+    }
+
     #[test]
-    fn header_then_ground_then_content() {
+    fn the_old_page_is_gone_at_once_and_only_the_new_content_fades() {
         let mut fade = TitleFade::default();
-        assert!(fade.retarget(true, 0.0, false));
-        let first = fade.sample(0.0);
-        assert_eq!((first.header, first.content, first.ground), (1.0, 0.0, 0.0));
-        let ground = end(Id::TitleGround);
-        let mid = fade.sample(ground);
-        assert_eq!((mid.header, mid.content), (1.0, 0.0));
-        assert!((mid.ground - 1.0).abs() < 0.001);
+        assert!(fade.retarget(true, 0.0));
+        assert_eq!(values(fade.sample(0.0)), (1.0, 1.0, 0.0));
         let content = end(Id::TitleContent);
-        let late = fade.sample((ground + content) / 2.0);
-        assert!(late.content > 0.5 && late.content < 1.0);
-        assert_eq!(fade.sample(content + 1.0).content, 1.0);
+        assert!((content - 120.0).abs() < 0.001);
+        let mid = fade.sample(content / 4.0);
+        assert_eq!((mid.header, mid.ground), (1.0, 1.0));
+        assert!(mid.content > 0.0 && mid.content < 1.0);
+        assert!(fade.moving);
+        assert_eq!(values(fade.sample(content + 1.0)), (1.0, 1.0, 1.0));
         assert!(!fade.moving);
-        assert!(fade.retarget(false, 1000.0, false));
-        let close = end(Id::TitleClose);
-        assert!((fade.sample(1000.0 + close / 2.0).header - 0.5).abs() < 0.01);
-        assert_eq!(fade.sample(1001.0 + close).header, 0.0);
-        assert!(!fade.moving);
+    }
+
+    #[test]
+    fn a_page_that_closes_is_gone_at_once_and_the_one_behind_comes_out_of_the_ground() {
+        for mut fade in [TitleFade::default(), TitleFade::whole()] {
+            fade.retarget(true, 0.0);
+            let _ = fade.sample(500.0);
+            assert!(fade.retarget(false, 1000.0));
+            assert_eq!(values(fade.sample(1000.0)), (0.0, 1.0, 0.0));
+            let close = end(Id::TitleClose);
+            assert!((close - 120.0).abs() < 0.001);
+            let mid = fade.sample(1000.0 + close / 2.0);
+            assert_eq!((mid.header, mid.content), (0.0, 0.0));
+            assert!(mid.ground > 0.0 && mid.ground < 0.5);
+            assert!(fade.moving);
+            assert_eq!(values(fade.sample(1001.0 + close)), (0.0, 0.0, 0.0));
+            assert!(!fade.moving);
+        }
     }
 
     #[test]
     fn back_during_entry_does_not_flash_the_new_content() {
         let mut fade = TitleFade::default();
-        fade.retarget(true, 0.0, false);
-        let before = fade.sample(100.0);
-        fade.retarget(false, 100.0, false);
-        assert_eq!(before.ground, fade.sample(100.0).ground);
-        assert_eq!(fade.sample(200.0).content, 0.0);
-        assert!(!fade.retarget(false, 200.0, false));
-        assert_eq!(fade.sample(101.0 + end(Id::TitleClose)).ground, 0.0);
+        fade.retarget(true, 0.0);
+        assert!(fade.sample(40.0).content > 0.0);
+        fade.retarget(false, 40.0);
+        assert_eq!(values(fade.sample(40.0)), (0.0, 1.0, 0.0));
+        assert!(!fade.retarget(false, 60.0));
+        assert_eq!(fade.sample(41.0 + end(Id::TitleClose)).ground, 0.0);
     }
 
     #[test]
-    fn reduced_motion_uses_one_short_fade() {
-        let mut fade = TitleFade::default();
-        fade.retarget(true, 0.0, true);
-        let reduced = end(Id::Reduced);
-        let mid = fade.sample(reduced / 2.0);
-        assert_eq!(mid.content, mid.ground);
-        assert!(mid.content > 0.0 && mid.content < 1.0);
-        assert_eq!(fade.sample(reduced + 1.0).content, 1.0);
-        fade.retarget(false, 500.0, true);
-        assert_eq!(fade.sample(501.0 + reduced).header, 0.0);
-    }
-
-    #[test]
-    fn other_pages_stand_at_once_and_fade_out() {
+    fn other_pages_stand_at_once() {
         let mut fade = TitleFade::whole();
-        assert!(fade.retarget(true, 0.0, false));
+        assert!(fade.retarget(true, 0.0));
         assert!(!fade.moving);
-        let first = fade.sample(0.0);
-        assert_eq!((first.header, first.content, first.ground), (1.0, 1.0, 1.0));
-        fade.retarget(false, 100.0, false);
-        assert!(fade.moving);
-        let mid = fade.sample(100.0 + end(Id::TitleClose) / 2.0);
-        assert_eq!((mid.header, mid.ground), (mid.content, mid.content));
-        assert!((mid.content - 0.5).abs() < 0.01);
+        assert_eq!(values(fade.sample(0.0)), (1.0, 1.0, 1.0));
         // Opened again on its way out: it stands at once.
-        fade.retarget(true, 250.0, false);
-        assert_eq!(fade.sample(250.0).content, 1.0);
+        fade.retarget(false, 100.0);
+        assert!(fade.moving);
+        fade.retarget(true, 150.0);
+        assert_eq!(fade.sample(150.0).content, 1.0);
         assert!(!fade.moving && TitleFade::standing().open);
     }
 }

@@ -75,7 +75,7 @@ struct PersonView: View {
                 // The controller assigns the page with no transaction; shipping faded the result in.
                 .animation(Theme.reveal, value: loaded)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             #if os(tvOS)
             // The page opens on its first title: it is known only after loading, so then the title tile is asked for focus
             // (the same memory that brings focus back to a tile after Menu).

@@ -19,12 +19,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -78,6 +80,9 @@ fun SwiftlyPlayerCircle(
     }
 }
 
+/** The player's pills in the phone's size: a narrow tablet window has the phone's width, and the larger ones lost their words. */
+val LocalSwiftlyPlayerPillsCompact = compositionLocalOf { false }
+
 object SwiftlyPlayerPill {
     /** The iPhone's pills are smaller than the round controls (the buttons at the bottom were far too big). */
     @Composable
@@ -85,10 +90,15 @@ object SwiftlyPlayerPill {
 
     /** The pill's height on this device: the row that holds the pills is exactly this high. */
     @Composable
-    fun height(): Float = if (compact()) SwiftlyPending.playerPillHeight else SwiftlyTokens.Size.playerGlass
+    fun height(): Float = height(compact())
+
+    fun height(compact: Boolean): Float = if (compact) SwiftlyPending.playerPillHeight else SwiftlyTokens.Size.playerGlass
 }
 
-/** A glass pill with the symbol and its name, 40 high (28 on the phone). */
+/**
+ * A glass pill with the symbol and its name, 40 high (smaller on the phone). [showsTitle] `false`: the round symbol alone, for a row
+ * without room for every word; TalkBack still reads the title.
+ */
 @Composable
 fun SwiftlyPlayerPill(
     symbol: String,
@@ -98,10 +108,12 @@ fun SwiftlyPlayerPill(
     modifier: Modifier = Modifier,
     optical: Float = 1f,
     enabled: Boolean = true,
+    showsTitle: Boolean = true,
 ) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    val compact = SwiftlyPlayerPill.compact()
+    val compact = SwiftlyPlayerPill.compact() || LocalSwiftlyPlayerPillsCompact.current
+    val height = SwiftlyPlayerPill.height(compact)
     val glyph = if (compact) SwiftlyPending.playerPillGlyph else SwiftlyTokens.Size.playerGlyph
     // Text and symbol on glass: pure white, never dimmed (`text.on-glass`).
     val tint = SwiftlyTokens.Colors.textOnGlass.color
@@ -113,14 +125,15 @@ fun SwiftlyPlayerPill(
                 .swiftlyGlass(SwiftlyGlass.Level.Knopf, RoundedCornerShape(percent = 50), pressed = pressed, overPicture = true)
                 .semantics { contentDescription = title }
                 .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-                .padding(start = if (compact) compactLead else regularLead, end = if (compact) compactTrail else regularTrail)
-                .height(SwiftlyPlayerPill.height().dp),
-            horizontalArrangement = Arrangement.spacedBy(SwiftlyPending.playerControlGap.dp),
+                .then(if (showsTitle) Modifier.padding(start = if (compact) compactLead else regularLead, end = if (compact) compactTrail else regularTrail)
+                    else Modifier.width(height.dp))
+                .height(height.dp),
+            horizontalArrangement = Arrangement.spacedBy(SwiftlyPending.playerControlGap.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CompositionLocalProvider(LocalContentColor provides tint) {
                 Box(Modifier.size(glyph.dp).scale(optical), contentAlignment = Alignment.Center) { icon(symbol, glyph) }
-                BasicText(title, style = partFont(if (compact) SwiftlyTokens.TypeScale.labelTile else SwiftlyTokens.TypeScale.labelChip).copy(color = tint),
+                if (showsTitle) BasicText(title, style = partFont(if (compact) SwiftlyTokens.TypeScale.labelTile else SwiftlyTokens.TypeScale.labelChip).copy(color = tint),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }

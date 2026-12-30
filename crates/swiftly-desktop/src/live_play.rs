@@ -2069,21 +2069,6 @@ static PROBE_LAST: Mutex<Option<(f32, f32)>> = Mutex::new(None);
 /// The bottom band of the last frame as coloured cells ([`band_cells`]): what the cue judge compares frame by frame.
 static PROBE_CELLS: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
-/// Switches the subtitle probe on or off (tests that measure a cue on the live player's frames).
-#[doc(hidden)]
-pub fn probe_arm(on: bool) {
-    PROBE_ON.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// (white share, ink share) of the newest probed frame, once.
-#[doc(hidden)]
-pub fn probe_take() -> Option<(f32, f32)> {
-    PROBE_LAST
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-}
-
 /// Share of near-white pixels (all channels at least 235) in the bottom 40 % of an RGBA frame.
 #[cfg_attr(not(feature = "mpv"), allow(dead_code))]
 fn white_band_share(rgba: &[u8], w: u32, h: u32) -> f32 {

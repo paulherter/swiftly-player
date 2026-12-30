@@ -255,6 +255,9 @@ object SwiftlyPartsTheme {
     val toastLineTVOpacity = 0.3f
     // How long a toast stays: touch 3 s, longer texts 1 s per 18 characters, at most 6; TV always 6.
     val toastMin = 3.0f
+    /** With a button it has to be read, decided and reached; by ear it also has to be found. */
+    val toastMinAction = 5.0f
+    val toastMinActionSpoken = 20.0f
     val toastMax = 6.0f
     val toastCharsPerSecond = 18.0f
     // The smallest touch target (Apple: 44 pt).

@@ -548,6 +548,135 @@ fn atlas_dirty_rect_and_cache() {
     assert!(atlas.stats().hits > first.hits);
 }
 
+/// `text` in white on black at `scale`, with glyphs fitted to whole pixels in height below `crisp_below`.
+fn drawn(text: &str, size: f32, weight: u16, scale: f32, crisp_below: f32) -> RgbaImage {
+    let mut fonts = FontSystem::bundled_only();
+    let style = TextStyle::new(size, weight).onest();
+    let t = fonts.layout(text, &style, None, None, Align::Start);
+    let mut atlas = GlyphAtlas::new(512);
+    atlas.set_crisp_below(crisp_below);
+    atlas.begin_frame();
+    let mut list = DrawList::new(400.0, 50.0, scale);
+    atlas.draw(&t, &mut list, 6.0, 8.0, Color::WHITE);
+    let src = Sources {
+        glyphs: Some(&atlas),
+        images: None,
+    };
+    SoftwareRenderer::render(&list, Color::new(0.0, 0.0, 0.0, 1.0), &src)
+}
+
+/// The brightest pixel of every row that has ink.
+fn row_peaks(img: &RgbaImage) -> Vec<u8> {
+    (0..img.height)
+        .map(|y| {
+            (0..img.width)
+                .map(|x| img.pixel(x, y)[0])
+                .max()
+                .unwrap_or(0)
+        })
+        .skip_while(|p| *p == 0)
+        .take_while(|p| *p > 0)
+        .collect()
+}
+
+#[test]
+fn a_flat_letter_has_no_grey_rows_on_a_monitor_at_100_percent() {
+    let grey = |peak: &u8| *peak < 200;
+    // The sizes of the pages, drawn at the pages' 0.88.
+    for (size, weight) in [
+        (13.0, 400),
+        (13.0, 500),
+        (15.0, 600),
+        (17.0, 600),
+        (20.0, 700),
+    ] {
+        for letter in ["z", "x", "H", "T", "E"] {
+            let rows = row_peaks(&drawn(letter, size, weight, 0.88, 1.1));
+            assert!(
+                !rows.iter().any(grey),
+                "{size} pt {weight} {letter}: {rows:?}"
+            );
+        }
+    }
+    let plain = row_peaks(&drawn("z", 13.0, 400, 0.88, 0.0));
+    assert!(
+        plain.iter().any(grey),
+        "the test sees a grey row: {plain:?}"
+    );
+}
+
+#[test]
+fn letters_fitted_to_pixels_stand_on_one_line() {
+    // The lowest row of a letter that stands on the line.
+    let foot = |letter: &str, size: f32, below: f32| {
+        let img = drawn(letter, size, 600, 0.88, below);
+        (0..img.height)
+            .rev()
+            .find(|y| (0..img.width).any(|x| img.pixel(x, *y)[0] > 100))
+            .expect("ink")
+    };
+    for size in [13.0, 15.0, 17.0, 20.0] {
+        let line = foot("H", size, 1.1);
+        assert!(
+            line.abs_diff(foot("H", size, 0.0)) <= 1,
+            "{size} pt: the line itself"
+        );
+        for letter in ["x", "n", "z", "d", "T", "e", "s", "1", ".", "i"] {
+            assert_eq!(foot(letter, size, 1.1), line, "{size} pt {letter}");
+        }
+    }
+}
+
+#[test]
+fn a_dot_stays_apart_from_its_letter() {
+    // The darkest row between the first and the last one with ink. A gap that lies across two rows leaves both under half.
+    let gap = |letter: &str, size: f32, weight: u16| {
+        let img = drawn(letter, size, weight, 0.88, 1.1);
+        let rows: Vec<u8> = (0..img.height)
+            .map(|y| {
+                (0..img.width)
+                    .map(|x| img.pixel(x, y)[0])
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        let first = rows.iter().position(|p| *p > 100).expect("ink");
+        let last = rows.iter().rposition(|p| *p > 100).expect("ink");
+        rows[first..=last].iter().copied().min().unwrap_or(255)
+    };
+    for size in [11.0, 12.0, 13.0, 15.0, 17.0, 20.0, 28.0] {
+        for weight in [400, 500, 600, 700] {
+            for letter in ["i", "j", "ä", "ö", "ü", "é", ":", "!", "?", "="] {
+                let darkest = gap(letter, size, weight);
+                assert!(darkest < 128, "{size} pt {weight} {letter}: {darkest}");
+            }
+        }
+    }
+}
+
+#[test]
+fn fitting_to_pixels_leaves_the_place_of_every_letter_and_other_scales_alone() {
+    let text = "1. Life's a Bitch. And That Bitch Has Teeth";
+    let edges = |img: &RgbaImage| {
+        let inked = |x: &usize| (0..img.height).any(|y| img.pixel(*x, y)[0] > 40);
+        let mut columns = (0..img.width).filter(inked);
+        let first = columns.next().expect("ink");
+        (first, columns.next_back().expect("ink"))
+    };
+    let (plain, crisp) = (
+        edges(&drawn(text, 15.0, 600, 0.88, 0.0)),
+        edges(&drawn(text, 15.0, 600, 0.88, 1.1)),
+    );
+    assert!(
+        plain.0.abs_diff(crisp.0) <= 1 && plain.1.abs_diff(crisp.1) <= 1,
+        "{plain:?} {crisp:?}"
+    );
+    for scale in [1.1, 1.32, 1.76, 2.0] {
+        let (max, _) = drawn(text, 15.0, 600, scale, 1.1).diff(&drawn(text, 15.0, 600, scale, 0.0));
+        assert_eq!(max, 0, "nothing changes at {scale}");
+    }
+}
+
 #[test]
 fn full_atlas_drops_glyphs_and_recovers_next_frame() {
     let mut fonts = FontSystem::bundled_only();

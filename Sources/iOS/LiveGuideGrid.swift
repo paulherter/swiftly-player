@@ -92,7 +92,7 @@ struct LiveGuideGrid: View {
         let col = col, nowX = nowX
         // "Jetzt" floats at the bottom edge so it never covers the ruler's labels.
         ZStack(alignment: .bottomTrailing) {
-            ScrollView([.horizontal, .vertical], showsIndicators: false) {
+            ScrollView([.horizontal, .vertical]) {
                 // Rows, the channel layer and the ruler are three layers of one content. The rows lazy; the channel column (or the
                 // portrait labels) and the ruler each move by ONE effect for all rows (an effect per row made every sideways step
                 // re-evaluate the whole wide row).
@@ -125,6 +125,7 @@ struct LiveGuideGrid: View {
                 .modifier(GuideFillsRoom(room: room))
                 .background { GuideAxisLock() }
             }
+            .swiftlyNoScrollBars()
             .modifier(GuideRoom(room: $room))
             .scrollPosition($position)
             .modifier(ScrollInside(position: $position, spot: spot))

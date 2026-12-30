@@ -2,9 +2,8 @@
 # Swift core (swift-java / JNI): the Swift side looks Java classes and methods up by name.
 -keep class de.paulherter.swiftly.core.** { *; }
 -keepclasseswithmembernames class * { native <methods>; }
-# libVLC and FFmpeg JNI glue.
+# libVLC JNI glue. FFmpeg's (`androidx.media3.decoder.ffmpeg`) comes from :ffmpeg's consumer rules.
 -keep class org.videolan.** { *; }
--keep class de.paulherter.swiftly.ffmpeg.** { *; }
 # Rust core (JNA + UniFFI) keeps come from :rustcore's consumer rules.
 -dontwarn java.awt.**
 -dontwarn javax.annotation.**

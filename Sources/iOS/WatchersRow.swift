@@ -34,7 +34,7 @@ struct WatchersStrip: View {
             if !list.isEmpty {
                 RailSection(title: "Gesehen von") {
                     VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
-                        ScrollView(.horizontal, showsIndicators: false) {
+                        ScrollView(.horizontal) {
                             HStack(spacing: SwiftlyTokens.Spacing.md) {
                                 ForEach(list) { watcher in
                                     Button {
@@ -47,6 +47,7 @@ struct WatchersStrip: View {
                                 }
                             }
                         }
+                        .swiftlyNoScrollBars()
                         .contentMargins(.horizontal, Theme.margin(wide: wide))
                         .scrollClipDisabled()
                         if let shown = list.first(where: { $0.id == picked }) {

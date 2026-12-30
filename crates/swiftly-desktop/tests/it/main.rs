@@ -179,6 +179,7 @@ mod subtitle_look_page;
 mod subtitles_desktop;
 mod swiftly_connect_switch;
 mod test_hook_release_guard;
+mod text_field_clicks;
 mod text_field_golden;
 mod tile_hover_room;
 mod title_effects;

@@ -44,7 +44,7 @@ struct PlaybackSettingsView: View {
             PageGround()
             // Title beside the arrow, not below it; see `SettingsView`.
             ScrollView { content.modifier(FirstGroupTrim()) }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
                 .fadingUnderSubpageHeader(title: String(localized: "Wiedergabe")) { back() }
             sheet
         }

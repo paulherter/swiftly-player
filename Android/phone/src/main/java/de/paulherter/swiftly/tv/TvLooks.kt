@@ -127,7 +127,7 @@ fun TvGlow(app: SwiftlyApplication, modifier: Modifier = Modifier, strength: Flo
     val fromImage = strength == null && p.glow != "none" && p.glowOpacity <= 0f && image != null
     val context = LocalContext.current
     var tones by remember(image) { mutableStateOf(image?.let { de.paulherter.swiftly.ImageTone.remembered(it) }.orEmpty()) }
-    LaunchedEffect(image, fromImage) { if (fromImage && image != null && tones.isEmpty()) tones = de.paulherter.swiftly.ImageTone.tones(context, image) }
+    LaunchedEffect(image, fromImage) { if (fromImage && image != null && tones.isEmpty()) tones = de.paulherter.swiftly.ImageTone.tonesPatient(context, image) }
     val hue = tones.firstOrNull()
     val tone = if (fromImage && hue != null)
         Color.hsv(hue.toFloat().mod(360f), de.paulherter.swiftly.design.SwiftlyTokens.Backdrop.glowContentSaturation, 1f) else p.glowColor
@@ -250,7 +250,9 @@ private fun TvLooksPage(app: SwiftlyApplication) {
         TvGlow(app, strength = tvSoftGlow(app))
         CompositionLocalProvider(LocalWithinPanel provides true) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                   .padding(horizontal = TvTheme.edgePage, vertical = TvTheme.edgeTop),
+                   .padding(horizontal = TvTheme.edgePage, vertical = TvTheme.edgeTop)
+                   // tvOS keeps its safe area (60 pt) above the page's own edge.
+                   .padding(top = 30.dp),
                horizontalAlignment = Alignment.CenterHorizontally) {
             Text(translated("Wähl deinen Look"), style = TvTheme.titleLarge, color = Theme.fontText)
 
@@ -268,7 +270,7 @@ private fun TvLooksPage(app: SwiftlyApplication) {
 
             // The settings card: always the same rows, so the page does not jump between looks.
             Column(Modifier.padding(top = 12.dp).widthIn(max = 650.dp).fillMaxWidth()
-                       .clip(smoothRoundedShape(TvTheme.cornerTile)).background(Theme.area).padding(4.dp).focusGroup()) {
+                       .clip(smoothRoundedShape(TvTheme.cornerBox)).background(Theme.area).padding(SettingsLook.groupEdge).focusGroup()) {
                 // The season's extra (Winter: Schneefall) can be switched, as on the other devices: text left, state right.
                 if (looks.seasonActive(look)) {
                     TvLooksRow(looks.effectName(look), translated(if (looks.effectsOn.value) "Ein" else "Aus"),
@@ -343,7 +345,7 @@ private fun TvGlowPill(name: String, chosen: Boolean, perform: () -> Unit) {
 @Composable
 private fun TvLooksRow(title: String, value: String, modifier: Modifier = Modifier, perform: () -> Unit) {
     FocusArea(modifier.fillMaxWidth(), magnifier = 1f, perform = perform) { focus ->
-        Row(Modifier.fillMaxWidth().height(TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.corner))
+        Row(Modifier.fillMaxWidth().height(TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.cornerRow))
                 .background(tvRowSurface(focus)).padding(horizontal = 13.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = TvTheme.body.copy(fontWeight = FontWeight.Medium), color = tvRowInk(focus), maxLines = 1, modifier = Modifier.weight(1f))
@@ -359,12 +361,12 @@ private fun TvLooksRow(title: String, value: String, modifier: Modifier = Modifi
  */
 @Composable
 private fun TvLooksMock(modifier: Modifier = Modifier) {
-    Row(modifier.clip(smoothRoundedShape(TvTheme.cornerArea)).background(TvTheme.groupsArea.copy(alpha = 0.7f)).padding(12.dp),
+    Row(modifier.clip(smoothRoundedShape(TvTheme.cornerCard)).background(TvTheme.groupsArea.copy(alpha = 0.7f)).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         repeat(4) { index ->
-            Column(Modifier.size(100.dp, 68.dp).clip(smoothRoundedShape(TvTheme.cornerTile)).background(Theme.area).padding(4.dp),
+            Column(Modifier.size(100.dp, 68.dp).clip(smoothRoundedShape(TvTheme.cornerPoster)).background(Theme.area).padding(4.dp),
                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box(Modifier.fillMaxWidth().height(35.dp).clip(smoothRoundedShape(TvTheme.cornerTile - 3.dp))
+                Box(Modifier.fillMaxWidth().height(35.dp).clip(smoothRoundedShape(TvTheme.cornerGrey))
                         .background(Brush.linearGradient(listOf(Theme.accent.copy(alpha = 0.55f), Theme.accent.copy(alpha = 0.15f))))) {
                     if (index < 2) Box(Modifier.align(Alignment.BottomStart).padding(4.dp)
                                            .size(if (index == 0) 55.dp else 30.dp, 3.dp).clip(CircleShape).background(Theme.accent))
@@ -414,253 +416,6 @@ private fun TvLookChoice(app: SwiftlyApplication, look: Looks.LookInfo, chosen: 
     }
 }
 
-// MARK: - Buy page (Play)
-
-private const val TERMS_ADDRESS = "play.google.com/about/play-terms"
-private const val PRIVACY_ADDRESS = "swiftlyplayer.com/privacy.html"
-
-/** `column` of `TVSupportGrowView` (1040 pt), halved. */
-internal val GrowColumn = 520.dp
-
-/**
- * **"Hilf Swiftly zu wachsen" on the television** (`TVSupportGrowView`): one left-aligned column of
- * 520 dp. Top to bottom the three mini screens with "Look ausprobieren", the title, the two plans
- * side by side (badge on the edge, empty ring or accent check), the tips in one row with their
- * label, nothing preselected, the white buy button, the terms, "Wiederherstellen". Back closes. The
- * store's dialog (or, in Debug, the simulated purchase) does the rest; the thanks replaces this page.
- * A television has no browser, so the legal addresses stand as text. Every tvOS point halved.
- */
-@Composable
-fun TvGrowBody(app: SwiftlyApplication, close: () -> Unit, first: FocusRequester) {
-    val support = app.support
-    val activity = LocalContext.current.findActivity()
-    DisposableEffect(support) { support.channel.areaShown(true); onDispose { support.channel.areaShown(false) } }
-    val plans = support.channel.plans.value
-    val offers = support.channel.offers.value
-    var chosen by remember { mutableStateOf<String?>(null) }
-    val price = (plans.map { it.productId to it.price } + offers.map { it.productId to it.price }).toMap()
-    val monthly = plans.firstOrNull { it.plan == "monthly" }
-    val lifetime = plans.firstOrNull { it.plan == "lifetime" }
-    // The prices came after all: "Google Play erneut fragen" goes and takes the focus with it, and before they are there `first` has no
-    // target. Then the first price gets the focus; whoever stands elsewhere on the page stays there.
-    val missing = support.channel.pricesUnavailable.value
-    val priced = !missing && price.isNotEmpty()
-    val held = remember { booleanArrayOf(false, false) } // on the button, anywhere on the page
-    LaunchedEffect(priced) {
-        if (!priced) return@LaunchedEffect
-        val lost = held[0]
-        held[0] = false
-        repeat(2) { androidx.compose.runtime.withFrameNanos { } }
-        if (lost || !held[1]) first.findsTarget()
-    }
-
-    Column(Modifier.width(GrowColumn).onFocusChanged { held[1] = it.hasFocus }) {
-        TvLooksHero(app, Modifier.fillMaxWidth().padding(top = 16.dp)) { close(); tvLooksOpen(app) }
-        Column(Modifier.padding(top = 12.dp, start = 8.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(translated("Hilf Swiftly zu wachsen"), style = TvTheme.infoTitle.copy(letterSpacing = (-0.55).sp), color = Theme.fontText)
-            Text(translated("Dein Beitrag hält Swiftly am Laufen."), fontSize = 16.sp, color = Theme.font.copy(alpha = 0.9f))
-        }
-
-        if (missing) {
-            Row(Modifier.padding(top = 12.dp).fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerTile))
-                    .background(TvTheme.groupsArea).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(40.dp).clip(smoothRoundedShape(TvTheme.cornerTile)).background(Theme.raised), contentAlignment = Alignment.Center) {
-                    Symbol(Glyph.CloudSlash, 18.dp, color = Theme.font)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(translated("Preise sind gerade nicht verfügbar"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Theme.fontText)
-                    Text(translated("Google Play hat nicht geantwortet. Das passiert ohne Internet oder wenn Käufe auf deinem Konto eingeschränkt sind. Nichts geht verloren, und Swiftly läuft wie immer."),
-                         fontSize = 13.sp, color = Theme.fontQuiet)
-                    TvButton(translated("Google Play erneut fragen"), Glyph.Reload, modifier = Modifier.padding(top = 4.dp).focusRequester(first),
-                             // Its last word when it goes is not that the person left it.
-                             focusChanged = { if (it || support.channel.pricesUnavailable.value) held[0] = it }) {
-                        support.channel.askAgain()
-                    }
-                }
-            }
-        } else {
-            if (monthly != null || lifetime != null) {
-                Row(Modifier.padding(top = 12.dp).focusGroup().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    monthly?.let {
-                        TvPlanTile(translated("Beliebt"), true, translated("Monatlich"), it.price, translated("im Monat · jederzeit kündbar"),
-                                   chosen == it.productId, Modifier.weight(1f).fillMaxHeight().focusRequester(first)) { chosen = it.productId }
-                    }
-                    lifetime?.let {
-                        TvPlanTile(translated("Guter Deal"), false, translated("Für immer"), it.price, translated("einmal zahlen · wie 10 Monate"),
-                                   chosen == it.productId, Modifier.weight(1f).fillMaxHeight().then(if (monthly == null) Modifier.focusRequester(first) else Modifier)) { chosen = it.productId }
-                    }
-                }
-            }
-            if (offers.isNotEmpty()) {
-                Row(Modifier.padding(top = 8.dp).focusGroup(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(translated("Einfach Danke ☕"), fontSize = 12.sp, color = Theme.fontVeryQuiet, maxLines = 1,
-                         modifier = Modifier.padding(end = 4.dp))
-                    val firstTip = if (monthly == null && lifetime == null) support.tips.firstOrNull { t -> offers.any { it.productId == t.productId } } else null
-                    support.tips.forEach { tip ->
-                        val offer = offers.firstOrNull { it.productId == tip.productId } ?: return@forEach
-                        TvTipCapsule(if (offer.owned) translated("Danke") else offer.price, chosen == tip.productId,
-                                     released = !offer.owned, Modifier.weight(1f).then(if (tip == firstTip) Modifier.focusRequester(first) else Modifier)) { chosen = tip.productId }
-                    }
-                }
-            }
-        }
-
-        val label = when (chosen) {
-            null -> translated("Wähl eine Option")
-            monthly?.productId -> translated("Für %@ im Monat unterstützen", price[chosen].orEmpty())
-            lifetime?.productId -> translated("Mit %@ unterstützen", price[chosen].orEmpty())
-            else -> translated("Mit %@ Danke sagen", price[chosen].orEmpty())
-        }
-        Column(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
-               verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            TvBuyButton(label, chosen != null && activity != null) {
-                val id = chosen ?: return@TvBuyButton
-                activity?.let { support.channel.buy(it, id) }
-            }
-            Text("${translated("Nutzungsbedingungen")}: $TERMS_ADDRESS  ·  ${translated("Datenschutz")}: $PRIVACY_ADDRESS",
-                 fontSize = 11.sp, textAlign = TextAlign.Center, color = Theme.fontVeryQuiet, modifier = Modifier.padding(top = 4.dp))
-            TvLinkButton(translated("Wiederherstellen")) { support.channel.refresh() }
-        }
-    }
-}
-
-/** The pill under the mini screens (`TVPillStyle`): dark with a thin edge, white when focused. */
-@Composable
-private fun TvPill(text: String, perform: () -> Unit) {
-    FocusArea(Modifier.semantics { role = Role.Button }, magnifier = TvTheme.focusPillMagnifier, lift = true, liftCorner = 100.dp, press = true,
-              perform = perform) { focus ->
-        Row(Modifier.height(36.dp).clip(CircleShape)
-                .background(if (focus) TvTheme.focusWhite else Color(0xFF292929).copy(alpha = 0.92f))
-                .border(1.dp, Theme.font.copy(alpha = if (focus) 0f else 0.14f), CircleShape).padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (focus) Theme.reason else Theme.fontText, maxLines = 1)
-            Symbol(Glyph.AngleRight, 11.dp, color = if (focus) Theme.reason else Theme.font, strength = Strength.Bold)
-        }
-    }
-}
-
-/** `TVLooksHero`: three small 16:9 Start pages in three looks, the pill in its own row below. */
-@Composable
-internal fun TvLooksHero(app: SwiftlyApplication, modifier: Modifier, tryLooks: () -> Unit) {
-    val looks = app.looks
-    val palettes = remember {
-        listOf(looks.paletteFor("""{"look":"original","glow":"soft"}"""),
-               looks.paletteFor("""{"look":"neonNight"}"""),
-               looks.paletteFor("""{"look":"neonNight","accent":"coral"}"""))
-    }
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            palettes.forEach { p ->
-                // Drawn at 128 x 72 and shown at 104 x 58.5 (208 / 256).
-                Box(Modifier.size(104.dp, 58.5.dp)) {
-                    Box(Modifier.requiredSize(128.dp, 72.dp).graphicsLayer { scaleX = 208f / 256f; scaleY = 208f / 256f }) {
-                        TvMiniScreen(p)
-                    }
-                }
-            }
-        }
-        TvPill(translated("Look ausprobieren"), tryLooks)
-    }
-}
-
-/** `TVMiniScreen`: a 256 x 144 pt Start page in a look, here 128 x 72 dp (points halved). */
-@Composable
-private fun TvMiniScreen(palette: Looks.Palette) {
-    val accent = palette.accent.main
-    val shape = smoothRoundedShape(5.dp)
-    Box(Modifier.size(128.dp, 72.dp).clip(shape).background(Theme.reason).border(0.5.dp, Theme.font.copy(alpha = 0.12f), shape)
-            .drawBehind {
-                ellipseGradient(Offset(size.width * 0.62f, size.height * 0.3f), size.width * 0.6f, size.height * 0.6f,
-                                0f to accent.copy(alpha = 0.32f), 1f to accent.copy(alpha = 0f))
-            }) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp).offset(y = 5.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            repeat(4) { i ->
-                Box(Modifier.size(if (i == 0) 7.dp else 8.dp, 1.25.dp).clip(CircleShape)
-                        .background(Theme.font.copy(alpha = if (i == 0) 1f else 0.35f)))
-            }
-            Spacer(Modifier.weight(1f))
-            Box(Modifier.size(3.5.dp).clip(CircleShape).background(accent))
-        }
-        Column(Modifier.offset(5.5.dp, 16.dp)) {
-            Box(Modifier.size(26.dp, 3.dp).clip(CircleShape).background(Theme.font))
-            Box(Modifier.size(18.dp, 1.25.dp).clip(CircleShape).background(Theme.font.copy(alpha = 0.45f)))
-            Box(Modifier.size(45.dp, 1.25.dp).clip(CircleShape).background(Theme.font.copy(alpha = 0.3f)))
-        }
-        Column(Modifier.offset(5.5.dp, 39.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Box(Modifier.size(15.dp, 1.5.dp).clip(CircleShape).background(Theme.font.copy(alpha = 0.8f)))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                repeat(4) { i ->
-                    val tile = smoothRoundedShape(1.5.dp)
-                    Box(Modifier.size(27.dp, 15.5.dp).clip(tile).background(Brush.verticalGradient(listOf(Theme.raised, Theme.area)))
-                            .then(if (i == 0) Modifier.border(0.5.dp, Theme.font.copy(alpha = 0.7f), tile) else Modifier)) {
-                        if (i == 0) Box(Modifier.align(Alignment.BottomStart).size(11.dp, 1.dp).background(accent))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** One plan (`planTile`): title, price, terms, left-aligned; badge on the top edge; ring or check at the top right. */
-@Composable
-private fun TvPlanTile(badge: String, loud: Boolean, title: String, price: String, detail: String, chosen: Boolean,
-                       modifier: Modifier, choose: () -> Unit) {
-    val shape = smoothRoundedShape(TvTheme.cornerTile)
-    FocusArea(modifier.semantics(mergeDescendants = true) { role = Role.Button; selected = chosen },
-              magnifier = TvTheme.focusMagnifier, perform = choose) { _ ->
-        Box(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().clip(shape).background(Theme.area)
-                    .then(if (chosen) Modifier.border(2.dp, Theme.accent, shape) else Modifier).padding(12.dp).heightIn(min = 56.dp),
-                   verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(title, fontSize = 14.sp, color = Theme.fontQuiet, maxLines = 1, modifier = Modifier.padding(top = 8.dp))
-                Text(price, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Theme.fontText, maxLines = 1,
-                     style = TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontFeatureSettings = "tnum"), modifier = Modifier.padding(top = 4.dp))
-                Text(detail, fontSize = 12.sp, color = Theme.fontVeryQuiet, maxLines = 1)
-            }
-            // Empty ring, or the accent check.
-            Box(Modifier.align(Alignment.TopEnd).padding(12.dp).size(20.dp), contentAlignment = Alignment.Center) {
-                if (chosen) Box(Modifier.fillMaxSize().clip(CircleShape).background(Theme.accent), contentAlignment = Alignment.Center) {
-                    Symbol(Glyph.Checkmark, 10.dp, color = Theme.onAccent, strength = Strength.Bold)
-                } else Box(Modifier.fillMaxSize().border(1.5.dp, Theme.font.copy(alpha = 0.25f), CircleShape))
-            }
-            Box(Modifier.offset(14.dp, (-9).dp).height(19.dp).clip(CircleShape)
-                    .background(if (loud) Theme.font else Theme.pressedArea).padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center) {
-                Text(badge.uppercase(), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp, maxLines = 1,
-                     color = if (loud) Color(0xFF0A0A0A) else Theme.fontText)
-            }
-        }
-    }
-}
-
-/** A tip (`tips`): a capsule of at least 40 dp with the price, the accent ring when chosen. */
-@Composable
-private fun TvTipCapsule(text: String, chosen: Boolean, released: Boolean, modifier: Modifier, choose: () -> Unit) {
-    FocusArea(modifier.semantics(mergeDescendants = true) { role = Role.Button; selected = chosen },
-              magnifier = TvTheme.focusMagnifier, perform = { if (released) choose() }) { _ ->
-        Box(Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(CircleShape).background(Theme.area)
-                .then(if (chosen) Modifier.border(2.dp, Theme.accent, CircleShape) else Modifier),
-            contentAlignment = Alignment.Center) {
-            Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (released) Theme.fontText else Theme.fontQuiet,
-                 maxLines = 1, style = TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontFeatureSettings = "tnum"))
-        }
-    }
-}
-
-/** `TVBuyStyle`: the big white purchase button, muted when it cannot be used; focus lifts it. */
-@Composable
-private fun TvBuyButton(text: String, released: Boolean, perform: () -> Unit) {
-    FocusArea(Modifier.fillMaxWidth().semantics { role = Role.Button }, magnifier = TvTheme.focusPillMagnifier, lift = true,
-              liftCorner = TvTheme.corner, press = true, perform = { if (released) perform() }) { _ ->
-        Box(Modifier.fillMaxWidth().height(44.dp).clip(smoothRoundedShape(TvTheme.corner))
-                .background(if (released) Color.White else Theme.area), contentAlignment = Alignment.Center) {
-            Text(text, style = TvTheme.button, maxLines = 1, color = if (released) Color(0xFF0A0A0A) else Theme.fontVeryQuiet)
-        }
-    }
-}
-
 /** `TVLinkStyle`: a quiet underlined text link; focus puts a white capsule behind it. */
 @Composable
 internal fun TvLinkButton(text: String, perform: () -> Unit) {
@@ -670,33 +425,5 @@ internal fun TvLinkButton(text: String, perform: () -> Unit) {
             Text(text, fontSize = 13.sp, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline,
                  color = if (focus) Theme.reason else Theme.fontQuiet, maxLines = 1)
         }
-    }
-}
-
-// MARK: - Thanks
-
-/** The thanks (`thanks` in `TVSupportGrowView`): the worn look's tile, "Danke, Name", what happened, two buttons. */
-@Composable
-fun TvThanksBody(app: SwiftlyApplication, first: FocusRequester, close: () -> Unit, home: () -> Unit) {
-    val looks = app.looks
-    val look = looks.info(looks.palette.value.look)
-    val name = app.username().takeIf { it != "?" }.orEmpty()
-    // A tip is a thank-you only: nothing is unlocked, so nothing is promised.
-    val tipOnly = !app.support.isSupporter
-    LookTileView(looks.tileIcon(look), 90.dp)
-    Text(if (name.isNotEmpty()) translated("Danke, %@ 🫶", name) else translated("Danke 🫶"),
-         style = TvTheme.titleLarge, color = Theme.fontText, modifier = Modifier.padding(top = 16.dp))
-    Text(if (tipOnly) translated("Du hast Swiftly gerade beim Weitermachen geholfen. Freigeschaltet wird dafür nichts, es ist einfach nur Danke.")
-         else if (look.id != "original") translated("Du hast Swiftly gerade beim Weitermachen geholfen. %@ ist an, dein Icon und Logo auch. Schau dich um.", look.name)
-         else translated("Du hast Swiftly gerade beim Weitermachen geholfen. Looks und Icons gehören jetzt dir. Schau dich um."),
-         style = TvTheme.body.copy(textAlign = TextAlign.Center), color = Theme.fontQuiet,
-         modifier = Modifier.padding(top = 4.dp).widthIn(max = 550.dp))
-    if (!tipOnly) Text(translated("Looks kannst du jederzeit im Profil wechseln."), style = TvTheme.small.copy(textAlign = TextAlign.Center),
-         color = Theme.fontVeryQuiet, modifier = Modifier.padding(top = 8.dp))
-    Row(Modifier.padding(top = 24.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (!tipOnly) {
-            TvButton(translated("Zeig mir meine Startseite"), modifier = Modifier.focusRequester(first)) { home() }
-            TvButton(translated("Fertig"), perform = close)
-        } else TvButton(translated("Fertig"), modifier = Modifier.focusRequester(first), perform = close)
     }
 }

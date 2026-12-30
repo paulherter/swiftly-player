@@ -73,7 +73,7 @@ import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.delay
 
 /**
- * **The Android TV sign-in, drawn from the core's `LoginFlowState`** (design `Design-Arbeit/login/tv-login.html`, twin of the
+ * **The Android TV sign-in, drawn from the core's `LoginFlowState`** (twin of the
  * phone's `LoginFlowPage`). Step, title, line, note, account and error come from the core; the page only labels its buttons.
  * One designed layout per step. Focus starts on the first sensible control of every step; Back goes one step back in the
  * core, and every step puts focus on what was pressed there last (`picks`).
@@ -337,7 +337,7 @@ private fun Body(run: LoginFlowRun, send: (LoginFlowIntent) -> Unit, pressed: St
                 Text(translated("Moment…"), style = TvTheme.body, color = Theme.fontQuiet)
             }
         LoginFlowStep.FOUND -> s.serverCard?.let { card ->
-            Row(Modifier.width(TvSpec.formWidth).clip(smoothRoundedShape(TvTheme.corner)).background(Theme.area).padding(20.dp),
+            Row(Modifier.width(TvSpec.formWidth).clip(smoothRoundedShape(TvTheme.cornerCard)).background(Theme.area).padding(20.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.lg))) {
                 Symbol(Glyph.CheckmarkCircle, 22.dp, color = Theme.accent)
                 Column {
@@ -523,10 +523,10 @@ private fun TvAccountCard(s: LoginFlowState) {
 /** The card of the sign-in pages: a symbol on its plate, a name with [under] below it, then [content] over the whole width. */
 @Composable
 private fun TvLoginCard(glyph: Glyph, head: String, under: String? = null, content: @Composable ColumnScope.() -> Unit = {}) {
-    Column(Modifier.width(TvSpec.formWidth).padding(vertical = 8.dp).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.groupsArea).padding(tvDp(SwiftlyTokens.TV.Spacing.lg)),
+    Column(Modifier.width(TvSpec.formWidth).padding(vertical = 8.dp).clip(smoothRoundedShape(TvTheme.cornerCard)).background(Theme.groupsArea).padding(tvDp(SwiftlyTokens.TV.Spacing.lg)),
            verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.md))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.md))) {
-            Box(Modifier.size(56.dp).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.raised), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(56.dp).clip(smoothRoundedShape(TvTheme.cornerCover)).background(Theme.raised), contentAlignment = Alignment.Center) {
                 Symbol(glyph, 26.dp, color = Theme.font)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(tvDp(SwiftlyTokens.TV.Spacing.guideCellGap))) {
@@ -558,7 +558,7 @@ internal fun TvCodeBoxes(code: String, split: Int = 0, slots: Int = 0) {
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         for (i in 0 until maxOf(slots, code.length)) {
             if (split > 0 && i == split) Spacer(Modifier.width(10.dp))
-            Box(Modifier.size(58.dp, 78.dp).clip(smoothRoundedShape(TvTheme.corner)).background(Theme.area), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(58.dp, 78.dp).clip(smoothRoundedShape(TvTheme.cornerCover)).background(Theme.area), contentAlignment = Alignment.Center) {
                 Text(code.getOrNull(i)?.toString().orEmpty(), style = TvTheme.codeLetter, color = Theme.fontText)
             }
         }
@@ -593,7 +593,7 @@ private fun TvPlexServerRow(server: de.paulherter.swiftly.rustcore.LoginPlexServ
 @Composable
 private fun TvQuickConnectPanel(s: de.paulherter.swiftly.rustcore.LoginFlowState, send: (LoginFlowIntent) -> Unit) {
     val c = s.code ?: return
-    Column(Modifier.width(300.dp).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.groupsArea).padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.md), vertical = tvDp(SwiftlyTokens.TV.Spacing.xl)),
+    Column(Modifier.width(300.dp).clip(smoothRoundedShape(TvTheme.cornerCard)).background(Theme.groupsArea).padding(horizontal = tvDp(SwiftlyTokens.TV.Spacing.md), vertical = tvDp(SwiftlyTokens.TV.Spacing.xl)),
            horizontalAlignment = Alignment.CenterHorizontally) {
         if (c.gaveUp) {
             Box(Modifier.size(100.dp).clip(CircleShape).background(Theme.area), contentAlignment = Alignment.Center) { Symbol(Glyph.History, 44.dp, color = Theme.fontQuiet) }
@@ -618,7 +618,7 @@ private fun TvQuickConnectPanel(s: de.paulherter.swiftly.rustcore.LoginFlowState
         Box(Modifier.padding(top = tvDp(SwiftlyTokens.TV.Spacing.lg)).drawBehind {
             val w = 3.dp.toPx(); val inset = w / 2
             val rect = androidx.compose.ui.geometry.Rect(inset, inset, size.width - inset, size.height - inset)
-            val path = de.paulherter.swiftly.design.smoothRoundRectPath(rect.topLeft, rect.size, 15.dp.toPx())
+            val path = de.paulherter.swiftly.design.smoothRoundRectPath(rect.topLeft, rect.size, TvTheme.cornerWide.toPx())
             drawPath(path, trackColor, style = androidx.compose.ui.graphics.drawscope.Stroke(w))
             if (share > 0f) {
                 val len = androidx.compose.ui.graphics.PathMeasure().apply { setPath(path, false) }
@@ -631,7 +631,7 @@ private fun TvQuickConnectPanel(s: de.paulherter.swiftly.rustcore.LoginFlowState
                 horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 digits.forEachIndexed { i, ch ->
                     if (i == 3) Spacer(Modifier.width(3.dp))
-                    Box(Modifier.size(36.dp, 48.dp).clip(smoothRoundedShape(TvTheme.corner)).background(Theme.raised), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(36.dp, 48.dp).clip(smoothRoundedShape(TvTheme.cornerKey)).background(Theme.raised), contentAlignment = Alignment.Center) {
                         Text(ch.toString().trim(), style = TvTheme.titleLarge.copy(fontSize = 27.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), color = Theme.fontText)
                     }
                 }
@@ -670,7 +670,7 @@ internal fun TvSignInAgainRows(found: UnreadableAccounts, modifierOf: (Int) -> M
 @Composable
 private fun TvChoiceCard(modifier: Modifier, name: String, under: String, kind: ServerKind, live: Boolean, perform: () -> Unit) {
     FocusArea(modifier.fillMaxWidth(), magnifier = TvTheme.focusPillMagnifier, perform = perform) { focus ->
-        Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.groupsArea).background(tvFocusSurface(focus))
+        Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerCard)).background(Theme.groupsArea).background(tvFocusSurface(focus))
                 .padding(start = tvDp(SwiftlyTokens.TV.Spacing.md), end = tvDp(SwiftlyTokens.TV.Spacing.lg), top = tvDp(SwiftlyTokens.TV.Spacing.md), bottom = tvDp(SwiftlyTokens.TV.Spacing.md)),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             TvKindPlate(kind)
@@ -689,7 +689,7 @@ private fun TvChoiceCard(modifier: Modifier, name: String, under: String, kind: 
 /** The dark plate with a kind's own mark on a server's row (tvOS `TVKindPlate`). */
 @Composable
 internal fun TvKindPlate(kind: ServerKind, size: Dp = 48.dp) {
-    Box(Modifier.size(size).clip(smoothRoundedShape(TvTheme.cornerArea)).background(SwiftlyTokens.Colors.surfaceMark.color), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(size).clip(smoothRoundedShape(TvTheme.cornerCover)).background(SwiftlyTokens.Colors.surfaceMark.color), contentAlignment = Alignment.Center) {
         when (kind) {
             ServerKind.Jellyfin -> Image(painterResource(R.drawable.brand_jellyfin_icon), null, Modifier.height(size * 0.62f))
             ServerKind.Plex -> Image(painterResource(R.drawable.brand_plex), null, Modifier.width(size * 0.7f))
@@ -703,7 +703,7 @@ internal fun TvKindPlate(kind: ServerKind, size: Dp = 48.dp) {
 private fun TvKindTile(kind: ServerKind?, low: Boolean, modifier: Modifier, perform: () -> Unit) {
     // `null` is the Swiftly Engine (tvOS `TVKindWordmark(.swiftly)`: the engine's tile mark, 92 pt high). The brands' own files, no badge.
     FocusArea(modifier.size(200.dp, if (low) 80.dp else 100.dp).semantics { contentDescription = kind?.shownName ?: "Swiftly Engine" }, magnifier = TvTheme.focusPillMagnifier, perform = perform) { focus ->
-        Box(Modifier.fillMaxSize().clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.groupsArea).background(tvFocusSurface(focus)),
+        Box(Modifier.fillMaxSize().clip(smoothRoundedShape(TvTheme.cornerCard)).background(Theme.groupsArea).background(tvFocusSurface(focus)),
             contentAlignment = Alignment.Center) {
             if (kind == null) Image(painterResource(R.drawable.brand_engine), null, Modifier.height(46.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
             else KindWordmark(kind, 46.dp, 35.dp, 38.dp)

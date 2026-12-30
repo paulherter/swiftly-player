@@ -658,9 +658,11 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         downloads.watchStateAdopt((0 until a.length()).map { DownloadItem.read(a.getJSONObject(it)) })
     }
 
-    /** The core's log lines (start, stopped, switch) go to logcat under "Swiftly". */
+    /** The core's log lines (start, stopped, switch) go to logcat under "Swiftly". Never on the main thread: the core may be busy. */
     fun logWrite() {
-        rk.logFetch().takeIf { it.isNotEmpty() }?.lines()?.forEach { AppLog.writeOut("[Melden] $it") }
+        run.launch(kotlinx.coroutines.Dispatchers.IO) {
+            rk.logFetch().takeIf { it.isNotEmpty() }?.lines()?.forEach { AppLog.writeOut("[Melden] $it") }
+        }
     }
 
     /**
@@ -837,6 +839,7 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         if (!isTv) de.paulherter.swiftly.design.parts.SwiftlyVeilGate.hold()
         SwiftlyJank.install(this)
         SystemCaptions.start(this)
+        deviceSoundFailures.keep(getSharedPreferences("sound-decoders", MODE_PRIVATE), "${BuildConfig.VERSION_CODE}/${android.os.Build.FINGERPRINT}")
         store = Store(this)
         settings = Settings(store)
         settings.serverKey = { activeServer().orEmpty().lowercase().trimEnd('/') }

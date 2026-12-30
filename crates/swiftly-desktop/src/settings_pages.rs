@@ -1742,31 +1742,9 @@ pub struct SupportView {
 #[cfg(feature = "share")]
 fn qr_card(link: &str) -> Option<Node> {
     const MODULE: f32 = 6.0;
-    let rows = crate::share_link::qr_rows(link)?
-        .into_iter()
-        .map(|runs| {
-            let parts = runs
-                .into_iter()
-                .enumerate()
-                .map(|(i, n)| {
-                    let w = n as f32 * MODULE;
-                    if i % 2 == 0 {
-                        Node::fixed(w, MODULE)
-                    } else {
-                        Node::rect(color(color::SURFACE_BASE), 0.0).frame(
-                            Some(w),
-                            Some(MODULE),
-                            Alignment::CENTER,
-                        )
-                    }
-                })
-                .collect();
-            Node::hstack(Align::Start, Some(0.0), parts)
-        })
-        .collect();
     let edge = 4.0 * MODULE;
     Some(
-        Node::vstack(Align::Start, Some(0.0), rows)
+        crate::share_window::qr_modules(link, MODULE)?
             .padding(ins(edge, edge, edge, edge))
             .background(
                 Node::rect(color(color::TEXT_PRIMARY), 16.0),

@@ -228,7 +228,7 @@ private fun TvWhatsNewPage(app: SwiftlyApplication, entry: JSONObject) {
 
                 if (gift != null) {
                     Row(Modifier.padding(top = 16.dp).widthIn(max = 550.dp).fillMaxWidth()
-                            .clip(smoothRoundedShape(TvTheme.cornerArea)).background(TvTheme.groupsArea).padding(12.dp),
+                            .clip(smoothRoundedShape(TvTheme.cornerCard)).background(TvTheme.groupsArea).padding(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         LookTileView(looks.tileIcon(gift), 44.dp)
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -197,3 +197,178 @@ fn a_page_scrolls_clear_of_what_floats_over_its_foot() {
     h.advance_to(h.now + 1000.0);
     assert_eq!(end(&mut h).round(), 1200.0);
 }
+
+/// A window of 200 x 300 with a list of its own, in the middle over the same list on a shade that takes every click.
+fn list_under_a_window() -> Harness<P> {
+    let view = |_: &P, _: &Env, _: &Cx| {
+        let rows = |key: &str| {
+            let rows: Vec<Node> = (0..40)
+                .map(|i| {
+                    Node::rect(color(colour::RAISED), 6.0)
+                        .frame(Some(100.0), Some(50.0), Alignment::CENTER)
+                        .key(i as u64)
+                })
+                .collect();
+            Node::scroll(
+                Axis::Vertical,
+                None,
+                Node::vstack(Align::Start, Some(0.0), rows),
+            )
+            .key(key)
+        };
+        let all = Alignment::TOP_LEADING;
+        let shade = Node::rect(color(colour::RAISED), 0.0)
+            .frame(Some(390.0), Some(800.0), Alignment::CENTER)
+            .on_tap_silent(swiftly_ui::Action::from("shade"));
+        let window = rows("window")
+            .frame(Some(200.0), Some(300.0), all)
+            .on_tap_silent(swiftly_ui::Action::from("window"));
+        Node::zstack(
+            Alignment::CENTER,
+            vec![
+                rows("page").frame(Some(390.0), Some(800.0), all),
+                shade,
+                window,
+            ],
+        )
+    };
+    let env = Env::new(
+        swiftly_layout::Size::new(390.0, 800.0),
+        2.0,
+        swiftly_ui::Idiom::Desktop,
+    );
+    Harness::new(Ui::new(view, P, env, Cx::deterministic()))
+}
+
+/// With the settings open, the scroll bar of the page behind them must not react to the pointer.
+#[test]
+fn a_bar_behind_a_window_is_out_of_reach() {
+    let mut h = list_under_a_window();
+    h.advance_to(300.0);
+    // On the thumb of the page behind, then in its track.
+    for (from, to) in [(20.0, 220.0), (700.0, 700.0)] {
+        h.ui.pointer_move(384.0, from, h.now);
+        h.advance_to(h.now + 50.0);
+        h.play(
+            &Trace::new()
+                .down(h.now + 10.0, 384.0, from)
+                .move_to(h.now + 30.0, 384.0, to)
+                .up(h.now + 60.0, 384.0, to),
+        );
+        h.advance_to(h.now + 600.0);
+        assert_eq!(h.ui.scroll_offsets(), [0.0, 0.0], "pressed at {from}");
+    }
+    assert!(!h.events.is_empty(), "the shade has the click");
+
+    // The window's own bar goes on working: it ends at 295, and its thumb is at the top of 250.
+    h.ui.pointer_move(289.0, 262.0, h.now);
+    h.advance_to(h.now + 50.0);
+    h.play(
+        &Trace::new()
+            .down(h.now + 10.0, 289.0, 262.0)
+            .move_to(h.now + 30.0, 289.0, 362.0)
+            .up(h.now + 60.0, 289.0, 362.0),
+    );
+    let offsets = h.ui.scroll_offsets();
+    assert_eq!(
+        offsets.iter().filter(|o| **o > 100.0).count(),
+        1,
+        "{offsets:?}"
+    );
+}
+
+/// A pointer that rests on the edge of the page behind a window does not wake that bar: once the window is gone, a press
+/// without a move finds no bar there.
+#[test]
+fn a_pointer_over_a_window_leaves_the_bar_behind_it_cold() {
+    let view = |open: &bool, _: &Env, _: &Cx| {
+        let rows = Node::lazy_stack(
+            Axis::Vertical,
+            0.0,
+            40,
+            swiftly_layout::Size::new(390.0, 50.0),
+            0.0,
+            0.0,
+            |i| Node::rect(color(colour::RAISED), 6.0).key(i as u64),
+        );
+        let page = Node::scroll(Axis::Vertical, None, rows).key("page").frame(
+            Some(390.0),
+            Some(800.0),
+            Alignment::TOP_LEADING,
+        );
+        let mut all = vec![page];
+        if *open {
+            all.push(
+                Node::rect(color(colour::RAISED), 0.0)
+                    .frame(Some(390.0), Some(800.0), Alignment::CENTER)
+                    .on_tap_silent(swiftly_ui::Action::from("shade")),
+            );
+        }
+        Node::zstack(Alignment::CENTER, all)
+    };
+    for open in [true, false] {
+        let env = Env::new(
+            swiftly_layout::Size::new(390.0, 800.0),
+            2.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut h = Harness::new(Ui::new(view, open, env, Cx::deterministic()));
+        h.advance_to(300.0);
+        h.ui.pointer_move(384.0, 20.0, h.now);
+        h.advance_to(h.now + 50.0);
+        h.ui.set_parts(false);
+        h.play(
+            &Trace::new()
+                .down(h.now + 10.0, 384.0, 20.0)
+                .move_to(h.now + 30.0, 384.0, 220.0)
+                .up(h.now + 60.0, 384.0, 220.0),
+        );
+        h.advance_to(h.now + 1000.0);
+        let at = h.ui.scroll_offsets()[0];
+        // The lazy list's own bar is in reach as soon as nothing lies over it.
+        assert_eq!(at > 100.0, !open, "window open: {open}, page at {at}");
+    }
+}
+
+/// A list inside a row of a lazy list: its bar is found and follows the pointer, the list around it stays.
+#[test]
+fn a_bar_inside_a_row_of_a_lazy_list_can_be_dragged() {
+    let view = |_: &P, _: &Env, _: &Cx| {
+        let rows = Node::lazy_stack(
+            Axis::Vertical,
+            0.0,
+            6,
+            swiftly_layout::Size::new(390.0, 400.0),
+            0.0,
+            0.0,
+            |i| {
+                let tall = Node::rect(color(colour::RAISED), 6.0)
+                    .frame(Some(100.0), Some(2000.0), Alignment::CENTER)
+                    .key(format!("tall:{i}").as_str());
+                Node::scroll(Axis::Vertical, None, tall)
+                    .key(i as u64)
+                    .frame(Some(390.0), Some(400.0), Alignment::TOP_LEADING)
+            },
+        );
+        Node::scroll(Axis::Vertical, None, rows)
+    };
+    let env = Env::new(
+        swiftly_layout::Size::new(390.0, 800.0),
+        2.0,
+        swiftly_ui::Idiom::Desktop,
+    );
+    let mut h = Harness::new(Ui::new(view, P, env, Cx::deterministic()));
+    h.advance_to(300.0);
+    // In the second row, on the strip that its list shares with the one around it: the inner one wins.
+    let row = |h: &Harness<P>| h.ui.frame_of("tall:1").expect("the second row")[1];
+    let y = row(&h);
+    h.ui.pointer_move(384.0, y + 20.0, h.now);
+    h.play(
+        &Trace::new()
+            .down(h.now + 10.0, 384.0, y + 20.0)
+            .move_to(h.now + 30.0, 384.0, y + 120.0)
+            .up(h.now + 60.0, 384.0, y + 120.0),
+    );
+    assert!(row(&h) < y - 100.0, "the row's list follows: {}", row(&h));
+    assert_eq!(h.ui.scroll_offsets()[0], 0.0, "the list around it stays");
+}

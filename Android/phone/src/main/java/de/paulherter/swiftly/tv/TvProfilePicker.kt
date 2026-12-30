@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,12 +38,13 @@ import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.motionReduced
+import de.paulherter.swiftly.design.parts.SwiftlyTvLook as Look
 import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.delay
 
-/** The picture: 210 pt (tvOS `SwiftlySwitcher.screenAvatar`, the wide screen's one TV step up). */
-private val pickerPicture = tvDp(210f)
+/** The picture (tvOS `SwiftlySwitcher.screenAvatar`, the wide screen's one TV step up). */
+private val pickerPicture = Look.dp(Look.person)
 
 /** The way back from "off": the same setting as the picker's switch, in Profile > Konto. */
 @Composable
@@ -120,18 +122,18 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
     }
 
     Box(Modifier.fillMaxSize().onFocusChanged { inside = it.hasFocus }.focusGroup()) {
-        Column(Modifier.fillMaxSize().padding(horizontal = TvTheme.edgePage).padding(top = TvTheme.contentTop),
-               horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(32.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = TvTheme.edgePage).padding(top = TvTheme.pickerTop),
+               horizontalAlignment = Alignment.CenterHorizontally) {
             Text(translated("Wer schaut?"), style = TvTheme.titleLarge.copy(letterSpacing = (-0.4).sp), color = Theme.fontText,
-                 modifier = entrance(0).semantics { heading() })
+                 modifier = Modifier.height(TvTheme.pickerPictures).then(entrance(0)).semantics { heading() })
             // Full rows of five, a last row with fewer stands centred below them.
             Column(Modifier.fillMaxWidth().then(entrance(1)), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 rows.forEachIndexed { r, row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Look.dp(Look.personGap)), verticalAlignment = Alignment.Top) {
                         row.forEachIndexed { i, a ->
                             val frameRect = remember { arrayOf(Rect.Zero) }
                             // Focus never leaves the picker: nothing above the first row, nothing beyond the ends.
-                            Box(Modifier.width(pickerPicture + 9.dp).focusRequester(requesters.getValue(a.id)).focusProperties {
+                            Box(Modifier.width(Look.dp(Look.personField)).focusRequester(requesters.getValue(a.id)).focusProperties {
                                 if (r == 0) up = FocusRequester.Cancel
                                 // Down reaches "Immer fragen" in the bottom-left corner from every picture of the last row (it lies outside
                                 // the picture's column, so the geometric search found nothing below).
@@ -140,7 +142,7 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
                                 if (i == row.lastIndex) right = FocusRequester.Cancel
                             }) {
                                 // Picture and name are one tile and grow together; no veil at rest and no ring (nobody is "on" a profile yet).
-                                FocusArea(Modifier.fillMaxWidth(), magnifier = TvTheme.focusMagnifier,
+                                FocusArea(Modifier.fillMaxWidth(), magnifier = Look.personFocus,
                                     focusChanged = { f -> if (f) lastAvatar = a.id }, press = true,
                                     perform = {
                                         if (waits) return@FocusArea
@@ -151,8 +153,9 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
                                         }
                                         TvSwitchMemory.fromPicker = true
                                         AccountSwitchTransition.start(app, a.id, a.name, a.image, frameRect[0], Theme.reason, density, calm)
-                                    }) { _ ->
-                                    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+                                    }) { focus ->
+                                    val light by animateFloatAsState(if (focus) 1f else Look.personRest, if (calm) Motion.fadeReduced() else Motion.change(), label = "profilLicht")
+                                    Column(Modifier.fillMaxWidth().graphicsLayer { alpha = light }.semantics(mergeDescendants = true) {
                                                contentDescription = "${a.name}, ${a.server}. " + translated("Mit diesem Profil weiter")
                                            }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Box(Modifier.size(pickerPicture).onGloballyPositioned { frameRect[0] = it.boundsInRoot() }.clip(CircleShape)) {
@@ -179,7 +182,7 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
                 down = FocusRequester.Cancel; left = FocusRequester.Cancel; right = FocusRequester.Cancel
             }) {
                 FocusArea(magnifier = 1f, press = true, perform = { if (!waits) { asks = !asks; ProfilePickerRule.set(app, asks) } }) { focus ->
-                    Row(Modifier.height(TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.corner))
+                    Row(Modifier.height(TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.cornerRow))
                             .background(tvRowSurface(focus)).padding(horizontal = 13.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(translated("Immer fragen"), style = TvTheme.body.copy(fontWeight = FontWeight.Medium), color = tvRowInk(focus, Theme.fontQuiet), maxLines = 1)

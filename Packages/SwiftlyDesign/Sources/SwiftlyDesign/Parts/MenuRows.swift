@@ -853,10 +853,11 @@ public struct SwiftlyMenuPanel: View {
             }
             if let segments = spec.segments { segmentsView(segments) }
             if !spec.rows.isEmpty {
-                ScrollView(.vertical, showsIndicators: false) {
+                ScrollView(.vertical) {
                     VStack(spacing: 0) { ForEach(spec.rows) { rowView($0) } }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
                 }
+                .swiftlyNoScrollBars()
                 .scrollClipDisabled()
                 .frame(height: min(max(listHeight, 1), spec.fixedRows.isEmpty && spec.step == nil ? TV.listMax : TV.listMaxWithBottom))
                 // Under the back row or the segments the list fades out in a strip, so a scrolled row never runs over them.

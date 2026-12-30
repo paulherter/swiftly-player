@@ -200,7 +200,7 @@ struct CollectionView: View {
             .padding(.bottom, (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg))
             .opacity(state.items.isEmpty ? 0 : 1)
         }
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
         .animation(Theme.reveal, value: state.items.isEmpty)
         // The same measurement as in library and watchlist; see `HeaderScrollDistance`.
         .scrollDistance {
@@ -363,7 +363,7 @@ struct ShelfControls: View {
         // scrolls sideways instead of pushing the count out of the frame.
         ViewThatFits(in: .horizontal) {
             rowContent
-            ScrollView(.horizontal, showsIndicators: false) { rowContent }
+            ScrollView(.horizontal) { rowContent }.swiftlyNoScrollBars()
             // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
             .swiftlyRailHoverRoom()
         }
@@ -490,7 +490,7 @@ struct CollectionRail: View {
                     .padding(.bottom, SwiftlyTokens.TV.Spacing.sm)
                     #endif
 
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    ScrollView(.horizontal) {
                         // Lazy: a collection can hold thousands; built at once, 2,000 posters froze the page for minutes.
                         LazyHStack(spacing: Theme.tileSpacing) {
                             ForEach(rail.title) { other in
@@ -503,6 +503,7 @@ struct CollectionRail: View {
                         }
                         .padding(.horizontal, Theme.margin(wide: wide))
                     }
+                    .swiftlyNoScrollBars()
                     // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
                     .swiftlyRailHoverRoom()
                     .railPaging(.ownPosters)

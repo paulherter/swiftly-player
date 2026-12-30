@@ -226,7 +226,7 @@ class MainActivity : ComponentActivity() {
                 app.debugSheet = intent?.getStringExtra("testSheet") == "1"
                 while (app.accountId().isEmpty() || (spec.startsWith("Seerrtitel") && !app.seerrConnected.value)) kotlinx.coroutines.delay(500)
                 kotlinx.coroutines.delay(4000)
-                app.debugOpen.value = Destination(spec.substringAfter(':'), "", spec.substringBefore(':'))
+                app.debugOpen.value = Destination(spec.substringAfter(':'), intent?.getStringExtra("testName").orEmpty(), spec.substringBefore(':'))
             }
             // Debug builds only: start playback of one item by launch extra (`testPlay` = item id), no taps.
             androidx.compose.runtime.LaunchedEffect(Unit) {

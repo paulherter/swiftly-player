@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -32,7 +33,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.widthIn
 import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.LocalSwiftlyGlyphSize
+import de.paulherter.swiftly.design.parts.LocalSwiftlyTopDisc
 import de.paulherter.swiftly.design.parts.SwiftlyLibraryRow
+import de.paulherter.swiftly.design.parts.SwiftlyTopBackRest
+import de.paulherter.swiftly.design.parts.SwiftlyTopRow
 import de.paulherter.swiftly.design.parts.SwiftlySearchField
 import de.paulherter.swiftly.design.parts.SwiftlySearchFieldMode
 import de.paulherter.swiftly.design.parts.SwiftlyTabBar
@@ -45,6 +50,7 @@ import de.paulherter.swiftly.design.parts.swiftlyZoomPick
 import de.paulherter.swiftly.design.parts.swiftlyZoomPicture
 import de.paulherter.swiftly.design.parts.swiftlyZoomSource
 import de.paulherter.swiftly.shared.Glyph
+import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
@@ -83,7 +89,7 @@ val LocalSectionSelect = compositionLocalOf<(Region) -> Unit> { {} }
 val PadTopRowGap = 8.dp
 
 /** Room between the top row and the title line of a wide root page (iOS `Theme.padTitleTop`). */
-val PadTitleTop = 18.dp
+val PadTitleTop = SwiftlyTopRow.titleTop
 
 /** Extra room under a wide page's title line before its count, chips and grid (measured on the iPad against the title glyphs). */
 val PadTitleRowExtra = 2.dp
@@ -200,15 +206,21 @@ class PadSearch(val term: String, val change: (String) -> Unit, val focused: Boo
  * **The top row of a wide root page** (iOS `PadTopSearch`): the search field and the profile picture. The field is the entry to the
  * Search area: the first letter typed carries over to its page, which takes the focus and goes on from there. On the Search area the
  * row holds the live field itself ([live]), with "Abbrechen" beside it while it has the focus.
+ *
+ * At its start the way back: [back] on a pushed page, on a root page the same disc at rest. [action]: what the page adds before the picture (share).
  */
 @Composable
-fun PadTopSearch(app: SwiftlyApplication, openSearch: () -> Unit, open: (Destination) -> Unit, live: PadSearch? = null) {
+fun PadTopSearch(app: SwiftlyApplication, openSearch: () -> Unit, open: (Destination) -> Unit, live: PadSearch? = null,
+                 back: (() -> Unit)? = null, action: (@Composable () -> Unit)? = null) {
     var typed by remember { mutableStateOf("") }
     var opened by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().height(SwiftlyTokens.Size.searchField.dp),
-        horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp), verticalAlignment = Alignment.CenterVertically,
+        Modifier.fillMaxWidth().height(SwiftlyTopRow.height),
+        horizontalArrangement = Arrangement.spacedBy(SwiftlyTopRow.gap), verticalAlignment = Alignment.CenterVertically,
     ) {
+        // The row's place is fixed: a page opened from the sidebar's bookmarks has its way back too.
+        if (back != null) CompositionLocalProvider(LocalBackHidden provides false, LocalSwiftlyTopDisc provides true) { PageBack(back) }
+        else SwiftlyTopBackRest({ Symbol(Glyph.AngleLeft, LocalSwiftlyGlyphSize.current.dp, color = LocalContentColor.current, strength = Strength.Semibold) })
         Box(Modifier.weight(1f)) {
             SwiftlySearchField(live?.term ?: typed, { new ->
                 if (live != null) live.change(new)
@@ -228,6 +240,7 @@ fun PadTopSearch(app: SwiftlyApplication, openSearch: () -> Unit, open: (Destina
             BasicText(translated("Abbrechen"), Modifier.tapOn { live.change(""); live.focus(false) },
                 style = partText(SwiftlyTokens.TypeScale.labelField).copy(color = Theme.accent))
         }
+        if (action != null) CompositionLocalProvider(LocalSwiftlyTopDisc provides true) { action() }
         // No account picture flies in the wide layout: only the phone's header reports a landing spot (iOS `ProfileTarget`).
         LaunchedEffect(Unit) { AccountSwitchTransition.dropTarget() }
         Box(Modifier.size(PadAvatar).launchProfile().tapOn { open(Destination("profil", translated("Profil"), "Profil")) }) {
@@ -240,8 +253,17 @@ fun PadTopSearch(app: SwiftlyApplication, openSearch: () -> Unit, open: (Destina
     }
 }
 
-/** The profile picture in the top row is as tall as the search field's visible body (iOS `SwiftlyTopSearch.avatarTopBar`). */
-private val PadAvatar = 42.dp
+/** The profile picture is as tall as the row it stands in. */
+private val PadAvatar = SwiftlyTopRow.height
+
+/** What the window's top row needs on a pushed page: the pages beside the sidebar carry it, covers and place sheets do not (`null`). */
+class PushedTop(val app: SwiftlyApplication, val openSearch: () -> Unit, val open: (Destination) -> Unit)
+val LocalPushedTop = compositionLocalOf<PushedTop?> { null }
+
+/** **The window's top row on a page with a way back** (iOS `PageTop`): the root pages' row, in the same place, with a working arrow. */
+@Composable
+internal fun PageTop(top: PushedTop, back: () -> Unit, action: (@Composable () -> Unit)? = null) =
+    PadTopSearch(top.app, top.openSearch, top.open, back = back, action = action)
 
 
 /** The title page's text column: 420 wide in the wide layout (`titleColumn(wide:)`). */

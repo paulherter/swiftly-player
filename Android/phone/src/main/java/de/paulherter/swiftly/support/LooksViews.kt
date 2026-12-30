@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,9 +60,6 @@ import de.paulherter.swiftly.tapOn
 import de.paulherter.swiftly.design.parts.SwiftlyLookCard
 import de.paulherter.swiftly.design.parts.SwiftlyLookDivider
 import de.paulherter.swiftly.design.parts.SwiftlyLookMetric
-import de.paulherter.swiftly.design.parts.SwiftlyLookGlow
-import de.paulherter.swiftly.design.parts.SwiftlyPlanCard
-import de.paulherter.swiftly.design.parts.SwiftlyPlanMetric
 import androidx.compose.foundation.layout.widthIn
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.SwiftlyLookRow
@@ -474,6 +470,7 @@ internal fun whatsNewGlyph(symbol: String): Glyph = when {
     symbol.startsWith("play.tv") -> Glyph.PlayTv
     symbol.startsWith("play") -> Glyph.PlayRectangle
     symbol.startsWith("goforward") -> Glyph.FastForward
+    symbol.startsWith("laptop") -> Glyph.Laptop
     symbol.startsWith("line.3") -> Glyph.Filter
     symbol.startsWith("trash") -> Glyph.Papierkorb
     else -> Glyph.Checkmark
@@ -533,7 +530,7 @@ fun LookHomeGlow(app: SwiftlyApplication, modifier: Modifier = Modifier, image: 
     val context = LocalContext.current
     // The hues of the picture before stay until the next picture's are known, then one colour goes over into the other.
     var tones by remember { mutableStateOf(image?.let { ImageTone.remembered(it) }.orEmpty()) }
-    LaunchedEffect(image) { tones = if (image == null) emptyList() else ImageTone.tones(context, image) }
+    LaunchedEffect(image) { tones = if (image == null) emptyList() else ImageTone.tonesPatient(context, image) }
     val hue = tones.firstOrNull()
     // Hue in degrees at the token's saturation, full brightness; nothing (strength 0) until the picture's tones are known.
     val tone = if (hue == null) Theme.reason
@@ -595,63 +592,5 @@ private const val PREVIEW_SPAN_MS = 12_000L
 private fun BarChevron(glyph: Glyph, label: String, action: () -> Unit) {
     Box(Modifier.size(30.dp, 44.dp).tapOn(action).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
         Symbol(glyph, 13.dp, color = Theme.fontQuiet, strength = Strength.Bold)
-    }
-}
-
-// MARK: - Profile intro
-
-/** Device key: the intro was shown once (iOS `SupportLinks.profileIntroKey`, SupportFlow.swift:42). */
-private const val PROFILE_INTRO_KEY = "support.preview.profileIntroShown"
-/** Once per launch besides the key, in case the key cannot be stored (iOS `SupportProfileIntro.shownThisLaunch`). */
-private var profileIntroShownThisLaunch = false
-
-/**
- * **"Swiftly ist kostenlos. So bleibt es dabei."** over the profile (iOS `SupportProfileIntro`, SupportProfileParts.swift:100):
- * once, for someone who does not support yet and not in the very first session, 450 ms after the profile opened, only when no
- * other sheet or big ask came first. Placed on the profile page; leaving it within the wait cancels it, the next visit asks again.
- */
-@Composable
-fun SupportProfileIntro(app: SwiftlyApplication) {
-    if (app.isTv) return
-    LaunchedEffect(Unit) {
-        val stored = app.store.rememberValue(PROFILE_INTRO_KEY) == "1"
-        // The core decides: from the 10th start only (iOS `SupportModel.introAfterLaunches`), once, not to a supporter.
-        if (profileIntroShownThisLaunch || !app.support.profileIntroDue(stored)) return@LaunchedEffect
-        delay(450)
-        if (app.support.isSupporter || app.sheet.value != null || app.looks.askedThisSession) return@LaunchedEffect
-        app.store.remember(PROFILE_INTRO_KEY, "1")
-        profileIntroShownThisLaunch = true
-        // One big ask per session: the gift and what's new wait (iOS `gift.noteBigAsk()`).
-        app.looks.askedThisSession = true
-        app.sheet.value = SheetRequest(translated("Swiftly ist kostenlos.\nSo bleibt es dabei."), emptyList(), null, heading = false,
-            content = { close -> ProfileIntroPanel(look = { close(); supportSheetShow(app) }, later = close) }) { }
-    }
-}
-
-/** The intro's content (iOS `ProfileIntroPanel`, SupportProfileParts.swift:165): the heart disc, the promise, three facts, two buttons. */
-@Composable
-private fun ProfileIntroPanel(look: () -> Unit, later: () -> Unit) {
-    val colors = AppLook.colors
-    Box(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = SheetInset)
-                   .padding(top = (SwiftlyPlanMetric.introTop.dp - HandleSpace).coerceAtLeast(0.dp), bottom = SwiftlyPlanMetric.introBottom.dp),
-               verticalArrangement = Arrangement.spacedBy(SwiftlyPlanMetric.introGap.dp)) {
-            SwiftlyLookGlow(AppLook.glyph(Glyph.HeartFilled), SwiftlyPlanMetric.introDisc, SwiftlyPlanMetric.introHeart, colors)
-            Text(translated("Swiftly ist kostenlos.\nSo bleibt es dabei."), color = Theme.font,
-                 style = giftFont(22f, FontWeight.SemiBold).copy(letterSpacing = (-0.3).sp), modifier = Modifier.semantics { heading() })
-            Text(translated("Keine Werbung, kein Tracking, kein Konto bei uns. Swiftly entsteht offen, und wer es mag, legt etwas dazu, damit es weiterwachsen kann."),
-                 color = Theme.fontQuiet, style = giftFont(15f).copy(lineHeight = (15 * 1.2 + 3).sp))
-            Column(Modifier.padding(top = SwiftlyPlanMetric.introFactsTop.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyPlanMetric.introFactsGap.dp)) {
-                SwiftlyPlanCard.Fact(AppLook.glyph(Glyph.Checkmark), translated("Jede Funktion bleibt kostenlos, für alle."), false, colors)
-                SwiftlyPlanCard.Fact(AppLook.glyph(Glyph.Funkeln), translated("Wer unterstützt, bekommt ein paar persönliche Extras als Dankeschön."), true, colors)
-                SwiftlyPlanCard.Fact(AppLook.glyph(Glyph.HeartFilled), translated("Wann du magst: übers Herz auf der Startseite oder in den Einstellungen."), false, colors)
-            }
-            Column(Modifier.padding(top = SwiftlyPlanMetric.introButtonsGap.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyPlanMetric.introButtonsGap.dp)) {
-                GiftButton(translated("Schau's dir an"), primary = true, action = look)
-                GiftButton(translated("Nicht jetzt"), primary = false, action = later)
-            }
-        }
-        // iOS `closeCorner(top: xs)`: xs around the 44 hit area plus xs on top, the 36 disc 4 inside it; Android's handle takes HandleSpace.
-        Box(Modifier.align(Alignment.TopEnd).offset(y = SwiftlyTokens.Spacing.xs.dp * 2 + 4.dp - HandleSpace).padding(end = 16.dp)) { LookCloseButton(action = later) }
     }
 }

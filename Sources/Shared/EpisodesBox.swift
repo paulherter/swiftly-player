@@ -118,7 +118,7 @@ struct EpisodesBox: View {
                     .padding(.horizontal, SwiftlyTokens.Spacing.sm)
                     .padding(.bottom, SwiftlyTokens.Spacing.page)
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
                 .onChange(of: episodes.map(\.id), initial: true) { _, ids in
                     if tab == .episodes, ids.contains(item.id) { reader.scrollTo(item.id, anchor: .center) }
                 }

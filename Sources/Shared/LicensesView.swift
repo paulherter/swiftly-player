@@ -83,7 +83,7 @@ struct LicensesView: View {
                     .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
             }
             .fadingUnderSubpageHeader(title: String(localized: "Open-Source-Lizenzen")) { back() }
         }
@@ -175,7 +175,7 @@ struct LicenseView: View {
                     .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
             }
             .fadingUnderSubpageHeader(title: component.name) { back() }
         }
@@ -276,7 +276,7 @@ struct LicenseOfferingView: View {
                     .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
             }
             .fadingUnderSubpageHeader(title: String(localized: "Quelltext und Angebot")) { back() }
         }

@@ -62,7 +62,7 @@ struct SeerrEpisodes: View {
 
     #if !os(tvOS)
     private func chips(current: Int64) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             HStack(spacing: Look.chipGap) {
                 ForEach(flow.episodeSeasons) { season in
                     let on = season.number == current
@@ -79,6 +79,7 @@ struct SeerrEpisodes: View {
             }
             .padding(.horizontal, margin)
         }
+        .swiftlyNoScrollBars()
         .padding(.bottom, Look.chipsBottom)
     }
     #endif

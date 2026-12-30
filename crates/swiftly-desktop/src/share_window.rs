@@ -4,22 +4,26 @@
 //! code to type, the phone does the rest ([`crate::share_link`]). Only with the feature `share`.
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use swiftly_design::tokens_generated::color;
 use swiftly_layout::{Align, Alignment, Axis, EdgeInsets, FlexFrame, Rect, Size};
-use swiftly_render::{Color, DrawList};
+use swiftly_render::{Color, DrawList, LinearGradient};
 use swiftly_settings::JsonFileStore;
 use swiftly_support::look::{Look, LookColor};
 use swiftly_support::season::LookSeason;
-use swiftly_support::support::SupportStore;
+use swiftly_support::support::{SupportPlan, SupportStatus, SupportStore};
 use swiftly_support::time::Calendar;
 use swiftly_text::TextStyle;
 use swiftly_ui::a11y::{A11yNode, Role};
 use swiftly_ui::components::{color, focus_id};
 use swiftly_ui::icons::Icons;
 use swiftly_ui::support::{self as parts, LookWheel, WheelLook};
-use swiftly_ui::{Action, Cx, Dir, Env, NavKey, Node, Phase, Ui, UiEvent, corner, feel};
+use swiftly_ui::support_ticket::{self as ticket, Brand, Stage, Ticket};
+use swiftly_ui::{
+    Action, Cx, Dir, Env, Motion, NavKey, Node, Paint, Phase, Ui, UiEvent, corner, feel,
+};
 
 use crate::share_link::{ConnectLink, ConnectState, ConnectStep};
 use crate::support_card::Shared;
@@ -85,6 +89,25 @@ pub enum Pick {
     Key,
 }
 
+/// The ticket's stage; the same one is no change of the page, it moves by itself.
+#[derive(Clone)]
+struct OnStage(Rc<Stage>);
+
+impl PartialEq for OnStage {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// What the thank-you page is rebuilt for: the colour of its light, how far words and buttons have come.
+#[derive(Clone, PartialEq)]
+struct Thanks {
+    stage: OnStage,
+    light: Color,
+    words: f32,
+    buttons: f32,
+}
+
 #[derive(Clone, PartialEq, Default)]
 struct Parts {
     open: bool,
@@ -94,8 +117,7 @@ struct Parts {
     connect: ConnectState,
     /// This device has the support; `true` inside: it came just now.
     done: Option<bool>,
-    /// The thank-you icons have opened.
-    fanned: bool,
+    thanks: Option<Thanks>,
     name: String,
 }
 
@@ -118,11 +140,9 @@ fn wide(n: Node, align: Alignment) -> Node {
 
 type Token = (f32, u16, f32);
 const TITLE: Token = (26.0, 700, -0.52);
-const THANKS: Token = (32.0, 700, -0.64);
 const NAME: Token = (17.0, 600, 0.0);
 const BODY: Token = (15.0, 400, 0.0);
 const LABEL: Token = (14.0, 600, 0.0);
-const THANKS_TEXT: Token = (16.0, 400, 0.0);
 const CAPTION: Token = (13.0, 400, 0.0);
 const LEGAL: Token = (12.0, 400, 0.0);
 const CODE: Token = (26.0, 600, 3.0);
@@ -202,39 +222,49 @@ fn hero(p: &Parts, looks: &[WheelLook], cx: &Cx, width: f32, size: f32) -> Node 
     )
 }
 
-/// The QR code, dark on light as every camera expects it, on the white square of [`PLACE`]. A module is a whole number of the
-/// screen's pixels, so no seam shows between two of them.
-fn qr_card(link: &str, scale: f32) -> Option<Node> {
+/// The modules of the QR code for `link`, each a square of `module` points: one node, whose cells reach under their neighbour, so no
+/// seam shows between two dark ones wherever the page stands (`Paint::Cells`). The light ones are cells too for that reason.
+pub(crate) fn qr_modules(link: &str, module: f32) -> Option<Node> {
     let rows = crate::share_link::qr_rows(link)?;
-    let count = rows.len().max(1) as f32;
-    let module = (((PLACE - 2.0 * QUIET) * scale / count).floor() / scale).max(1.0);
-    let rows = rows
-        .into_iter()
-        .map(|runs| {
-            let cells = runs
-                .into_iter()
-                .enumerate()
-                .map(|(i, n)| {
-                    let w = n as f32 * module;
-                    if i % 2 == 0 {
-                        Node::fixed(w, module)
-                    } else {
-                        Node::rect(color(color::SURFACE_BASE), 0.0).frame(
-                            Some(w),
-                            Some(module),
-                            Alignment::CENTER,
-                        )
-                    }
-                })
-                .collect();
-            Node::hstack(Align::Start, Some(0.0), cells)
-        })
-        .collect();
+    let side = rows.len() as f32 * module;
+    let mut cells = Vec::new();
+    for (y, runs) in rows.iter().enumerate() {
+        let mut x = 0;
+        for (i, n) in runs.iter().enumerate().filter(|(_, n)| **n > 0) {
+            let ink = if i % 2 == 0 {
+                Color::WHITE
+            } else {
+                color(color::SURFACE_BASE)
+            };
+            cells.push((
+                [
+                    x as f32 * module,
+                    y as f32 * module,
+                    *n as f32 * module,
+                    module,
+                ],
+                LinearGradient::horizontal(ink, ink),
+            ));
+            x += n;
+        }
+    }
     Some(
-        Node::vstack(Align::Start, Some(0.0), rows)
-            .frame(Some(PLACE), Some(PLACE), Alignment::CENTER)
-            .background(Node::rect(Color::WHITE, corner::AREA), Alignment::CENTER)
+        Node::flexible()
+            .paint(Paint::Cells(cells.into()))
+            .frame(Some(side), Some(side), Alignment::CENTER)
             .a11y_label(Role::Image, swiftly_l10n::tr("QR-Code")),
+    )
+}
+
+/// The QR code, dark on light as every camera expects it, on the white square of [`PLACE`]. A module is a whole number of the
+/// screen's pixels, so all are the same size.
+fn qr_card(link: &str, scale: f32) -> Option<Node> {
+    let count = crate::share_link::qr_rows(link)?.len().max(1) as f32;
+    let module = (((PLACE - 2.0 * QUIET) * scale / count).floor() / scale).max(1.0);
+    Some(
+        qr_modules(link, module)?
+            .frame(Some(PLACE), Some(PLACE), Alignment::CENTER)
+            .background(Node::rect(Color::WHITE, corner::AREA), Alignment::CENTER),
     )
 }
 
@@ -391,9 +421,25 @@ fn offer(p: &Parts, looks: &[WheelLook], env: &Env, cx: &Cx) -> Node {
     .frame(Some(size.w), Some(size.h), Alignment::TOP)
 }
 
-fn thanks(p: &Parts, looks: &[WheelLook], fresh: bool, env: &Env, cx: &Cx, icons: &Icons) -> Node {
+/// The largest size at which `text` stands in two lines of `width`, down to half (`minimumScaleFactor(0.5)`).
+fn title_size(cx: &Cx, text: &str, width: f32) -> Token {
+    let (size, weight, tracking) = ticket::TITLE;
+    (0..10)
+        .map(|i| size - 2.0 * i as f32)
+        .map(|s| (s, weight, tracking * s / size))
+        .find(|t| {
+            let style = TextStyle::from(crate::forms::mac::style(*t)).onest();
+            let mut fonts = cx.text.borrow_mut();
+            let l = fonts.layout(text, &style, Some(width), None, swiftly_text::Align::Start);
+            l.line_count() <= 2 && l.width() <= width
+        })
+        .unwrap_or((size / 2.0, weight, tracking / 2.0))
+}
+
+/// The cinema ticket with the supporter's name, the words and the buttons: beside it in the window, below it in the column.
+fn thanks(p: &Parts, t: &Thanks, fresh: bool, env: &Env, cx: &Cx, icons: &Icons) -> Node {
     let size = page_size(env);
-    let chosen = (p.place.round().max(0.0) as usize).min(looks.len().saturating_sub(1));
+    let window = is_window(env);
     let title = if !fresh {
         swiftly_l10n::tr("Du bist Unterstützer").to_owned()
     } else if p.name.is_empty() {
@@ -404,6 +450,39 @@ fn thanks(p: &Parts, looks: &[WheelLook], fresh: bool, env: &Env, cx: &Cx, icons
             &[swiftly_l10n::Arg::Str(p.name.clone())],
         )
     };
+    let half = size.w / 2.0;
+    let width = if window { half - 32.0 } else { size.w - 40.0 };
+    let (side, align) = if window {
+        (Align::Start, swiftly_text::Align::Start)
+    } else {
+        (Align::Center, MIDDLE)
+    };
+    // Rises into place once the ticket stands.
+    let arrived = |n: Node, there: f32| {
+        n.opacity(there, Motion::Instant)
+            .offset(0.0, (1.0 - there) * 18.0, Motion::Instant)
+    };
+    let said = Node::vstack(
+        side,
+        Some(6.0),
+        vec![
+            words(
+                cx,
+                &title,
+                title_size(cx, &title, width),
+                color::TEXT_PRIMARY,
+                align,
+            )
+            .a11y_label(Role::Heading, title.as_str()),
+            words(
+                cx,
+                swiftly_l10n::tr("Looks und Icons gehören jetzt dir."),
+                ticket::TEXT,
+                color::TEXT_SECONDARY,
+                align,
+            ),
+        ],
+    );
     let f = crate::forms::fm(env);
     let button =
         |key, label, filled| crate::load_panel::sheet_button(cx, icons, &f, key, label, filled);
@@ -419,28 +498,39 @@ fn thanks(p: &Parts, looks: &[WheelLook], fresh: bool, env: &Env, cx: &Cx, icons
             button("sw.close", swiftly_l10n::tr("Fertig"), false),
         ],
     )
-    .frame(Some(360.0_f32.min(size.w - 40.0)), None, Alignment::CENTER);
-    Node::vstack(
-        Align::Center,
-        Some(0.0),
-        vec![
-            parts::thanks_arc(looks, chosen, p.fanned || env.reduce_motion, size.w),
-            words(cx, &title, THANKS, color::TEXT_PRIMARY, MIDDLE)
-                .a11y_label(Role::Heading, title.as_str())
-                .padding(ins(14.0, 20.0, 0.0, 20.0)),
-            words(
-                cx,
-                swiftly_l10n::tr("Looks und Icons gehören jetzt dir."),
-                THANKS_TEXT,
-                color::TEXT_SECONDARY,
-                MIDDLE,
-            )
-            .padding(ins(8.0, 20.0, 0.0, 20.0)),
-            Node::spacer_min(16.0),
-            buttons,
-        ],
+    .frame(Some(width), None, Alignment::CENTER);
+    let (said, buttons) = (arrived(said, t.words), arrived(buttons, t.buttons));
+    let stage = |w: f32, h: f32| ticket::stage(cx, &t.stage.0, (w, h), "sw.turn", "sw.tilt");
+    let page = if window {
+        Node::hstack(
+            Align::Center,
+            Some(0.0),
+            vec![
+                stage(half, size.h),
+                Node::vstack(Align::Start, Some(32.0), vec![said, buttons]).frame(
+                    Some(half),
+                    Some(size.h),
+                    Alignment::LEADING,
+                ),
+            ],
+        )
+    } else {
+        // Words, buttons and the air around them; the ticket takes what is left.
+        let below = 24.0 + 90.0 + 34.0 + 108.0 + 24.0;
+        Node::vstack(
+            Align::Center,
+            Some(0.0),
+            vec![
+                stage(size.w, (size.h - below).max(160.0)),
+                said.padding(ins(24.0, 20.0, 34.0, 20.0)),
+                buttons,
+            ],
+        )
+    };
+    Node::zstack(
+        Alignment::TOP_LEADING,
+        vec![ticket::light(t.light, (size.w, size.h)), page],
     )
-    .padding(ins(0.0, 0.0, 36.0, 0.0))
     .frame(Some(size.w), Some(size.h), Alignment::TOP)
 }
 
@@ -468,16 +558,18 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
     let looks: Vec<WheelLook> = p.looks.iter().filter_map(|l| part(icons, l)).collect();
     let size = page_size(env);
     let ground = color(color::SURFACE_BASE);
-    let half = is_window(env) && p.done.is_none();
+    // The thank-you page has the light of its ticket.
     let light = parts::look_light(
         &looks,
         p.place,
-        if half { 0.5 } else { 1.0 },
+        if is_window(env) { 0.5 } else { 1.0 },
         (size.w, LIGHT.min(size.h)),
         ground,
-    );
-    let body = match p.done {
-        Some(fresh) => thanks(p, &looks, fresh, env, cx, icons)
+    )
+    .opacity(if p.done.is_some() { 0.0 } else { 1.0 }, parts::turn())
+    .key("sw.light");
+    let body = match p.done.zip(p.thanks.as_ref()) {
+        Some((fresh, t)) => thanks(p, t, fresh, env, cx, icons)
             .appear_from(1.0, 0.0)
             .opacity(1.0, parts::turn())
             .exit_to(1.0, 0.0)
@@ -529,6 +621,10 @@ pub struct SupportWindow {
     had: bool,
     picks: VecDeque<Pick>,
     now: f64,
+    /// The calendar's time when it opened, in seconds.
+    wall: f64,
+    /// The ticket of the thank-you page, while that is up.
+    stage: Option<Rc<Stage>>,
 }
 
 impl SupportWindow {
@@ -551,6 +647,8 @@ impl SupportWindow {
             had: false,
             picks: VecDeque::new(),
             now: 0.0,
+            wall: 0.0,
+            stage: None,
         }
     }
 
@@ -574,6 +672,8 @@ impl SupportWindow {
     /// page, everyone else gets a code.
     pub fn open(&mut self, link: Box<dyn ConnectLink>, name: &str, now: f64, wall: f64) {
         self.now = now;
+        self.wall = wall;
+        self.stage = None;
         self.had = self.supporter();
         let looks = wheel_looks(wall);
         let start = looks.iter().position(|l| *l == Look::ORIGINAL).unwrap_or(0);
@@ -604,6 +704,7 @@ impl SupportWindow {
             link.close();
         }
         self.wheel = None;
+        self.stage = None;
         self.p = Parts::default();
         self.ui.set_parts(self.p.clone());
     }
@@ -618,13 +719,62 @@ impl SupportWindow {
             self.p.place = w.place();
             self.p.spread = w.spread();
         }
+        if self.p.done.is_some() {
+            let stage = match self.stage.clone() {
+                Some(s) => s,
+                None => {
+                    let s = Rc::new(self.ticket_stage());
+                    self.stage = Some(Rc::clone(&s));
+                    s
+                }
+            };
+            let (words, buttons) = stage.arrival();
+            self.p.thanks = Some(Thanks {
+                light: stage.light(),
+                words,
+                buttons,
+                stage: OnStage(stage),
+            });
+        }
         self.ui.set_parts(self.p.clone());
+    }
+
+    /// The ticket of this supporter: kind and day as they are stored, the look in the middle of the wheel first.
+    fn ticket_stage(&self) -> Stage {
+        let store = SupportStore::new(Shared(Arc::clone(&self.settings)));
+        let since = match store.status() {
+            SupportStatus::Supporter { since, .. } => since,
+            _ => None,
+        };
+        let plan = match store.plan() {
+            Some(SupportPlan::Monthly) => Some(swiftly_l10n::tr("Monatlich")),
+            Some(SupportPlan::Yearly) => Some(swiftly_l10n::tr("Jährlich")),
+            Some(SupportPlan::Lifetime) => Some(swiftly_l10n::tr("Für immer")),
+            Some(SupportPlan::Tip) | None => None,
+        };
+        let name = match self.p.name.as_str() {
+            "" => swiftly_l10n::tr("Danke"),
+            name => name,
+        };
+        Stage::new(
+            Ticket {
+                brand: Brand::Player,
+                name: name.to_owned(),
+                plan: plan.map(str::to_owned),
+                date: ticket::date(Calendar::UTC.civil(since.unwrap_or(self.wall))),
+            },
+            self.p.looks.iter().map(|l| rgb(l.accent.main)).collect(),
+            self.wheel.as_ref().map_or(0, LookWheel::chosen),
+            self.ui.env().reduce_motion,
+        )
     }
 
     fn follow_link(&mut self) {
         let Some(link) = &self.link else { return };
         let state = link.state();
-        if state.step == ConnectStep::Done {
+        // The settings behind this page listen to the same connection and may put it away first, so "closed" with a support
+        // that was not there before is the answer too.
+        if self.p.done.is_none() && matches!(state.step, ConnectStep::Done | ConnectStep::Closed) {
             // The status is written right after the licence; until then the code stays and the next frame looks again.
             if !self.supporter() {
                 return;
@@ -654,6 +804,19 @@ impl SupportWindow {
                         Phase::Cancelled => w.release(0.0, size, self.now),
                     }
                 }
+                UiEvent::Pan {
+                    action,
+                    phase,
+                    translation,
+                    ..
+                } if action == Action::from("sw.tilt") => {
+                    let Some(stage) = &self.stage else { continue };
+                    match phase {
+                        Phase::Began | Phase::Changed => stage.drag(translation.0, translation.1),
+                        Phase::Ended => stage.release(translation.0),
+                        Phase::Cancelled => stage.release(0.0),
+                    }
+                }
                 _ => {}
             }
         }
@@ -679,6 +842,10 @@ impl SupportWindow {
             self.leave(Pick::Home);
         } else if is("sw.key") {
             self.leave(Pick::Key);
+        } else if is("sw.turn") {
+            if let Some(stage) = &self.stage {
+                stage.turn(1.0);
+            }
         } else if is("sw.again") {
             if let Some(link) = &self.link {
                 link.open();
@@ -727,7 +894,7 @@ impl SupportWindow {
         self.ui.wheel_scroll(x, y, dx, dy, now);
     }
 
-    /// A key: the arrows leaf through the looks, Tab goes through the page, Return presses, Escape closes.
+    /// A key: the arrows leaf through the looks or turn the ticket, Tab goes through the page, Return presses, Escape closes.
     pub fn key(&mut self, key: NavKey, now: f64) {
         self.now = now;
         let by = match key {
@@ -735,8 +902,9 @@ impl SupportWindow {
             NavKey::Arrow(Dir::Right) => 1,
             _ => 0,
         };
-        match &mut self.wheel {
-            Some(w) if by != 0 && self.p.done.is_none() => w.step_by(by, now),
+        match (&mut self.wheel, &self.stage) {
+            (Some(w), None) if by != 0 => w.step_by(by, now),
+            (_, Some(stage)) if by != 0 => stage.turn(f64::from(by)),
             _ => {
                 self.ui.nav_key(key, true, now);
                 self.ui.nav_key(key, false, now);
@@ -753,13 +921,11 @@ impl SupportWindow {
             if let Some(w) = &mut self.wheel {
                 w.advance(now);
             }
-            // The arc opens with the frame after the one the page came with.
-            let fanned = self.p.done.is_some();
+            if let Some(s) = &self.stage {
+                s.advance(now);
+            }
             self.sync();
-            let list = self.ui.frame(now);
-            self.p.fanned = fanned;
-            self.sync();
-            return (list, self.wants_frame());
+            return (self.ui.frame(now), self.wants_frame());
         }
         (self.ui.frame(now), self.ui.needs_frame())
     }
@@ -768,6 +934,7 @@ impl SupportWindow {
     pub fn wants_frame(&self) -> bool {
         self.ui.needs_frame()
             || self.wheel.as_ref().is_some_and(LookWheel::is_active)
+            || self.stage.as_ref().is_some_and(|s| s.is_active())
             // The time left counts down, and the phone may answer at any moment.
             || (self.p.open && self.p.done.is_none())
     }
@@ -833,12 +1000,76 @@ mod tests {
         assert!(!says(&w, "A B C D"));
     }
 
-    /// The thank-you page as the software renderer draws it, for the comparison with the Mac's: the icons fanned
-    /// out, the words and both buttons inside the window. Kept when `SWIFTLY_PROOF_DIR` names a folder.
+    /// The settings stay open behind the page and hear the same answer: they close the connection the moment they see it.
+    #[test]
+    fn it_says_thanks_even_when_the_settings_heard_the_answer_first() {
+        let (mut w, settings, _dir) = window("first");
+        let link = ScriptedConnect::default();
+        let state = Arc::clone(&link.0);
+        w.open(Box::new(link), "Mara", 0.0, NOW);
+        w.frame(0.0);
+        support(&settings);
+        state.lock().expect("state").step = ConnectStep::Closed;
+        w.frame(16.0);
+        w.frame(32.0);
+        assert!(says(&w, "Danke, Mara"));
+        assert!(!says(&w, "Code wird geholt"));
+    }
+
+    /// The finder pattern's dark bar is one dark bar at every scale and wherever the code stands: rows that met inside a pixel let
+    /// the white card shine through as thin lines across the whole code.
+    #[test]
+    fn no_line_runs_through_the_code() {
+        for scale in [1.0, 1.25, 1.5, 1.76, 2.0] {
+            for down in [0.0, 0.225, 0.3, 0.5] {
+                let mut u = Ui::new(
+                    move |_: &(), _: &Env, _: &Cx| {
+                        qr_modules("https://swiftlyplayer.com/t#ABCDEFGH", 6.0)
+                            .expect("a code")
+                            .padding(EdgeInsets {
+                                top: 4.0 + down,
+                                leading: 4.0 + down,
+                                bottom: 0.0,
+                                trailing: 0.0,
+                            })
+                            .background(Node::rect(Color::WHITE, 0.0), Alignment::CENTER)
+                    },
+                    (),
+                    Env::new(
+                        Size { w: 200.0, h: 200.0 },
+                        scale,
+                        swiftly_ui::Idiom::Desktop,
+                    ),
+                    Cx::deterministic(),
+                );
+                let list = u.frame(0.0);
+                let img = u.render(&list, Color::WHITE);
+                let px = |v: f32| ((4.0 + down + v) * scale) as usize;
+                for v in px(1.0)..px(41.0) {
+                    let (side, top) = (img.pixel(px(3.0), v), img.pixel(v, px(3.0)));
+                    assert!(
+                        side[0] < 40 && top[0] < 40,
+                        "a light line at {v} px, scale {scale}, {down} down: {side:?} {top:?}"
+                    );
+                }
+                assert_eq!(img.pixel(px(9.0), px(9.0))[0], 255, "light stays light");
+            }
+        }
+    }
+
+    /// The thank-you page as the software renderer draws it, for the comparison with the Mac's: the ticket at its moments, then
+    /// turned, the words and both buttons inside the window. Kept when `SWIFTLY_PROOF_DIR` names a folder.
     #[test]
     fn proof_picture_of_the_thank_you_page() {
         let (_, settings, _dir) = window("thanks-picture");
-        let cx = Cx::deterministic();
+        // With the fonts of this machine, where pictures are kept.
+        let kept = std::env::var_os("SWIFTLY_PROOF_DIR");
+        let cx = if kept.is_some() {
+            Cx::new()
+        } else {
+            Cx::deterministic()
+        }
+        .with_image_page(4096);
         let env = Env::new(
             Size {
                 w: 1440.0,
@@ -854,12 +1085,45 @@ mod tests {
         w.frame(0.0);
         state.lock().expect("state").step = ConnectStep::Done;
         support(&settings);
+        let keep = |w: &SupportWindow, list: &DrawList, name: &str| {
+            if let Some(dir) = &kept {
+                let img = w.ui.render(list, Color::BLACK);
+                img.write_png(&std::path::Path::new(dir).join(format!("desktop-danke-{name}.png")))
+                    .expect("png");
+            }
+        };
+        let mut moments = vec![(3400.0, "ende"), (1800.0, "abriss"), (500.0, "anfang")];
         let mut now = 0.0;
-        while now < 3000.0 {
+        while now < 3500.0 {
+            now += 1000.0 / 60.0;
+            let list = w.frame(now).0;
+            if moments.last().is_some_and(|(at, _)| now >= *at) {
+                let (_, name) = moments.pop().expect("a moment");
+                keep(&w, &list, name);
+            }
+        }
+        assert!(says(&w, "Danke, Mara"));
+        assert!(
+            says(&w, "Swiftly Player, Mara, "),
+            "the ticket in one piece"
+        );
+        // A click on the ticket turns it to the next look, its light goes along.
+        let page_at = page_rect(&env);
+        let before = w.p.thanks.as_ref().expect("the page").light;
+        let (x, y) = (page_at.x + 215.0, page_at.y + 265.0);
+        w.touch_down(x, y, now);
+        w.touch_up(x, y, now + 20.0);
+        for _ in 0..10 {
             now += 1000.0 / 60.0;
             w.frame(now);
         }
-        assert!(says(&w, "Danke, Mara"));
+        let list = w.frame(now).0;
+        keep(&w, &list, "gedreht");
+        for _ in 0..60 {
+            now += 1000.0 / 60.0;
+            w.frame(now);
+        }
+        assert_ne!(w.p.thanks.as_ref().expect("the page").light, before);
         let page = page_rect(&env);
         for key in ["sw.home", "sw.close"] {
             let [x, y, bw, bh] = w.ui.frame_of(key).expect("the button is drawn");
@@ -871,11 +1135,42 @@ mod tests {
                 "{key} stands inside the page: {x} {y} {bw} {bh}"
             );
         }
-        if let Some(dir) = std::env::var_os("SWIFTLY_PROOF_DIR") {
-            let list = w.frame(now).0;
-            let img = w.ui.render(&list, Color::BLACK);
-            img.write_png(&std::path::Path::new(&dir).join("desktop-danke.png"))
-                .expect("png");
+        let list = w.frame(now).0;
+        keep(&w, &list, "naechste-farbe");
+    }
+
+    /// With the image page of the real app, posters and icons in it: the ticket is there, not only its words.
+    #[test]
+    fn the_ticket_is_drawn_on_the_page_of_the_real_app() {
+        for scale in [1.0, 1.5, 2.0, 3.0] {
+            let (_, settings, _dir) = window("thanks-real-page");
+            let cx = crate::frame_surface::app_cx();
+            let _hub = crate::hub::ImageHub::fixture(&cx, scale, swiftly_images::Device::Mac);
+            let icons = cx.images.borrow().shelf_free();
+            assert!(icons >= crate::hub::ICON_RESERVE_ROWS, "{icons}");
+            let size = Size {
+                w: 1280.0,
+                h: 800.0,
+            };
+            let env = Env::new(size, scale, swiftly_ui::Idiom::Desktop);
+            let mut w = SupportWindow::new(env, cx, Arc::clone(&settings));
+            let link = ScriptedConnect::default();
+            let state = Arc::clone(&link.0);
+            w.open(Box::new(link), "Mara", 0.0, NOW);
+            w.frame(0.0);
+            state.lock().expect("state").step = ConnectStep::Done;
+            support(&settings);
+            let mut list = w.frame(16.0).0;
+            for i in 2..200 {
+                list = w.frame(f64::from(i) * 1000.0 / 60.0).0;
+            }
+            assert!(says(&w, "Danke, Mara"));
+            let planes = list
+                .quads()
+                .iter()
+                .filter(|q| q.kind == swiftly_render::QuadKind::Plane)
+                .count();
+            assert_eq!(planes, 3, "card, print and sticker at {scale}");
         }
     }
 

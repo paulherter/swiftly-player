@@ -304,7 +304,7 @@ pub(crate) fn left(n: Node) -> Node {
 /// Type size of the text in an `InputRow`.
 pub const FIELD_SIZE: f32 = 15.0;
 
-/// `InputRow`: 38 high, 12 inside, corner 12 on the area colour, a stroke of 1 that becomes 2 while it has the keyboard.
+/// `InputRow`: 38 high, 12 inside, corner 12 on the area colour with a stroke of 1, [`forms::focus_line`] while it has the keyboard.
 #[allow(clippy::too_many_arguments)]
 pub fn input_row(
     cx: &Cx,
@@ -348,7 +348,7 @@ pub fn input_row_with(
     edit: Option<&swiftly_text::Display>,
     trailing: Option<Node>,
 ) -> Node {
-    let w = if focused { 2.0 } else { 1.0 };
+    let w = 1.0;
     let mut row = vec![
         icons
             .node(symbol, 17.0, false, color(color::TEXT_TERTIARY))
@@ -372,7 +372,9 @@ pub fn input_row_with(
             touch: false,
             loupe: None,
         };
-        row.push(swiftly_ui::field::field_content(cx, &view, &look));
+        // As wide as at rest: the field keeps its width beside another one, and a long text stays inside.
+        let content = swiftly_ui::field::field_content(cx, &view, &look);
+        row.push(forms::typed_line(content, d, FIELD_SIZE * 1.4));
     } else if value.is_empty() {
         row.push(t(
             cx,
@@ -412,8 +414,9 @@ pub fn input_row_with(
         .background(
             Node::rect(color(color::SURFACE_FOCUS), 12.0),
             Alignment::CENTER,
-        );
-    let field = forms::tappable(n, f, key, 12.0);
+        )
+        .overlay(forms::focus_line(12.0, focused), Alignment::CENTER);
+    let field = forms::typable(n, f, key, 12.0);
     match trailing {
         // Over the field, not inside its tap target: the eye takes its own taps.
         Some(extra) => field.overlay(extra.padding(ins(0.0, 0.0, 0.0, 5.0)), Alignment::TRAILING),
@@ -2365,7 +2368,7 @@ pub(crate) fn share_rows(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Vec<Node>
             swiftly_text::Align::Start,
         ))
         .padding(ins(14.0, 0.0, 0.0, 0.0)),
-        forms::tappable(field, f, "field:share", FIELD_CORNER).padding(ins(26.0, 0.0, 0.0, 0.0)),
+        forms::typable(field, f, "field:share", FIELD_CORNER).padding(ins(26.0, 0.0, 0.0, 0.0)),
     ];
     match &m.share {
         ShareState::Done => b.push(

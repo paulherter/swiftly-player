@@ -91,6 +91,7 @@ import de.paulherter.swiftly.design.LocalReduceMotion
 import de.paulherter.swiftly.design.LocalSwiftlyHaptics
 import de.paulherter.swiftly.design.SwiftlyMotion
 import de.paulherter.swiftly.design.SwiftlyPending
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.TypeToken
 import de.paulherter.swiftly.design.TypeWeight
@@ -189,12 +190,12 @@ object SwiftlyMenuMetric {
     val width: Float get() = SwiftlyTokens.Size.menuWidth
     /** The width of the box by size. */
     fun width(size: SwiftlyMenuSize): Float = if (size == SwiftlyMenuSize.Tv) TV.width else SwiftlyTokens.Size.menuWidth
-    val radius: Float get() = SwiftlyTokens.Radius.menu
+    val radius: Float get() = SwiftlyCorner.menu
     /**
      * Concentric with the box: the box's corner less the inset the rows sit in, so a pressed row follows the box's curve
      * (a press that is less rounded than the element around it looked wrong).
      */
-    val rowRadius: Float get() = SwiftlyTokens.Radius.menu - boxPad
+    val rowRadius: Float get() = SwiftlyCorner.menu - boxPad
     val pad: Float get() = SwiftlyTokens.Spacing.md
     /** Free space from the screen edge. */
     val margin: Float get() = SwiftlyTokens.Spacing.md
@@ -205,7 +206,9 @@ object SwiftlyMenuMetric {
     /** A box shorter than this uses compact rows; a safe height shorter than [shortScreen] lets the box use all of it. */
     const val compactBelow = 250f
     const val shortScreen = 480f
-    const val boxPad = 6f
+    val boxPad: Float get() = if (SwiftlyCorner.tv) 6f else 8f
+    /** The two step buttons at the foot of a level. */
+    val stepRadius: Float get() = if (SwiftlyCorner.tv) rowRadius + 2 else rowRadius
     /** Gap between the button and the box. */
     const val gap = 6f
     /** A level slides this far when it comes or goes. */

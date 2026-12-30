@@ -51,7 +51,7 @@ struct RequestDetailView: View {
                 VStack(alignment: .leading, spacing: 0) { content }
                     .arrives(settled, height: 420)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             #if os(macOS)
             .overlay(alignment: .topTrailing) {
                 // A native sheet: Esc closes it (cancel action), and so does this button.

@@ -451,36 +451,41 @@ fn account(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
         .padding(ins(metric::GROUP_TOP, 0.0, 0.0, 0.0)),
     );
     #[cfg(feature = "share")]
-    out.push(group(cx, f, "", vec![look_entry_row(cx, f, p, ctx)]));
+    {
+        let mut rows = vec![look_entry_row(cx, f, p, ctx)];
+        // Only with a purchase of its own: a support from another device cannot be passed on.
+        if p.look.current && p.support.give.gives {
+            let title = swiftly_l10n::tr("Verbundene Geräte");
+            rows.push(plain(cx, f, ctx, "go:devices", title, Trail::Chevron));
+        }
+        out.push(group(cx, f, "", rows));
+    }
     out
 }
 
-/// "Dein Look" for a supporter, else the way to the support page (`ProfileLookEntry`).
+/// "Dein Look" for a supporter, else the row with the fan of look icons that leads to the support page (`ProfileLookEntry`).
 #[cfg(feature = "share")]
 fn look_entry_row(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Node {
-    let (title, under, trail) = if p.look.current {
+    use swiftly_ui::a11y::{A11yNode, Role};
+    let key = "look:open";
+    if p.look.current {
         let name = swiftly_l10n::tr(p.look.look.name_key).to_owned();
         // l10n:keep (translated by the callee)
         let trail = Trail::ValueVerb(name, "Ändern");
-        (swiftly_l10n::tr("Dein Look"), None, trail)
-    } else {
-        (
-            crate::share_fan::title(),
-            Some(swiftly_l10n::tr("Looks als Dankeschön")),
-            Trail::Verb("Anzeigen"), // l10n:keep (translated by the callee)
-        )
-    };
-    forms::row_kb(
-        cx,
-        &ctx.icons,
-        f,
-        "look:open",
-        "",
-        title,
-        under,
-        trail,
-        true,
-    )
+        let title = swiftly_l10n::tr("Dein Look");
+        return forms::row_kb(cx, &ctx.icons, f, key, "", title, None, trail, true);
+    }
+    let (title, text) = (
+        crate::share_fan::title(),
+        swiftly_l10n::tr("Looks als Dankeschön"),
+    );
+    let side = swiftly_ui::support::FanPlace::Centred.icon();
+    let fan = crate::share_fan::pictures(&ctx.icons, side);
+    let row = swiftly_ui::support::support_row(cx, &ctx.icons, title, text, &fan);
+    let said = A11yNode::new(key, Role::Button, title)
+        .with_value(text)
+        .merged();
+    win::pressed_whole(row, key, said)
 }
 
 /// The handle's room at the end of a row that has none: its switch stands in line with the rows that have one.

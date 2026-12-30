@@ -74,11 +74,11 @@ internal class GiveRun(private val app: SwiftlyApplication) {
         }.onFailure { Support.log("Verbinden: ${it.javaClass.simpleName}") }
     }
 
-    /** A running monthly plan, a second purchase, or a key (it may have replaced a monthly one) reaches the connected devices. The core sends nothing when there are none, and at most once a day. */
+    /** A running subscription, a second purchase, or a key (it may have replaced a monthly one) reaches the connected devices. The core sends nothing when there are none, and at most once a day. */
     fun renew() {
         named.complete(Unit)
         val bought = purchases()
-        if (bought.isEmpty() || (bought.size == 1 && webPurchase(app) == null && app.store.rememberValue(Support.PLAN) != "monthly")) return
+        if (bought.isEmpty() || (bought.size == 1 && webPurchase(app) == null && app.store.rememberValue(Support.PLAN) !in setOf("monthly", "yearly"))) return
         scope.launch { ask { it.renew(bought) } }
     }
 
@@ -121,6 +121,13 @@ internal class GiveRun(private val app: SwiftlyApplication) {
                 ?: if (devices is SharedDevices.Found) devices else SharedDevices.Failed(failure())
         }
     }
+
+    /** This device's store has named no purchase. */
+    suspend fun boughtNothing(): Boolean = runCatching { bought() }.getOrNull()?.isEmpty() == true
+
+    /** The device with this code waits half an hour while its owner buys. Nobody waits for the answer. */
+    fun hold(code: String) { scope.launch { ask { it.hold(code) } } }
+
 
     /** [failed] gets what went wrong. [going] is called right before the row goes, while it and its neighbours still stand. */
     fun remove(device: SharedDevice, failed: (String) -> Unit, going: () -> Unit = {}) {

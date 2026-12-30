@@ -17,6 +17,7 @@ import de.paulherter.swiftly.SwiftlyApplication
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.paulherter.swiftly.*
 import de.paulherter.swiftly.shared.Theme
+import de.paulherter.swiftly.design.parts.SwiftlyGridGlideRules
 import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.delay
@@ -136,11 +138,24 @@ class TvLetterJumps {
 internal fun tvGridRide(target: Int, seen: Int, seenTop: Int, pitch: Int, columns: Int): Float =
     ((target / columns - seen / columns) * pitch + seenTop).toFloat()
 
-/** Rides to tile [index] in one fixed time (tvOS: `Motion.select`), however far it is. The grid's first item is the header. */
+/**
+ * Rides to tile [index] in one fixed time (tvOS: `Motion.select`), however far it is. The grid's first item is the header.
+ * Of a long way only the last two screens are ridden, as on the phone ([SwiftlyGridGlideRules]): the grid builds every row it passes,
+ * and from A to Z in a large library that is thousands of tiles within a few frames.
+ */
 internal suspend fun tvGridTo(lattice: androidx.compose.foundation.lazy.grid.LazyGridState, index: Int, ride: androidx.compose.animation.core.AnimationSpec<Float>) {
     val info = lattice.layoutInfo
     val seen = info.visibleItemsInfo.firstOrNull { it.index > 0 }
-    if (seen != null) lattice.animateScrollBy(tvGridRide(index, seen.index - 1, seen.offset.y, seen.size.height + info.mainAxisItemSpacing, TvTheme.gridColumns), ride)
+    if (seen != null) {
+        val pitch = seen.size.height + info.mainAxisItemSpacing
+        val way = tvGridRide(index, seen.index - 1, seen.offset.y, pitch, TvTheme.gridColumns)
+        val skipped = SwiftlyGridGlideRules.skipped(way, pitch.toFloat(), (info.viewportEndOffset - info.viewportStartOffset).toFloat())
+        if (skipped != 0) {
+            val row = ((seen.index - 1) / TvTheme.gridColumns + skipped).coerceAtLeast(0)
+            lattice.scrollToItem(row * TvTheme.gridColumns + 1, -seen.offset.y)
+        }
+        lattice.animateScrollBy(way - skipped * pitch, ride)
+    }
     // A row of another height, or no tile on screen: the grid's own arithmetic has the last word.
     if (lattice.layoutInfo.visibleItemsInfo.none { it.index == index + 1 }) lattice.scrollToItem(index + 1)
 }
@@ -177,6 +192,8 @@ fun TvGrid(tiles: List<GridTile>, loadMore: () -> Unit = {}, focus: FocusRequest
              lattice: androidx.compose.foundation.lazy.grid.LazyGridState = rememberLazyGridState(),
              /** The next page did not come: "Erneut versuchen" stands below the last row and asks through [loadMore]. */
              moreFailed: Boolean = false,
+             /** From the header to the first row: [TvTheme.listChipGap] on a list page without a name of its own. */
+             headerGap: Dp = TvTheme.capsuleRailPadding,
              header: @Composable () -> Unit, more: LazyGridScope.() -> Unit = {}) {
     // **Back means back to where one was** (tvOS: `lastAtTitle`). The grid keeps its scroll
     // position via `rememberLazyGridState` (saveable, `TvMain` restores the page), but `focus` was
@@ -240,13 +257,12 @@ fun TvGrid(tiles: List<GridTile>, loadMore: () -> Unit = {}, focus: FocusRequest
                      contentPadding = PaddingValues(start = TvTheme.edgePage, end = TvTheme.edgePage, bottom = 40.dp),
                      horizontalArrangement = Arrangement.spacedBy(TvTheme.gridColumn),
                      verticalArrangement = Arrangement.spacedBy(TvTheme.latticeRow)) {
-        // The row gap is the design's 58 pt *below the caption*; the chip row sits 48 pt above the grid, so the
-        // header gives back the difference.
+        // The gap between two rows is not the one between the filters and the grid ([headerGap]): the header takes the difference on itself.
         item(span = { GridItemSpan(maxLineSpan) }) {
             Box(Modifier.layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints)
-                val trim = (TvTheme.latticeRow - TvTheme.capsuleRailPadding).roundToPx().coerceAtLeast(0)
-                layout(placeable.width, placeable.height - trim) { placeable.place(0, 0) }
+                val more = (headerGap - TvTheme.latticeRow).roundToPx()
+                layout(placeable.width, (placeable.height + more).coerceAtLeast(0)) { placeable.place(0, 0) }
             }) { header() }
         }
         // The core's `rowKey`, as on the phone: a playlist may hold a title twice, and a key used twice closes the app.
@@ -439,8 +455,8 @@ fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: 
     val collections = state.listSelected
     val focus = firstFocus(!state.loads || collections)
     val lattice = rememberLazyGridState()
-    // The soft shade under the tabs shows only once the grid has moved under them (tvOS `LibraryView`: contentOffset.y > 90 pt).
-    val shadeFrom = with(LocalDensity.current) { tvDp(90f).roundToPx() }
+    // The soft shade under the tabs shows only once the grid has moved under them (tvOS `LibraryView`: `veilFrom`).
+    val shadeFrom = with(LocalDensity.current) { TvTheme.veilFrom.roundToPx() }
     val spot = remember(state) { TvGridSpot() }
     val ride = tvTween<Float>(TV_SELECT_MS)
     val jumps = remember(state) { TvLetterJumps() }
@@ -456,8 +472,8 @@ fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: 
     Box(Modifier.fillMaxSize()) {
         TvGrid(if (collections) emptyList() else state.items, { run.launch { state.loadMore(app.rk) } }, focus, open, paged = state,
                  loads = state.loads && !collections, withUnderRow = false, lattice = lattice, refilling = state.refilling, spot = spot,
-                 moreFailed = !collections && state.stillMorePresent && state.loadMoreFailed, header = {
-            Column(Modifier.padding(top = TvTheme.contentTop)) {
+                 moreFailed = !collections && state.stillMorePresent && state.loadMoreFailed, headerGap = TvTheme.listChipGap, header = {
+            Column(Modifier.padding(top = TvTheme.listTop)) {
                 // **A fixed height with and without capsules** (tvOS: `.frame(height: chipHeight)`): "Sammlungen"
                 // has no filter and sort, and the row would shift on switching.
                 Row(Modifier.height(TvTheme.chipHeight), verticalAlignment = Alignment.CenterVertically,
@@ -623,9 +639,8 @@ internal fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choi
                   properties = PopupProperties(focusable = opened)) {
                 CompositionLocalProvider(LocalWithinPanel provides true, de.paulherter.swiftly.design.LocalFocusHold provides !opened) {
                     val most = with(LocalDensity.current) { room.toDp() } - TvTheme.panelGap - TvTheme.edgeTop
-                    Column(Modifier.graphicsLayer { alpha = menu.alpha.value }.width(if (circles) TvTheme.panelWidth else TvTheme.panelMenuWidth).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.raised)
-                            .border(0.5.dp, Theme.margin, smoothRoundedShape(TvTheme.cornerArea))
-                            .heightIn(max = most.coerceAtLeast(TvTheme.rowsHeight * 3)).verticalScroll(rememberScrollState()).padding(TvTheme.panelInset)
+                    Column(Modifier.graphicsLayer { alpha = menu.alpha.value }.width(if (circles) TvTheme.panelWidth else TvTheme.panelMenuWidth).tvMenuGlass(smoothRoundedShape(TvTheme.cornerCard))
+                            .heightIn(max = most.coerceAtLeast(TvTheme.menuRowHeight * 3)).verticalScroll(rememberScrollState()).padding(TvTheme.panelInset)
                             // The panel's window gives its first row the focus when it gets it itself, sometimes only after the request
                             // above: every way in leads to the current choice.
                             .focusProperties { enter = { first }; exit = { if (sharing[0]) FocusRequester.Default else FocusRequester.Cancel } }
@@ -635,7 +650,7 @@ internal fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choi
                                 TvPanelCategory(over)
                             }
                             val an = if (ticked != null) e.value in ticked else e.value == selected
-                            TvMenuRow(e.text, check = if (circles) null else an, symbol = if (!circles) null else if (an) Glyph.CheckmarkCircleFilled else Glyph.Ring, selected = an && !circles,
+                            TvMenuRow(e.text, check = if (circles) null else an, symbol = if (!circles) null else if (an) Glyph.CheckmarkCircleFilled else Glyph.Ring,
                                     modifier = (if (i == start) Modifier.focusRequester(first) else Modifier)
                                         .semantics { this.selected = an }) {
                                 if (menu.opened && e.value !in inactive) {
@@ -659,7 +674,7 @@ internal fun TvChipDivider() = Box(Modifier.size(1.dp, TvTheme.chipDividerHeight
 @Composable
 internal fun TvPanelCategory(over: String) {
     Box(Modifier.padding(horizontal = TvTheme.rowInner).fillMaxWidth().height(tvDp(1f)).background(Theme.line))
-    Text(over.uppercase(), style = Theme.group, color = Theme.fontVeryQuiet,
+    Text(over.uppercase(), style = Theme.group, color = de.paulherter.swiftly.design.SwiftlyTokens.Colors.textOnGlass.color,
          modifier = Modifier.padding(start = TvTheme.rowInner, end = TvTheme.rowInner, top = 12.dp, bottom = 4.dp))
 }
 
@@ -672,15 +687,22 @@ internal class TvMenuFade {
     var opened by mutableStateOf(false); private set
     var present by mutableStateOf(false); private set
     val alpha = androidx.compose.animation.core.Animatable(0f)
-    fun open() { opened = true; present = true }
+    fun open() { opened = true; present = true; TvMenuVeil.menu = this }
     fun close() { opened = false }
-    fun gone() { if (!opened) present = false }
+    fun gone() { if (!opened) { present = false; TvMenuVeil.leaves(this) } }
+}
+
+/** The menu that stands open, or fades out: `TvMain` darkens the page behind it by the menu's own presence. */
+internal object TvMenuVeil {
+    var menu by mutableStateOf<TvMenuFade?>(null)
+    fun leaves(m: TvMenuFade) { if (menu === m) menu = null }
 }
 
 /** Fades the menu in and out in [ms]; opened again on its way out it comes back from where it is. */
 @Composable
 internal fun rememberTvMenuFade(ms: Int): TvMenuFade {
     val menu = remember { TvMenuFade() }
+    DisposableEffect(menu) { onDispose { TvMenuVeil.leaves(menu) } }
     val fade = tvTween<Float>(ms)
     LaunchedEffect(menu.opened) {
         if (!menu.present) return@LaunchedEffect
@@ -702,11 +724,11 @@ fun TvWatchlist(app: SwiftlyApplication, open: (Destination) -> Unit,
     de.paulherter.swiftly.WatchStateChange(app) { state.load(app.rk) }
     val focus = firstFocus(!state.loads)
     val lattice = rememberLazyGridState()
-    // The shade under the tabs from the same distance as on Filme and Serien (tvOS `shadesTabs`: 90 pt).
-    val shadeFrom = with(LocalDensity.current) { tvDp(90f).roundToPx() }
+    // The shade under the tabs from the same distance as on Filme and Serien (tvOS `shadesTabs`).
+    val shadeFrom = with(LocalDensity.current) { TvTheme.veilFrom.roundToPx() }
     TvShadesTabs(if (underTabs) TvSection.Watchlist else null) { lattice.firstVisibleItemIndex > 0 || lattice.firstVisibleItemScrollOffset > shadeFrom }
-    TvGrid(state.items, { run.launch { state.loadMore(app.rk) } }, focus, open, paged = state, loads = state.loads, withUnderRow = false, lattice = lattice, header = {
-        Column(Modifier.padding(top = TvTheme.contentTop)) {
+    TvGrid(state.items, { run.launch { state.loadMore(app.rk) } }, focus, open, paged = state, loads = state.loads, withUnderRow = false, lattice = lattice, headerGap = TvTheme.listChipGap, header = {
+        Column(Modifier.padding(top = TvTheme.listTop)) {
             // Built as on Filme and Serien (tvOS `WatchlistView.chipRail`): the kind as a capsule with its menu, the rule,
             // then sorting with its glyph, left; only the count on the right.
             Row(Modifier.height(TvTheme.chipHeight), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvTheme.chipRowGap)) {

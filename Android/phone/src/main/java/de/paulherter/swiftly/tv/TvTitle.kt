@@ -151,12 +151,12 @@ fun TvProofRow(directPlayFlag: Boolean, hint: String?, rating: Double?, sharing:
 
 /**
  * Rating and age rating: tvOS `ProofRow` draws them as `SwiftlyBadge(.tinted)`, a quiet tint without glass or edge. Word and star in the
- * secondary text colour, the fill the same colour at 15 %. tvOS pt / 2: 48 high, 20 padding, 26 pt text and star, gap 12, corner 12.
+ * secondary text colour, the fill the same colour at 15 %. tvOS pt / 2: 48 high, 20 padding, 26 pt text and star, gap 12.
  */
 @Composable
 private fun TvBadge(symbolText: Glyph?, word: String) {
     val ink = TvTheme.badgeInk
-    val shape = smoothRoundedShape((de.paulherter.swiftly.design.SwiftlyTokens.TV.Radius.small / de.paulherter.swiftly.design.SwiftlyTokens.TV.factor).dp)
+    val shape = smoothRoundedShape(TvTheme.cornerFact)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvTheme.badgeGlyphGap),
         modifier = Modifier.height(TvTheme.badgeHeight).clip(shape).background(ink.copy(alpha = 0.15f)).padding(horizontal = TvTheme.badgeInner)) {
         symbolText?.let { Symbol(it, TvTheme.badgeGlyph, color = ink) }
@@ -168,7 +168,7 @@ private fun TvBadge(symbolText: Glyph?, word: String) {
  * Mirrors `ProofMark` (`Sources/tvOS/Style.swift`): one shell for every chip of the info row. Neutral
  * chips (year, runtime, rating, age rating) are white text on white 12 %, Direct Play is accent text on
  * the quiet accent surface, other tones keep their 15 % tint. As high as the facts line it stands in (32 pt) with the
- * same 26 pt text, 16 pad, symbol 20, gap 8, corner 12 (tvOS pt / 2).
+ * same 26 pt text, 16 pad, symbol 20, gap 8 (tvOS pt / 2).
  */
 @Composable
 fun TvMark(symbolText: Glyph?, word: String, color: Color, strength: Strength = Strength.Semibold, digits: Boolean = false) {
@@ -179,7 +179,7 @@ fun TvMark(symbolText: Glyph?, word: String, color: Color, strength: Strength = 
     }
     // One glass for every capsule on the TV: the neutral chips rest on the same `.knopf` glass as the round buttons and the
     // player controls, with their symbol and word pure white (`text.on-glass`); tinted ones keep their tint on a plain fill.
-    val shape = smoothRoundedShape((de.paulherter.swiftly.design.SwiftlyTokens.TV.Radius.small / de.paulherter.swiftly.design.SwiftlyTokens.TV.factor).dp)
+    val shape = smoothRoundedShape(TvTheme.cornerFact)
     val ink = if (neutral) de.paulherter.swiftly.design.SwiftlyTokens.Colors.textOnGlass.color else color
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvTheme.markCharacterSpacing),
         modifier = Modifier.height(TvTheme.directorHeight).clip(shape)
@@ -237,9 +237,8 @@ internal fun TvMoreButton(more: TvMore, select: (String) -> Unit) {
                 // Inside the panel: a clicked row must not register itself as the trigger in `FocusRemember`,
                 // or the next close would restore focus to that row instead of the "..." button.
                 CompositionLocalProvider(LocalWithinPanel provides true, de.paulherter.swiftly.design.LocalFocusHold provides !opened) {
-                    // tvOS `ActionPanel`: 620 wide, `raised`, a hairline, 10 around rows of 72 (pt / 2 here).
-                    Column(Modifier.graphicsLayer { alpha = menu.alpha.value }.width(310.dp).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.raised)
-                            .border(0.5.dp, Theme.margin, smoothRoundedShape(TvTheme.cornerArea)).padding(5.dp)
+                    // tvOS `ActionPanel`: 620 wide, the menu glass, 12 around rows of 76 (pt / 2 here).
+                    Column(Modifier.graphicsLayer { alpha = menu.alpha.value }.width(310.dp).tvMenuGlass(smoothRoundedShape(TvTheme.cornerCard)).padding(TvTheme.panelInset)
                             .focusProperties { exit = { if (sharing[0]) FocusRequester.Default else FocusRequester.Cancel } }.focusGroup()) {
                         val rows = if (onDevices) more.devices else more.choices
                         rows.forEachIndexed { i, e ->

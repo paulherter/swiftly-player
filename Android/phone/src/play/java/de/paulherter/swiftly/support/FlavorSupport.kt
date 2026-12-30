@@ -58,14 +58,14 @@ import de.paulherter.swiftly.tv.TvTheme
 object FlavorSupport {
     fun channel(app: SwiftlyApplication, support: Support): SupportChannel = PlayChannel(app, support)
 
-    /** The phone sheet: plans, tips, nothing chosen (`GrowSheet.kt`). */
+    /** The phone has the page with the plans (`GrowSheetBody`); a sheet of its own is for builds that sell nothing. */
     @Composable
-    fun PhoneSheetBody(app: SwiftlyApplication, close: () -> Unit) = GrowSheetBody(app, close)
+    fun PhoneSheetBody(app: SwiftlyApplication, close: () -> Unit) = Unit
 
     /** The TV page: plans, tips, nothing chosen (`TvGrowBody`). */
     @Composable
-    fun TvAskBody(app: SwiftlyApplication, close: () -> Unit, first: FocusRequester) =
-        de.paulherter.swiftly.tv.TvGrowBody(app, close, first)
+    fun TvAskBody(app: SwiftlyApplication, close: () -> Unit, first: FocusRequester, extra: @Composable () -> Unit) =
+        de.paulherter.swiftly.tv.TvGrowBody(app, close, first, extra)
 }
 
 private class PlayChannel(private val app: SwiftlyApplication, private val support: Support) : SupportChannel {
@@ -88,6 +88,9 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
     private var askedAt: Long? = null
     /** The page with the plans stands (`areaShown`). */
     private var areaOpen = false
+    /** Play stayed silent for [SILENCE_MS] while the page stood; the page says so instead of showing grey bars for good. */
+    private var silent = false
+    private val silence = Runnable { silent = true; showMissingPrices() }
     override val offers: State<List<TipOffer>> get() = offersState
 
     private var details: Map<String, ProductDetails> = emptyMap()
@@ -175,7 +178,7 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
             }.onFailure { Support.log("Produkte: $it"); queryAnswered(); publish() }
         }
         query((support.tips.map { it.productId } + LIFETIME).filter { it in wanted }, BillingClient.ProductType.INAPP)
-        query(listOf(MONTHLY).filter { it in wanted }, BillingClient.ProductType.SUBS)
+        query(listOf(MONTHLY, YEARLY).filter { it in wanted }, BillingClient.ProductType.SUBS)
     }
 
     private fun queryAnswered() {
@@ -183,12 +186,12 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
         queriesRunning = (queriesRunning - 1).coerceAtLeast(0)
     }
 
-    /** The subscription's offer for the base plan `monthly`. */
-    private fun monthlyOffer(d: ProductDetails): ProductDetails.SubscriptionOfferDetails? =
-        d.subscriptionOfferDetails?.firstOrNull { it.basePlanId == "monthly" } ?: d.subscriptionOfferDetails?.firstOrNull()
+    /** The subscription's offer for its base plan (`monthly`, `yearly`). */
+    private fun planOffer(d: ProductDetails): ProductDetails.SubscriptionOfferDetails? =
+        d.subscriptionOfferDetails?.firstOrNull { it.basePlanId == PlayPurchases.plan(listOf(d.productId)) } ?: d.subscriptionOfferDetails?.firstOrNull()
 
-    private fun monthlyPrice(d: ProductDetails): String? =
-        monthlyOffer(d)?.pricingPhases?.pricingPhaseList?.lastOrNull()?.formattedPrice
+    private fun planPrice(d: ProductDetails): String? =
+        planOffer(d)?.pricingPhases?.pricingPhaseList?.lastOrNull()?.formattedPrice
 
     private fun publish() {
         offersState.value = support.tips.mapNotNull { tip ->
@@ -197,17 +200,29 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
             TipOffer(tip.productId, price, tip.productId in owned)
         }
         plansState.value = listOfNotNull(
-            details[MONTHLY]?.let { d -> monthlyPrice(d)?.let { PlanOffer(MONTHLY, "monthly", it) } },
+            details[MONTHLY]?.let { d -> planPrice(d)?.let { PlanOffer(MONTHLY, "monthly", it) } },
+            details[YEARLY]?.let { d -> planPrice(d)?.let { PlanOffer(YEARLY, "yearly", it) } },
             details[LIFETIME]?.let { d -> d.oneTimePurchaseOfferDetails?.formattedPrice?.let { PlanOffer(LIFETIME, "lifetime", it) } })
         val priced = offersState.value.isNotEmpty() || plansState.value.isNotEmpty()
         // A working Billing connection keeps the entry; missing prices show the "unavailable" card, never fake ones.
-        pricesUnavailableState.value = connected && !priced && queriesAnswered >= 2
+        showMissingPrices()
         availableState.value = priced || connected
     }
 
-    private val allIds: Set<String> get() = support.tips.map { it.productId }.toSet() + MONTHLY + LIFETIME
+    private fun showMissingPrices() {
+        val priced = offersState.value.isNotEmpty() || plansState.value.isNotEmpty()
+        pricesUnavailableState.value = PlayPurchases.pricesMissing(priced, answered = connected && queriesAnswered >= 2, silent = silent)
+    }
 
-    override fun areaShown(open: Boolean) { areaOpen = open }
+    private val allIds: Set<String> get() = support.tips.map { it.productId }.toSet() + MONTHLY + YEARLY + LIFETIME
+
+    override fun areaShown(open: Boolean) {
+        areaOpen = open
+        main.removeCallbacks(silence)
+        silent = false
+        if (open) main.postDelayed(silence, SILENCE_MS)
+        showMissingPrices()
+    }
 
     override fun askAgain() { connect(); askPlay(pressed = true) }
 
@@ -231,7 +246,7 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
                 PlayPurchases.Seen(it.products, it.purchaseState == Purchase.PurchaseState.PURCHASED)
             })
             owned = summary.owned
-            // Weakest first, so the best plan is the last word (a lifetime beats a monthly; tips unlock nothing).
+            // Weakest first, so the best plan is the last word (a lifetime beats a year, a year a month; tips unlock nothing).
             found.filterIndexed { i, _ -> i in summary.relevant }
                 .sortedBy { PlayPurchases.rank(it.products) }
                 .forEach { handle(it, fresh = false) }
@@ -267,7 +282,8 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
                 // A tip: thanks only, no standing and no plan.
                 if (thanks) support.thanksDue.value = true
             } else {
-                support.becameSupporter(KernRules.supportStoreStatus(purchase.purchaseTime), fresh = thanks, plan = plan)
+                support.becameSupporter(KernRules.supportStoreStatus(purchase.purchaseTime), fresh = thanks, plan = plan,
+                                        end = PassedOn.untilAfterPlay(System.currentTimeMillis() / 1000))
                 if (thanks) {
                     plansOwned = PlayPurchases.plansFirst(plansOwned.filter { it.purchaseToken != purchase.purchaseToken } + purchase) { it.products }
                     de.paulherter.swiftly.share.Share.storeAnswered(app)
@@ -296,6 +312,7 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
 
     override fun buy(activity: Activity, productId: String) {
         if (simulated) {
+            PassedOn.probe(app)
             val plan = PlayPurchases.plan(listOf(productId))
             if (plan.isEmpty()) support.thanksDue.value = true
             else support.becameSupporter(KernRules.supportStoreStatus(System.currentTimeMillis()), fresh = true, plan = plan)
@@ -306,8 +323,8 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
         runCatching {
             started += productId
             val params = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(d)
-            if (productId == MONTHLY) {
-                val token = monthlyOffer(d)?.offerToken ?: return
+            if (productId == MONTHLY || productId == YEARLY) {
+                val token = planOffer(d)?.offerToken ?: return
                 params.setOfferToken(token)
             }
             val result = c.launchBillingFlow(activity, BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(params.build())).build())
@@ -320,16 +337,22 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
     private fun simulate() {
         if (!de.paulherter.swiftly.BuildConfig.DEBUG) return
         simulated = true
-        offersState.value = support.tips.map { TipOffer(it.productId, "1,99 €", false) }
-        plansState.value = listOf(PlanOffer(MONTHLY, "monthly", "1,99 €"), PlanOffer(LIFETIME, "lifetime", "19,99 €"))
+        offersState.value = support.tips.mapIndexed { i, tip -> TipOffer(tip.productId, listOf("1,99 €", "4,99 €", "9,99 €")[i % 3], false) }
+        plansState.value = listOf(PlanOffer(MONTHLY, "monthly", "2,99 €"), PlanOffer(YEARLY, "yearly", "19,99 €"), PlanOffer(LIFETIME, "lifetime", "49,99 €"))
         availableState.value = true
         pricesUnavailableState.value = false
     }
 
     companion object {
-        /** Play Console: subscription `supporter` with base plan `monthly`; in-app product `supporter_lifetime`. */
+        /**
+         * Play Console: subscriptions `supporter` (base plan `monthly`) and `supporter_yearly` (base plan `yearly`); in-app product
+         * `supporter_lifetime`. The year is a product of its own: a purchase names its product but never its base plan.
+         */
         const val MONTHLY = "supporter"
+        const val YEARLY = "supporter_yearly"
         const val LIFETIME = "supporter_lifetime"
+        /** How long the page waits for Play's first word before it says that prices are missing. */
+        const val SILENCE_MS = 12_000L
     }
 }
 
@@ -342,6 +365,7 @@ private class PlayChannel(private val app: SwiftlyApplication, private val suppo
  */
 internal object PlayChannelIds {
     const val MONTHLY = "supporter"
+    const val YEARLY = "supporter_yearly"
     const val LIFETIME = "supporter_lifetime"
 }
 
@@ -362,15 +386,19 @@ internal object PlayPurchases {
         return if (pressed || (!asking && due)) all - priced else emptySet()
     }
 
-    /** Higher is better: lifetime, then the subscription; a tip is 0 and unlocks nothing. */
+    /** The page says that prices are missing: none is there, and Play has [answered] every query or stayed [silent] too long. */
+    fun pricesMissing(priced: Boolean, answered: Boolean, silent: Boolean): Boolean = !priced && (answered || silent)
+
+    /** Higher is better: lifetime, then the year, then the month; a tip is 0 and unlocks nothing. */
     fun rank(products: List<String>): Int = when {
-        PlayChannelIds.LIFETIME in products -> 2
+        PlayChannelIds.LIFETIME in products -> 3
+        PlayChannelIds.YEARLY in products -> 2
         PlayChannelIds.MONTHLY in products -> 1
         else -> 0
     }
 
-    /** "lifetime", "monthly", or "" for a tip: a tip has no plan. */
-    fun plan(products: List<String>): String = when (rank(products)) { 2 -> "lifetime"; 1 -> "monthly"; else -> "" }
+    /** "lifetime", "yearly", "monthly", or "" for a tip: a tip has no plan. */
+    fun plan(products: List<String>): String = when (rank(products)) { 3 -> "lifetime"; 2 -> "yearly"; 1 -> "monthly"; else -> "" }
 
     /** The purchases of a plan, the best one first; tips are left out. */
     fun <T> plansFirst(all: List<T>, products: (T) -> List<String>): List<T> =

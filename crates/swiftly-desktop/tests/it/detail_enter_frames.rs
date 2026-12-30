@@ -60,8 +60,8 @@ fn catalyst_titles_keep_the_header_still_during_entry_and_exit() {
         let mut series = SeriesScreen::overlay(env, Cx::deterministic(), Scenario::Ready);
         movie.open(0.0);
         series.open(0.0);
-        // `SwiftlyMacZoom`: 0.18 s to the ground, 0.3 s for the content; closing 0.3 s.
-        let duration = if reduce { 140.0 } else { 480.0 };
+        // `SwiftlyMacZoom`: 0.12 s for the content, and for the page behind on the way back; nothing travels either way.
+        let duration = 120.0;
         for t in [0.0, 65.0, duration - 4.0, duration + 2.0] {
             let _ = movie.frame(t);
             let _ = series.frame(t);
@@ -72,14 +72,13 @@ fn catalyst_titles_keep_the_header_still_during_entry_and_exit() {
             assert_eq!(series.covers(), t >= duration);
             assert!(movie.below().is_none() && series.below().is_none());
         }
-        let close = if reduce { 140.0 } else { 300.0 };
         assert!(movie.back(500.0) && series.back(500.0));
-        for t in [500.0, 500.0 + close / 2.0, 500.0 + close + 2.0] {
+        for t in [500.0, 500.0 + duration / 2.0, 500.0 + duration + 2.0] {
             let _ = movie.frame(t);
             let _ = series.frame(t);
-            // The page stays until its last frame.
-            assert_eq!(movie.frame_of("play").is_some(), t < 500.0 + close);
-            assert_eq!(series.frame_of("play").is_some(), t < 500.0 + close);
+            // Its nodes stay, unseen, until the page behind stands.
+            assert_eq!(movie.frame_of("play").is_some(), t < 500.0 + duration);
+            assert_eq!(series.frame_of("play").is_some(), t < 500.0 + duration);
         }
     }
 }
@@ -138,6 +137,12 @@ fn the_rails_arrive_after_the_opening_with_reveal_and_the_tone_stands_at_once() 
         if i == 5 {
             // The answer comes while the page is still opening.
             d.vm().send(swiftly_vm::DetailIntent::Load);
+            // It comes on a thread of its own, and the page opens in 0.12 s of a clock that does not wait for it.
+            let asked = std::time::Instant::now();
+            while !d.vm().bottom().ready {
+                assert!(asked.elapsed().as_secs() < 10, "no answer");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
         let _ = d.frame(now);
         if d.covers() && settled_at.is_none() {

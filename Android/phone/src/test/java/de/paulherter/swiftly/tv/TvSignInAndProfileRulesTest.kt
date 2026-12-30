@@ -83,7 +83,7 @@ class TvSignInAndProfileRulesTest {
     }
 
     @Test fun aSupporterReadsThePlanAndTheDay() {
-        assertEquals(listOf("Monatlich", "Für immer", "Einfach Danke ☕", "Einfach Danke ☕"), listOf("monthly", "lifetime", "", null).map(::tvSupportWord))
+        assertEquals(listOf("Monatlich", "Jährlich", "Für immer", "Einfach Danke ☕", "Einfach Danke ☕"), listOf("monthly", "yearly", "lifetime", "", null).map(::tvSupportWord))
         assertEquals("26. Dezember 2026", tvSupportSince(1_798_243_200_000L, "de", ZoneOffset.UTC))
     }
 

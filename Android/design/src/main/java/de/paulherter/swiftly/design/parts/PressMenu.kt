@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.LocalSwiftlyHaptics
 import de.paulherter.swiftly.design.SwiftlyHaptics
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 
 /** The corner of the lifted preview, by what is pressed. */
@@ -57,8 +58,8 @@ enum class SwiftlyPressMenuShape {
     val radius: Float
         get() = when (this) {
             Tile -> SwiftlyTokens.Radius.tile
-            Wide -> SwiftlyTokens.Radius.tileWide
-            Small, Round -> SwiftlyTokens.Radius.tileSmall
+            Wide -> SwiftlyCorner.tileWide
+            Small, Round -> SwiftlyCorner.tileSmall
         }
 
     /** The outline the preview is cut to: the tile's own corner, never a rounded rectangle for a round cover. */

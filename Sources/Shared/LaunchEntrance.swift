@@ -6,7 +6,7 @@ import UIKit
 import struct SwiftlyCore.StartPictures
 #endif
 
-// **"Wer schaut?" -> Start, the entrance** (v3 timeline: Design-Arbeit/player/start-animation/v3/index.html, BEWEGUNG.md).
+// **"Wer schaut?" -> Start, the entrance**.
 // One motion with one lead: the picked profile circle flies to the header's profile circle as ONE element on ONE spring and
 // hands over without a jump; everything else follows it on the app's own springs. No black, no loading phase, no curve.
 // Parts, none of them a live effect over moving content and none of them a layer that can take a touch:

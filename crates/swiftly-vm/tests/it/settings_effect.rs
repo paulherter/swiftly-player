@@ -259,11 +259,7 @@ const EFFECTS: &[(&str, Effect)] = &[
     // proof that the stored kind is read back is in library_vm.rs.
     ("gattung.merkliste", CoreProof("library_vm.rs")),
     ("downloadsAn", Core),
-    // Apple reads it; Android and the desktop follow (then this becomes Host for all three).
-    (
-        "swiftlyConnect",
-        KnownGap(&[An], "Android does not read the switch yet"),
-    ),
+    ("swiftlyConnect", Host(&[Ap, An, De])),
     ("nurUeberWLAN", Host(&[Ap, An, De])),
     ("naechsteFolgeLaden", Host(&[Ap, An, De])),
     // These three have a real effect assertion in the matrix itself (`the_core_switches_and_the_sync_switch_have_an_effect`).
@@ -302,7 +298,12 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("support.plan", Host(&[Ap, An])),
     ("support.key", Host(&[Ap, An])),
     ("support.keyChecked", Host(&[Ap, An])),
-    ("support.preview.profileIntroShown", Host(&[An])),
+    (
+        "support.preview.profileIntroShown",
+        Bookkeeping(
+            "the one-time welcome sheet is gone on every platform; the key stays known for values already stored",
+        ),
+    ),
     ("support.debug.simulatePurchases", Host(&[Ap])),
 ];
 

@@ -80,7 +80,7 @@ struct SeasonPickerHost: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
                 .frame(height: min(contentHeight, SwiftlyPartsTheme.sheetListMax))
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
                 .swiftlySheetListFade()
                 SwiftlySheetEnd { opened = false }
             }

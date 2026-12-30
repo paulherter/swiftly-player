@@ -148,7 +148,7 @@ fun TvSubtitleLook(app: SwiftlyApplication, back: () -> Unit) {
             Column(Modifier.width(TvSpec.subtitleLeftWidth), verticalArrangement = Arrangement.spacedBy(TvSpec.subtitleLeftSpacing)) {
                 Text(translated("Untertitel"), style = TvTheme.body.copy(fontSize = TvSpec.subtitleTitleFont.value.sp, fontWeight = FontWeight.Bold),
                      color = Theme.fontText)
-                SubtitlePreview(SubtitleFacts.of(shown, true), TvSpec.subtitlePreviewHeight, cornerRadius = tvDp(SwiftlyTokens.TV.Radius.tile),
+                SubtitlePreview(SubtitleFacts.of(shown, true), TvSpec.subtitlePreviewHeight, cornerRadius = TvTheme.cornerWide,
                                 bottomGap = TvSpec.subtitleBottomGap)
                 Column(verticalArrangement = Arrangement.spacedBy(TvSpec.subtitleNotesSpacing)) {
                     if (app.play.value != null) Note(translated("Gilt ab dem nächsten Video."), Theme.fontVeryQuiet)
@@ -276,7 +276,7 @@ private fun UnfoldingRow(key: String, title: String, value: String, opened: Stri
                         perform = {
                             set(field, step.word); trialLost(owner); setOpened(null); runCatching { header.requestFocus() }
                         }) { focus ->
-                        Row(Modifier.fillMaxWidth().height(TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.corner))
+                        Row(Modifier.fillMaxWidth().height(TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.cornerRow))
                                 .background(if (focus) TvTheme.focusWhite else androidx.compose.ui.graphics.Color.Transparent).padding(horizontal = TvSpec.rowInset),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSpec.rowSpacing)) {
                             // The check mark is in the type colour, not the accent (spec).

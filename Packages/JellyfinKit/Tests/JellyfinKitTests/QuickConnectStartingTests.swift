@@ -44,10 +44,24 @@ struct QuickConnectStartingTests {
     @Test(arguments: ["says.test", "engine.test"])
     func startIsNotSwitchedOff(host: String) async throws {
         let client = try client(host)
-        let share = await #expect(throws: JellyfinError.self) { try await client.quickConnectShare(code: "482915") }
+        let share = await Self.failure { try await client.quickConnectShare(code: "482915") }
         #expect(share?.saysStarting == true)
-        let start = await #expect(throws: JellyfinError.self) { _ = try await client.quickConnectStart() }
+        let start = await Self.failure { _ = try await client.quickConnectStart() }
         #expect(start?.saysStarting == true)
+    }
+
+    /// The error a call must end with. The Swift of the public check (6.0) gets nothing back from `#expect(throws:)`; a call that
+    /// succeeds or fails with another error is a failed test here as well.
+    private static func failure(at place: SourceLocation = #_sourceLocation, of call: () async throws -> Void) async -> JellyfinError? {
+        do {
+            try await call()
+            Issue.record("no error", sourceLocation: place)
+        } catch let error as JellyfinError {
+            return error
+        } catch {
+            Issue.record(error, sourceLocation: place)
+        }
+        return nil
     }
 
     @Test(arguments: ["off.test", "other.test"])

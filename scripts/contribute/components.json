@@ -1,0 +1,1072 @@
+{
+  "title": "Components of Swiftly Player",
+  "output": "COMPONENTS.md",
+  "intro": [
+    "Every shared interface component of the app, with its file on each system. Look here before you build anything that is visible.",
+    "",
+    "## How to choose",
+    "",
+    "1. Find what you need in the tables below and open the file of your system. Use the component as it is.",
+    "2. It almost fits? Extend the shared component: add a mode, a state or a parameter. Do not copy it into your screen.",
+    "3. Nothing fits? Say so in the pull request, then add a new shared component beside the others, not inside a screen. Name it the same on every system.",
+    "4. A component that exists on Apple, Android and Windows/Linux is meant to look and behave the same. When you change one, change the others or name what is missing in the pull request.",
+    "5. Colors, sizes, corners, type and motion come from the design tokens. A component already uses them; your code should not need raw values.",
+    "",
+    "\"None yet\" means the system has no shared component for this. Windows and Linux share one app. On Windows and Linux some components are functions inside a screen file and private to it (no `pub`): move such a function to a shared file first when you need it elsewhere.",
+    "",
+    "After you add, rename or remove a component, update `scripts/contribute/components.json` and run `python3 scripts/contribute/components.py`. `--check` tells what is missing.",
+    "",
+    "In the examples, long arguments and wording are shortened to `…`."
+  ],
+  "systems": {
+    "apple": {
+      "label": "Apple",
+      "complete": true,
+      "parts": [
+        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/*.swift"
+      ],
+      "usage": [
+        "Sources/Shared/*.swift",
+        "Sources/iOS/*.swift",
+        "Sources/tvOS/*.swift"
+      ],
+      "usage_exclude": [
+        "Probe",
+        "Run\\.swift$",
+        "Fixture",
+        "Preview"
+      ],
+      "short": {
+        "apple/": "Sources/Shared/"
+      }
+    },
+    "android": {
+      "label": "Android",
+      "complete": true,
+      "parts": [
+        "Android/design/src/main/java/de/paulherter/swiftly/design/parts/*.kt"
+      ],
+      "usage": [
+        "Android/phone/src/main/java/**/*.kt"
+      ],
+      "usage_exclude": [
+        "Debug"
+      ]
+    },
+    "desktop": {
+      "label": "Windows and Linux",
+      "parts": [
+        "crates/swiftly-ui/src/*.rs"
+      ],
+      "usage": [
+        "crates/swiftly-desktop/src/**/*.rs"
+      ],
+      "usage_exclude": [
+        "demo",
+        "headless"
+      ],
+      "short": {
+        "desktop/": "crates/swiftly-desktop/src/",
+        "ui/": "crates/swiftly-ui/src/"
+      },
+      "private_note": "private to its file"
+    },
+    "androidtv": {
+      "label": "Android TV",
+      "tv": true,
+      "parts": [
+        "Android/phone/src/main/java/de/paulherter/swiftly/tv/TvStyle.kt",
+        "Android/phone/src/main/java/de/paulherter/swiftly/tv/TvShared.kt"
+      ],
+      "usage": [
+        "Android/phone/src/main/java/de/paulherter/swiftly/tv/*.kt"
+      ]
+    }
+  },
+  "groups": [
+    {
+      "id": "buttons",
+      "name": "Buttons, chips and badges"
+    },
+    {
+      "id": "rows",
+      "name": "Rows and settings"
+    },
+    {
+      "id": "tiles",
+      "name": "Tiles and rails"
+    },
+    {
+      "id": "navigation",
+      "name": "Navigation"
+    },
+    {
+      "id": "menus",
+      "name": "Menus"
+    },
+    {
+      "id": "sheets",
+      "name": "Sheets and dialogs"
+    },
+    {
+      "id": "states",
+      "name": "States: loading, empty, error, messages"
+    },
+    {
+      "id": "input",
+      "name": "Input"
+    },
+    {
+      "id": "headers",
+      "name": "Page headers and text"
+    },
+    {
+      "id": "player",
+      "name": "Player"
+    },
+    {
+      "id": "motion",
+      "name": "Motion and transitions"
+    },
+    {
+      "id": "surfaces",
+      "name": "Surfaces and backgrounds"
+    },
+    {
+      "id": "support",
+      "name": "Support and looks"
+    },
+    {
+      "id": "signin",
+      "name": "Sign-in"
+    }
+  ],
+  "common_types": [
+    "SwiftlyDevice",
+    "Edge"
+  ],
+  "forbid": [
+    "[äöüÄÖÜß„“]",
+    "/Users/",
+    "https?://",
+    "\\b(Wer|Staffel|Folgen|Abspielen|Einstellungen|Untertitel|Merken|Gesehen|Laden|Mehr)\\b"
+  ],
+  "signature_limit": 420,
+  "internal": {
+    "apple": {
+      "TouchTrace.swift": "Diagnostics.",
+      "GestureRescue.swift": "Gesture handling between the menu and the system.",
+      "ScrollBars.swift": "Keeps scroll bars away, on a Mac with a mouse too.",
+      "ScrollTap.swift": "Keeps a scroll from counting as a tap.",
+      "VeilGate.swift": "Decides when a veil has to be drawn.",
+      "PartsDevice.swift": "The device kind that components read.",
+      "PartSpacing.swift": "Fixed distances between components."
+    },
+    "android": {
+      "VeilGate.kt": "Decides when a veil has to be drawn.",
+      "PartsDevice.kt": "The device kind that components read.",
+      "RubberBand.kt": "Scroll physics.",
+      "GridGlide.kt": "Scrolls a grid to a place.",
+      "Gradients.kt": "Drawing helper.",
+      "PictureFade.kt": "Fades a picture in once it has loaded.",
+      "LaunchGround.kt": "The ground behind the profile picker."
+    }
+  },
+  "components": [
+    {
+      "id": "button",
+      "name": "Button",
+      "group": "buttons",
+      "needs": ["a button with a title, an icon or both", "the main action of a page"],
+      "note": "One white main button per page. Everything beside it is `secondary` or `quiet`.",
+      "apple": ["SwiftlyButton", "SwiftlyButtonStyle", "SwiftlyButtonStyle.horizontalPadding", "tv"],
+      "android": ["SwiftlyButton", "SwiftlyButtonSurface", "SwiftlyPlayGlyph", "swiftlyShareCap"],
+      "desktop": ["desktop/forms.rs::button"],
+      "androidtv": ["TvButton"],
+      "tv": "Apple TV uses the same style; focus turns it white with dark text."
+    },
+    {
+      "id": "action-row",
+      "name": "Action row",
+      "group": "buttons",
+      "needs": ["the small actions under the play button (watchlist, watched, download, more)"],
+      "purpose": "The row of equally wide icon buttons under the play button of a title page. Each field has an icon, a word and a selected state.",
+      "apple": ["SwiftlyTitleActionRow", "SwiftlyActionRow"],
+      "android": ["SwiftlyTitleActionRow", "SwiftlyActionRow"],
+      "desktop": ["desktop/detail_screen.rs::action_rail"]
+    },
+    {
+      "id": "glass-text-button",
+      "name": "Glass text button",
+      "group": "buttons",
+      "needs": ["a quiet text-only action on top of a picture"],
+      "purpose": "A text-only glass pill, 40 high, for a quiet action on a picture.",
+      "apple": ["SwiftlyGlassTextButton"],
+      "android": ["SwiftlyGlassTextButton"]
+    },
+    {
+      "id": "close-button",
+      "name": "Close button",
+      "group": "buttons",
+      "needs": ["an X that closes a player or a full-screen layer"],
+      "purpose": "The one close button: an X on a round glass control.",
+      "note": "On Windows and Linux `glass_disc` draws the X with `close = true` and the way back with `close = false`.",
+      "apple": ["SwiftlyCloseButton"],
+      "android": ["SwiftlyCloseButton"],
+      "desktop": ["desktop/forms.rs::glass_disc", "ui/window_rows.rs::close_disc"]
+    },
+    {
+      "id": "press-feedback",
+      "name": "Press feedback",
+      "group": "buttons",
+      "needs": ["to make my own row, text or picture react to a press"],
+      "apple": ["SwiftlyWashPressStyle", "swiftlyWash", "SwiftlyDimPressStyle", "mac", "SwiftlyBareButtonStyle", "bare"],
+      "android": ["swiftlyWashPress", "swiftlyWashFeedback", "swiftlyDimPress", "swiftlyPressFeedback"],
+      "desktop": ["desktop/forms.rs::row_wash", "desktop/forms.rs::tappable_kb"]
+    },
+    {
+      "id": "small-row-button",
+      "name": "Small button in a settings row",
+      "group": "buttons",
+      "needs": ["a small button at the end of a settings row or in a settings group"],
+      "purpose": "The small button of the settings window: at the end of a row, several beside each other, or alone.",
+      "apple": ["SwiftlyRowButton", "SwiftlyRowButtons", "SwiftlyRowButtonLabel", "SwiftlyWindowButtonStyle"],
+      "desktop": ["ui/window_rows.rs::button", "ui/window_rows.rs::buttons", "desktop/forms.rs::add_row"]
+    },
+    {
+      "id": "chip",
+      "name": "Chip",
+      "group": "buttons",
+      "needs": ["to filter a list by a few choices", "to show a value that opens a choice"],
+      "apple": ["SwiftlyChip", "SwiftlyChipStyle", "tvChip", "SwiftlyChipCount"],
+      "android": ["SwiftlyChip", "SwiftlyChipFace", "SwiftlyChipCount"],
+      "desktop": ["desktop/browse.rs::pad_chip", "desktop/browse.rs::pad_chip_face", "desktop/browse.rs::popup_chip", "desktop/browse.rs::count_mark"],
+      "androidtv": ["TvChip"],
+      "tv": "Apple TV: `.buttonStyle(.tvChip(selected:))`."
+    },
+    {
+      "id": "tv-capsule",
+      "name": "Television chip that opens a panel",
+      "group": "buttons",
+      "needs": ["a chip on a television that opens a panel or shows a value"],
+      "apple": ["SwiftlyCapsuleTV", "tvCapsule", "SwiftlyChipDividerTV"],
+      "android": ["SwiftlyCapsuleTV", "SwiftlyChipDividerTV"],
+      "androidtv": ["TvCapsule"],
+      "tv": "Only for television.",
+      "none": {"desktop": "Television only"}
+    },
+    {
+      "id": "badge",
+      "name": "Badge",
+      "group": "buttons",
+      "needs": ["a small label that cannot be pressed (a format, an age rating, a count)"],
+      "purpose": "A static label: tinted, quiet, a counter, on glass or a brand plate. It says one thing and is never a button.",
+      "apple": ["SwiftlyBadge", "SwiftlyBadgeLabel"],
+      "android": ["SwiftlyBadge", "SwiftlyBadgeLabel"],
+      "desktop": ["desktop/detail_screen.rs::mark", "desktop/load_panel.rs::pick_badge"]
+    },
+    {
+      "id": "badge-button-tv",
+      "name": "Television badge button",
+      "group": "buttons",
+      "needs": ["a badge on a television that can be focused and pressed"],
+      "apple": ["SwiftlyBadgeButtonTV", "tvBadge"],
+      "android": ["SwiftlyBadgeButtonTV"],
+      "tv": "Only for television.",
+      "none": {"desktop": "Television only"}
+    },
+    {
+      "id": "row",
+      "name": "Row",
+      "group": "rows",
+      "needs": ["a settings row", "a row that opens a page, runs an action, toggles or shows a value", "a song, album or person in a list"],
+      "purpose": "One row of a list or a settings group: icon, title, optional second line and what stands at its end. The mode decides what the end shows and what a press does.",
+      "note": "Put rows into a settings group; the group draws the card and the hairlines. On Windows and Linux call the functions in `forms.rs`: in the settings window they draw through `window_rows.rs`.",
+      "apple": ["SwiftlyRow", "SwiftlyRowPressStyle", "SwiftlyRowTVStyle"],
+      "android": ["SwiftlyRow"],
+      "desktop": ["desktop/forms.rs::row_kb", "desktop/forms.rs::row", "desktop/forms.rs::row_ex", "desktop/forms.rs::row_kb_ex", "desktop/forms.rs::row_warning", "desktop/forms.rs::entry_row", "ui/window_rows.rs::row", "ui/window_rows.rs::person_row", "ui/window_rows.rs::slider", "ui/window_rows.rs::handle"],
+      "androidtv": ["TvSettingsRow"],
+      "tv": "`SwiftlyRow` draws the television look itself."
+    },
+    {
+      "id": "setting-group",
+      "name": "Settings group",
+      "group": "rows",
+      "needs": ["a card with settings rows", "a heading above a few rows"],
+      "apple": ["SwiftlySettingGroup", "swiftlyRowsBelow"],
+      "android": ["SwiftlySettingGroup"],
+      "desktop": ["desktop/forms.rs::setting_group", "desktop/forms.rs::setting_group_at", "desktop/forms.rs::setting_group_foot", "desktop/forms.rs::setting_group_card", "desktop/forms.rs::card_view_mac", "ui/window_rows.rs::group", "ui/window_rows.rs::card"]
+    },
+    {
+      "id": "switch",
+      "name": "Switch",
+      "group": "rows",
+      "needs": ["an on/off switch"],
+      "purpose": "The on/off switch. In a settings row use the row's toggle mode, which contains it.",
+      "apple": ["SwiftlySwitch", "SwiftlySwitchGlyph"],
+      "android": ["SwiftlySwitch", "SwiftlySwitchGlyph"],
+      "desktop": ["ui/window_rows.rs::switch", "desktop/forms.rs::toggle_switch_mac"],
+      "tv": "The row is the button; it shows `SwiftlySwitchGlyph`."
+    },
+    {
+      "id": "segmented",
+      "name": "Segmented control",
+      "group": "rows",
+      "needs": ["a choice between two to four short options, all visible"],
+      "apple": ["SwiftlySegmented"],
+      "android": ["SwiftlySegmented"],
+      "desktop": ["desktop/settings_pages.rs::segments"]
+    },
+    {
+      "id": "row-menu",
+      "name": "Choice menu of a settings row",
+      "group": "rows",
+      "needs": ["a settings row that opens a short list of values in place"],
+      "purpose": "Draws the open value menu of a settings row above the page.",
+      "apple": ["swiftlyRowMenuHost"],
+      "desktop": ["ui/window_rows.rs::menu", "ui/window_rows.rs::menu_button"],
+      "tv": "Open a page with choice rows instead."
+    },
+    {
+      "id": "tv-pick-row",
+      "name": "Television pick row",
+      "group": "rows",
+      "needs": ["a selectable row with my own label on a television"],
+      "apple": ["SwiftlyPlainRowTV", "tvRow"],
+      "androidtv": ["TvRow"],
+      "tv": "Only for television.",
+      "none": {"android": "Television only", "desktop": "Television only"}
+    },
+    {
+      "id": "hairline",
+      "name": "Hairline",
+      "group": "rows",
+      "needs": ["a separating line between rows"],
+      "note": "Settings groups draw their own lines; use this only for a list that you lay out yourself.",
+      "apple": ["SwiftlyHairline", "SwiftlySheetLine"],
+      "android": ["SwiftlySheetLine"],
+      "desktop": ["desktop/forms.rs::sheet_line", "desktop/forms.rs::separator_line_mac", "desktop/forms.rs::separator_line_at"]
+    },
+    {
+      "id": "settings-sidebar",
+      "name": "Settings sidebar",
+      "group": "rows",
+      "needs": ["the list of areas at the left of a settings window"],
+      "apple": ["SwiftlyWindowSidebar"],
+      "desktop": ["ui/window_rows.rs::sidebar"],
+      "tv": "Not used on television."
+    },
+    {
+      "id": "download-row",
+      "name": "Download row",
+      "group": "rows",
+      "needs": ["a row for a running or finished download"],
+      "apple": ["SwiftlyDownloadRow"],
+      "android": ["SwiftlyDownloadRow"],
+      "desktop": ["desktop/downloads_screen.rs::line"]
+    },
+    {
+      "id": "poster-row",
+      "name": "Poster row",
+      "group": "rows",
+      "needs": ["a list row with a small poster and a few lines of text"],
+      "apple": ["SwiftlyPosterRow"],
+      "android": ["SwiftlyPosterRow"],
+      "desktop": ["desktop/pages_screen/seerr_views.rs::poster_row"]
+    },
+    {
+      "id": "library-row",
+      "name": "Library row",
+      "group": "rows",
+      "needs": ["a compact row with a small cover for a sidebar"],
+      "purpose": "A compact sidebar row: a small cover, one line of title and one quiet line below it.",
+      "apple": ["SwiftlyLibraryRow"],
+      "android": ["SwiftlyLibraryRow"]
+    },
+    {
+      "id": "facts",
+      "name": "Facts",
+      "group": "rows",
+      "needs": ["technical facts about a file: label left, value right, or short facts in one line"],
+      "apple": ["SwiftlyFactRow", "SwiftlyFactsLine"],
+      "android": ["SwiftlyFactRow", "SwiftlyFactsLine"],
+      "desktop": ["desktop/detail_screen.rs::file_excerpt"]
+    },
+    {
+      "id": "tile",
+      "name": "Tile",
+      "group": "tiles",
+      "needs": ["a poster, landscape picture, cover, person or channel in a row or grid"],
+      "purpose": "The one tile: picture, progress, mark and caption in every shape, size and state.",
+      "apple": ["SwiftlyTile", "SwiftlyTileButtonStyle", "SwiftlyTileCaption"],
+      "android": ["SwiftlyTile", "SwiftlyTileCaption", "SwiftlyTileCaptionPlaceholder", "SwiftlyTileBreathe"],
+      "desktop": ["desktop/browse.rs::grid_tile", "desktop/browse.rs::tile_body", "desktop/detail_screen.rs::poster_tile", "desktop/detail_screen.rs::person_tile"],
+      "androidtv": ["TvTile"],
+      "tv": "The `tv` size brings focus growth and the caption distance."
+    },
+    {
+      "id": "tile-badge",
+      "name": "Tile badge",
+      "group": "tiles",
+      "needs": ["a check mark or a short word on the corner of a tile"],
+      "purpose": "The plate at the top right of a tile: white on a dark plate, 22 high. A normal tile takes a badge value and draws it itself.",
+      "apple": ["SwiftlyTileBadgePlate"],
+      "android": ["SwiftlyTileBadgePlate", "SwiftlyTileBadgeView", "SwiftlyTileBadgeWord", "TileCheckmark"],
+      "desktop": ["desktop/browse.rs::tile_mark", "desktop/browse.rs::tile_mark_of", "desktop/pages_screen/seerr_views.rs::seerr_badge_plate"],
+      "androidtv": ["TvTileBadge"]
+    },
+    {
+      "id": "rail-header",
+      "name": "Rail header",
+      "group": "tiles",
+      "needs": ["a heading above a horizontal row of tiles"],
+      "apple": ["SwiftlyRailHeader"],
+      "android": ["SwiftlyRailHeader"],
+      "desktop": ["desktop/detail_screen.rs::rail_title"],
+      "androidtv": ["TvRailsTitle"]
+    },
+    {
+      "id": "genre-tile",
+      "name": "Genre tile",
+      "group": "tiles",
+      "needs": ["a low, wide tile with a word on a soft picture"],
+      "purpose": "A low, wide tile: the picture is blurred flat under a dark veil and only gives the color, the word stands on it.",
+      "apple": ["SwiftlyGenreTile"],
+      "android": ["SwiftlyGenreTile", "SwiftlyGenreCard"]
+    },
+    {
+      "id": "tv-focus-look",
+      "name": "Television focus look",
+      "group": "tiles",
+      "needs": ["a picture that is not a tile to react to focus like one"],
+      "purpose": "Gives any focusable picture the focus look of a tile.",
+      "apple": ["SwiftlyTVFocusLook"],
+      "androidtv": ["FocusArea", "tvFocusLight"],
+      "tv": "Only for television.",
+      "none": {"android": "Television only", "desktop": "Television only"}
+    },
+    {
+      "id": "avatar",
+      "name": "Avatar",
+      "group": "tiles",
+      "needs": ["the round picture of a person or an account"],
+      "apple": ["SwiftlyAvatar"],
+      "android": ["SwiftlyAvatar"],
+      "desktop": ["desktop/hub.rs::avatar_node"]
+    },
+    {
+      "id": "flow-layout",
+      "name": "Flow layout",
+      "group": "tiles",
+      "needs": ["items that wrap onto the next line"],
+      "apple": ["SwiftlyFlowLayout"],
+      "android": ["SwiftlyFlowLayout", "SwiftlyViewThatFits"]
+    },
+    {
+      "id": "playing-bars",
+      "name": "Playing bars",
+      "group": "tiles",
+      "needs": ["a small moving mark beside the song that plays"],
+      "purpose": "Moving bars beside the song that plays. They rest while it is paused and with reduced motion.",
+      "apple": ["SwiftlyPlayingBars"]
+    },
+    {
+      "id": "tab-bar",
+      "name": "Tab bar and sidebar",
+      "group": "navigation",
+      "needs": ["the main navigation of the app"],
+      "purpose": "The main navigation in every form: bar at the bottom, narrow rail, list or sidebar. The mode follows the window width.",
+      "apple": ["SwiftlyTabBar", "SwiftlyTabRowStyle", "SwiftlyTabHeading"],
+      "android": ["SwiftlyTabBar", "SwiftlyTabHeading"],
+      "desktop": ["desktop/home.rs::sidebar"],
+      "tv": "Television has its own bar, see \"Television top bar\"."
+    },
+    {
+      "id": "tv-top-bar",
+      "name": "Television top bar",
+      "group": "navigation",
+      "needs": ["the main navigation on a television"],
+      "apple": ["swiftlyTVBar", "SwiftlyTopTabTV", "tvTopTab"],
+      "android": ["swiftlyTvBar", "SwiftlyTopTabTV"],
+      "tv": "Only for television.",
+      "none": {"desktop": "Television only"}
+    },
+    {
+      "id": "page-tabs",
+      "name": "Page tabs",
+      "group": "navigation",
+      "needs": ["to switch between parts of one page"],
+      "purpose": "A row of words with a white line under the open one; the line glides to the chosen word.",
+      "apple": ["SwiftlyPageTabs", "SwiftlyTVTabStyle"],
+      "android": ["SwiftlyPageTabs"],
+      "desktop": ["desktop/forms.rs::page_tabs", "desktop/forms.rs::tab_line"],
+      "tv": "Apple TV: `SwiftlyTVTabStyle` around each word."
+    },
+    {
+      "id": "back-button",
+      "name": "Back button",
+      "group": "navigation",
+      "needs": ["the way back on a page"],
+      "apple": ["SwiftlyBackButton"],
+      "android": ["SwiftlyBackButton", "SwiftlyHeaderGlyph"],
+      "desktop": ["desktop/forms.rs::glass_disc", "desktop/forms.rs::back_arrow", "desktop/forms.rs::header_glyph"],
+      "tv": "No button: the remote's back key."
+    },
+    {
+      "id": "share-button",
+      "name": "Share button",
+      "group": "navigation",
+      "needs": ["to share a link from a page header"],
+      "purpose": "The share action at the right of a page header, the twin of the back button. It hands a link to the system share sheet.",
+      "apple": ["SwiftlyShareButton"],
+      "android": ["SwiftlyShareButton"],
+      "desktop": ["desktop/desk.rs::round_control"],
+      "tv": "Not used on television."
+    },
+    {
+      "id": "top-row",
+      "name": "Top row with search",
+      "group": "navigation",
+      "needs": ["the row at the top of a wide window: back, search field, profile"],
+      "purpose": "The top row of a wide window. It keeps the way back, the search field and the round buttons in one place on every page.",
+      "apple": ["SwiftlyTopSearch", "SwiftlyTopBackRest", "swiftlyTopDisc"],
+      "android": ["SwiftlyTopBackRest"],
+      "desktop": ["desktop/desk.rs::TopRow"],
+      "tv": "Not used on television."
+    },
+    {
+      "id": "account-switcher",
+      "name": "Account switcher",
+      "group": "navigation",
+      "needs": ["to choose another person or server"],
+      "purpose": "Switches between people and servers: a full page, a list, a row or the stage at the start.",
+      "apple": ["SwiftlySwitcher"],
+      "android": ["SwiftlySwitcher"],
+      "desktop": ["ui/profile_menu.rs::menu", "desktop/profile_menu.rs::ProfileMenu"]
+    },
+    {
+      "id": "who-watches",
+      "name": "Profile picker at launch",
+      "group": "navigation",
+      "needs": ["the page that asks who is watching"],
+      "purpose": "The full-screen profile picker shown before the home page.",
+      "apple": ["apple/WhoWatchesCover.swift::WhoWatchesCover"],
+      "android": ["SwiftlyWhoWatchesStage", "SwiftlyWhoWatchesCover", "SwiftlyLaunchLayer"],
+      "desktop": ["desktop/who_cover.rs::WhoCover"]
+    },
+    {
+      "id": "escape-layer",
+      "name": "Escape layer",
+      "group": "navigation",
+      "needs": ["my own layer to close with the Escape key"],
+      "purpose": "Registers a layer that Escape can close, topmost first, for as long as it is on screen.",
+      "apple": ["swiftlyEscapeLayer"],
+      "tv": "The remote's back key.",
+      "none": {"android": "`BackHandler`", "desktop": "The screen handles the key"}
+    },
+    {
+      "id": "press-menu",
+      "name": "Press menu",
+      "group": "menus",
+      "needs": ["a menu on a long press or right click of a tile or row"],
+      "purpose": "The menu of a tile or row: long press on touch, right click with a mouse.",
+      "apple": ["swiftlyContextMenu", "swiftlyPressMenu"],
+      "android": ["swiftlyPressMenu", "swiftlyContextMenu"],
+      "desktop": ["desktop/tile_menu.rs::pop_items", "ui/popover.rs::MenuController"],
+      "tv": "Hold the select button."
+    },
+    {
+      "id": "popup-menu",
+      "name": "Pop-up menu",
+      "group": "menus",
+      "needs": ["a short pick list that opens from a button"],
+      "purpose": "A short pick list that opens from its label.",
+      "apple": ["SwiftlyPopupMenu", "SwiftlySystemMenu"],
+      "android": ["SwiftlyPopupMenu"],
+      "desktop": ["ui/popover.rs::MenuController", "desktop/load_panel.rs::pick_box"]
+    },
+    {
+      "id": "action-list",
+      "name": "Action list and confirmation",
+      "group": "menus",
+      "needs": ["to ask \"are you sure?\"", "a short list of actions with Cancel"],
+      "purpose": "A question with a few actions and Cancel, drawn the way each system does it. Use it before anything that cannot be undone.",
+      "apple": ["swiftlyActionList", "swiftlyDialogHost"],
+      "android": ["SwiftlyActionListMenu"],
+      "desktop": ["desktop/load_panel.rs::ask_box", "desktop/load_panel.rs::ask_box_in_profile"]
+    },
+    {
+      "id": "menu-box",
+      "name": "Menu box",
+      "group": "menus",
+      "needs": ["a menu with several levels over the player"],
+      "purpose": "The menu surface with one or more levels, drawn from data. Closes on a click outside, Escape or back.",
+      "apple": ["SwiftlyMenuPresenter", "SwiftlyMenuBox", "SwiftlyMenuLevelView", "SwiftlyMenuPanel", "SwiftlyMenuTVButton", "SwiftlyMenuEntry"],
+      "android": ["SwiftlyMenuPresenter", "SwiftlyMenuBox", "SwiftlyMenuLevel", "SwiftlyMenuLevelView", "SwiftlyMenuHost", "swiftlyMenuKeys"],
+      "desktop": ["desktop/player_screen.rs::pm_overlay", "ui/popover.rs::panel_node"],
+      "androidtv": ["TvMenuRow", "tvMenuGlass"],
+      "tv": "Apple TV: `SwiftlyMenuPanel` with 72 pt rows."
+    },
+    {
+      "id": "sheet",
+      "name": "Sheet",
+      "group": "sheets",
+      "needs": ["a card from the bottom with choices, actions or details"],
+      "purpose": "The app's sheet: a card from below on touch, a box at the pointer in a desktop window, a panel on a television. It holds a selection, a list of actions or content of your own.",
+      "apple": ["swiftlySheet", "SwiftlySheet", "SwiftlySelectionList", "SwiftlyActionList", "SwiftlySheetTitle", "SwiftlySheetCancel", "SwiftlySheetEnd", "swiftlySheetListFade"],
+      "android": ["SwiftlySheetCarrier", "SwiftlySheet", "SwiftlySelectionList", "SwiftlyActionList", "SwiftlySheetTitle", "SwiftlySheetCancel", "swiftlySheetListFade"],
+      "desktop": ["desktop/load_panel.rs::ClickSheet", "desktop/load_panel.rs::choice_sheet", "desktop/load_panel.rs::action_sheet", "desktop/load_panel.rs::sheet_title"]
+    },
+    {
+      "id": "system-sheet",
+      "name": "System sheet and cover",
+      "group": "sheets",
+      "needs": ["to open a whole page in the system's own sheet or cover"],
+      "purpose": "Opens a whole page in the sheet or full-screen cover of the Apple systems.",
+      "apple": ["swiftlySystemSheet", "swiftlySystemCover"],
+      "none": {"android": "A page on the stack", "desktop": "A page on the stack"}
+    },
+    {
+      "id": "ask-dialog",
+      "name": "Sign-in question",
+      "group": "sheets",
+      "needs": ["a question with two equal answers during sign-in"],
+      "purpose": "A dialog over the dimmed sign-in page with two equal buttons, for example before connecting without encryption.",
+      "apple": ["SwiftlyAskDialog"],
+      "android": ["SwiftlyAskDialog"],
+      "desktop": ["desktop/login_flow.rs::ask"]
+    },
+    {
+      "id": "status-page",
+      "name": "Status page",
+      "group": "states",
+      "needs": ["an empty list", "an error with a way to try again", "the offline state"],
+      "purpose": "What a page, a section or a card shows when it has no content: empty, error, offline or loading, with at most one main action.",
+      "apple": ["SwiftlyStatusPage"],
+      "android": ["SwiftlyStatusPage"],
+      "desktop": ["desktop/home.rs::status_page_mac", "desktop/home.rs::status_page_mac_switch", "desktop/home.rs::status_page_with_quiet", "desktop/home.rs::status_page_secondary", "desktop/home.rs::status_line", "desktop/home.rs::status_inline", "desktop/home.rs::empty_state"]
+    },
+    {
+      "id": "skeleton",
+      "name": "Skeleton",
+      "group": "states",
+      "needs": ["a placeholder while content loads"],
+      "purpose": "A breathing surface in the exact shape of the content that comes next, so nothing moves when it arrives.",
+      "apple": ["SwiftlySkeleton", "SwiftlySkeletonBar", "SwiftlySkeletonRows", "SwiftlySkeletonPoster", "SwiftlySkeletonPosterGrid", "SwiftlySkeletonPosterRail", "SwiftlySkeletonStack", "SwiftlySkeletonGrid"],
+      "android": ["SwiftlySkeleton", "SwiftlySkeletonBar", "SwiftlySkeletonRows", "SwiftlySkeletonPoster", "SwiftlySkeletonPosterGrid", "SwiftlySkeletonPosterRail", "SwiftlySkeletonStack", "SwiftlySkeletonGrid", "swiftlyBreathing"],
+      "desktop": ["desktop/home.rs::bone", "desktop/browse.rs::grid_placeholder", "desktop/live_page.rs::loading_grid"]
+    },
+    {
+      "id": "spinner",
+      "name": "Spinner",
+      "group": "states",
+      "needs": ["a loading ring for a short wait of unknown length"],
+      "apple": ["SwiftlySpinner"],
+      "android": ["SwiftlySpinner"],
+      "desktop": ["ui/components.rs::turning_ring", "desktop/server_admin_pages.rs::spinner"]
+    },
+    {
+      "id": "progress",
+      "name": "Progress bar",
+      "group": "states",
+      "needs": ["to show how far something is"],
+      "purpose": "A thin progress bar: the filled part in the accent color, the rest as the track.",
+      "apple": ["SwiftlyProgress"],
+      "android": ["SwiftlyProgress", "swiftlyCuttable", "swiftlyGap"],
+      "desktop": ["desktop/downloads_widgets.rs::bar", "desktop/home.rs::tile_progress"]
+    },
+    {
+      "id": "toast",
+      "name": "Toast",
+      "group": "states",
+      "needs": ["a short message that goes away by itself"],
+      "purpose": "A short message in a capsule that leaves by itself. It may carry one action.",
+      "note": "On Windows and Linux it cannot carry an action yet.",
+      "apple": ["SwiftlyToast"],
+      "android": ["SwiftlyToast"],
+      "desktop": ["ui/components.rs::toast", "ui/components.rs::toast_layer"],
+      "androidtv": ["TvHintStrip"]
+    },
+    {
+      "id": "notice",
+      "name": "Notice",
+      "group": "states",
+      "needs": ["a message that stays inside the page until it is dealt with"],
+      "purpose": "A message inside the page: a card with an optional picture and action, or one quiet line.",
+      "note": "On Windows and Linux only the arrival card exists. The quiet line is not shared yet.",
+      "apple": ["SwiftlyNotice"],
+      "android": ["SwiftlyNoticeCard", "SwiftlyNoticeLine"],
+      "desktop": ["desktop/pages_screen/seerr_views.rs::mac_arrival_card"]
+    },
+    {
+      "id": "refreshable",
+      "name": "Pull to refresh",
+      "group": "states",
+      "needs": ["a page that reloads when it is pulled down"],
+      "purpose": "A scroll view whose page reloads when it is pulled down.",
+      "android": ["SwiftlyRefreshable"],
+      "none": {"apple": "`.refreshable`", "desktop": "Not needed"}
+    },
+    {
+      "id": "field",
+      "name": "Text field",
+      "group": "input",
+      "needs": ["a text or password field"],
+      "apple": ["SwiftlyField", "SwiftlyFieldIconStyle"],
+      "android": ["SwiftlyField", "SwiftlyFieldIconButton"],
+      "desktop": ["desktop/forms.rs::input", "desktop/forms.rs::input_ex"],
+      "androidtv": ["TvField", "remoteBarField"],
+      "tv": "Apple TV uses the system field and keyboard."
+    },
+    {
+      "id": "search-field",
+      "name": "Search field",
+      "group": "input",
+      "needs": ["a search field"],
+      "apple": ["SwiftlySearchField"],
+      "android": ["SwiftlySearchField"],
+      "desktop": ["desktop/browse.rs::search_field_mac", "desktop/browse.rs::search_field"]
+    },
+    {
+      "id": "code",
+      "name": "Code and PIN cells",
+      "group": "input",
+      "needs": ["to show a sign-in code", "to type a PIN"],
+      "purpose": "A code in single cells that is easy to read off a screen, and the cells of a PIN.",
+      "apple": ["SwiftlyCode", "SwiftlyPinCells"],
+      "android": ["SwiftlyCode", "SwiftlyPinCells"],
+      "desktop": ["desktop/login_flow.rs::code_cells"]
+    },
+    {
+      "id": "page-header",
+      "name": "Page header",
+      "group": "headers",
+      "needs": ["the title and buttons at the top of a page"],
+      "purpose": "The header of a page: title line, buttons at both ends, optional rows below, and the veil that appears when content scrolls under it.",
+      "apple": ["SwiftlyPageHeader", "SwiftlyHeaderTitle", "SwiftlyHeaderCompactLabel", "SwiftlyHeaderGlass"],
+      "android": ["SwiftlyPageHeader", "SwiftlyHeaderTitle", "SwiftlyHeaderCompactLabel", "SwiftlyHeaderGlass"],
+      "desktop": ["desktop/forms.rs::subpage_title", "desktop/forms.rs::page_title", "desktop/browse.rs::heading", "desktop/home.rs::root_veil"],
+      "tv": "Television pages use a plain title below the top bar."
+    },
+    {
+      "id": "type",
+      "name": "Text styles",
+      "group": "headers",
+      "needs": ["to set text in the app's typeface and sizes"],
+      "purpose": "Text in a type token: size, weight, line height and tracking together. Never set a raw font size.",
+      "apple": ["partText", "partFont", "partDrawnText", "swiftlyFixedHeightType"],
+      "android": ["partText", "partFont", "partDrawnText", "SwiftlyFixedHeightType", "SwiftlyTextScales", "SwiftlyPartsTheme"],
+      "desktop": ["desktop/home.rs::text_onest", "desktop/home.rs::text", "desktop/home.rs::tabular_text"]
+    },
+    {
+      "id": "player-transport",
+      "name": "Transport buttons",
+      "group": "player",
+      "needs": ["back, play or pause, forward"],
+      "purpose": "Skip back, play or pause, skip forward, in the middle of the picture.",
+      "apple": ["SwiftlyPlayerTransport", "SwiftlyPlayerTransportButton"],
+      "android": ["SwiftlyPlayerTransport", "SwiftlyPlayerTransportButton"],
+      "desktop": ["desktop/player_screen.rs::center"]
+    },
+    {
+      "id": "player-time-row",
+      "name": "Time row and scrubber",
+      "group": "player",
+      "needs": ["the seek bar with times and preview"],
+      "apple": ["SwiftlyPlayerTimeRow", "SwiftlyPlayerScrubber", "SwiftlyPlayerPreviewBox", "SwiftlyTimeSlider"],
+      "android": ["SwiftlyPlayerTimeRow", "SwiftlyPlayerScrubber", "SwiftlyPlayerTimeText", "SwiftlyPlayerPreviewBox", "SwiftlyTimeSlider"],
+      "desktop": ["desktop/player_screen.rs::time_slider", "desktop/player_screen.rs::preview_box", "desktop/player_screen.rs::row_time"]
+    },
+    {
+      "id": "player-live-row",
+      "name": "Live time row",
+      "group": "player",
+      "needs": ["the time row of a live channel"],
+      "apple": ["SwiftlyPlayerLiveRow"],
+      "android": ["SwiftlyLiveTimeRow"],
+      "desktop": ["desktop/player_screen.rs::live_row"]
+    },
+    {
+      "id": "player-rail",
+      "name": "Player button capsule",
+      "group": "player",
+      "needs": ["the glass capsule with episodes, subtitles and settings"],
+      "apple": ["SwiftlyPlayerRail", "SwiftlyPlayerCapsule", "SwiftlyPlayerGlyphButton", "SwiftlyPlayerCloseButton"],
+      "android": ["SwiftlyPlayerRail", "SwiftlyPlayerGlyphButton", "SwiftlyPlayerCloseButton"],
+      "desktop": ["desktop/player_screen.rs::bar_capsule", "desktop/player_screen.rs::capsule_half", "desktop/player_screen.rs::bar_x"]
+    },
+    {
+      "id": "player-pill",
+      "name": "Player circle and pill",
+      "group": "player",
+      "needs": ["a round or pill-shaped glass control over the picture"],
+      "purpose": "The glass controls of the player: a circle with a symbol, or a pill with a symbol and its name.",
+      "apple": ["SwiftlyPlayerPill", "SwiftlyPlayerCircle", "SwiftlyPlayerMenuDisc"],
+      "android": ["SwiftlyPlayerPill", "SwiftlyPlayerCircle"],
+      "desktop": ["desktop/player_screen.rs::glass_pill", "desktop/player_screen.rs::glass_circle", "desktop/forms.rs::glass_glyph"]
+    },
+    {
+      "id": "player-skip",
+      "name": "Skip pill",
+      "group": "player",
+      "needs": ["to skip an intro or a recap"],
+      "purpose": "A glass pill that skips an intro or a recap.",
+      "apple": ["SwiftlyPlayerSkipPill"],
+      "android": ["SwiftlyPlayerSkipPill"],
+      "desktop": ["desktop/player_offer.rs::pill", "desktop/skip_fill.rs::SkipFill"]
+    },
+    {
+      "id": "player-next",
+      "name": "Next episode card",
+      "group": "player",
+      "needs": ["to offer the next episode at the end"],
+      "purpose": "The card that offers the next episode while the current one ends.",
+      "apple": ["SwiftlyPlayerNextCard"],
+      "android": ["SwiftlyPlayerNextCard"],
+      "desktop": ["desktop/player_next_card.rs::card", "desktop/player_card.rs::CardMotion"]
+    },
+    {
+      "id": "player-full-menu",
+      "name": "Full-screen player menu",
+      "group": "player",
+      "needs": ["a full-screen menu over the running picture"],
+      "purpose": "The player's full-screen menu: glass from edge to edge, a header row with title and close button, the content below.",
+      "apple": ["SwiftlyPlayerFullMenu", "SwiftlyPlayerSheetClose"],
+      "android": ["SwiftlyPlayerFullMenu", "SwiftlyPlayerSheetClose", "SwiftlySheetLayoutView", "RunPlayerBackdrop", "SwiftlyPlayerGlassBackdrop"],
+      "desktop": ["desktop/player_screen.rs::sheet_over"]
+    },
+    {
+      "id": "player-menu-row",
+      "name": "Player menu row",
+      "group": "player",
+      "needs": ["a row in a player menu (a track, a speed, a setting)"],
+      "purpose": "A row of the player's menus: a setting with its value, a choice with a check mark, or a quiet action.",
+      "apple": ["SwiftlyPlayerSheetListRow", "SwiftlyPlayerPickRow"],
+      "android": ["SwiftlyPlayerPickRow"],
+      "desktop": ["desktop/player_sheet_content.rs::row"]
+    },
+    {
+      "id": "player-strip",
+      "name": "Player strip",
+      "group": "player",
+      "needs": ["a strip of episodes or chapters in a player menu"],
+      "purpose": "A sideways strip of landscape tiles in a player menu, with the header pieces that belong to it: tabs and a drop-down word.",
+      "apple": ["SwiftlyPlayerSheetStrip", "SwiftlyPlayerSheetTile", "SwiftlyPlayerSheetBar", "SwiftlyPlayerSheetTabs", "SwiftlyPlayerSheetDrop"],
+      "android": ["SwiftlyPlayerSheetStrip", "SwiftlyPlayerSheetTile", "SwiftlyPlayerSheetBar", "SwiftlyPlayerSheetTabs", "SwiftlyPlayerSheetDrop"],
+      "desktop": ["desktop/player_sheet_content.rs::strip", "desktop/player_sheet_content.rs::tile"]
+    },
+    {
+      "id": "mini-player",
+      "name": "Mini player",
+      "group": "player",
+      "needs": ["the small player above the tab bar"],
+      "purpose": "The small player that stays while the app is used: picture, title, progress and play or pause.",
+      "apple": ["SwiftlyMiniPlayer", "swiftlyMiniGlass"],
+      "android": ["SwiftlyMiniPlayer", "swiftlyMiniGlass"],
+      "desktop": ["desktop/mini_player.rs::MiniPlayer"],
+      "tv": "Not used on television."
+    },
+    {
+      "id": "mini-side-button",
+      "name": "Mini player side button",
+      "group": "player",
+      "needs": ["a round button beside the mini player"],
+      "purpose": "The round glass button that stands beside the mini player and has its height.",
+      "apple": ["SwiftlyMiniSideButton"],
+      "android": ["SwiftlyMiniSideButton"],
+      "tv": "Not used on television."
+    },
+    {
+      "id": "zoom",
+      "name": "Zoom transition",
+      "group": "motion",
+      "needs": ["a page that grows out of the tile that was pressed"],
+      "purpose": "Opens a page by growing it out of the pressed tile, and lets it shrink back into the tile.",
+      "apple": ["swiftlyZoomScope", "swiftlyZoomSource", "swiftlyZoomPicture", "swiftlyZoomDestination", "swiftlyMacFadesIn"],
+      "android": ["SwiftlyZoomScope", "swiftlyZoomSource", "swiftlyZoomPicture", "SwiftlyZoomDestination"],
+      "tv": "Pages cross-fade on television."
+    },
+    {
+      "id": "glass-fade",
+      "name": "Fade for glass",
+      "group": "motion",
+      "needs": ["to fade in or out a group that contains glass"],
+      "purpose": "Fades a group with glass in it. Plain opacity makes glass flicker, so use this instead.",
+      "apple": ["swiftlyFade", "swiftlyFadeAsOne", "swiftlyFollowsFade", "swiftlyVeilFade", "swiftlyFadeOverVeil", "swiftlyGlassOverVideo"],
+      "none": {"android": "Plain alpha", "desktop": "Plain opacity"}
+    },
+    {
+      "id": "player-cover",
+      "name": "Player opening",
+      "group": "motion",
+      "needs": ["the big player to grow out of the mini player"],
+      "purpose": "Opens the big player out of the mini player and follows the finger on the way back.",
+      "apple": ["swiftlyPlayerCover", "swiftlyPlayerCoverSource"]
+    },
+    {
+      "id": "player-recede",
+      "name": "Page steps back",
+      "group": "motion",
+      "needs": ["the page to step back while the player opens"],
+      "purpose": "Lets the content of a page step back while the big player opens. The header and the bar stay.",
+      "apple": ["swiftlyRecedesForPlayer", "swiftlyPlayerPresentationRoot"],
+      "android": ["swiftlyRecedesForPlayer", "SwiftlyPlayerPresentationRoot"],
+      "desktop": ["desktop/player_recede.rs::PlayerRecede"],
+      "tv": "Not used on television."
+    },
+    {
+      "id": "hero-parallax",
+      "name": "Header picture parallax",
+      "group": "motion",
+      "needs": ["a large header picture that moves with the scrolling"],
+      "purpose": "Stretch and parallax of a large header picture while the page scrolls.",
+      "apple": ["swiftlyHeroParallax", "swiftlyBackdropStretch"],
+      "android": ["swiftlyHeroParallax"]
+    },
+    {
+      "id": "list-motion",
+      "name": "List motion",
+      "group": "motion",
+      "needs": ["list items that arrive, move and leave softly"],
+      "purpose": "How an item of a list arrives, moves and leaves, while its neighbours close the gap.",
+      "android": ["swiftlyItemMotion"],
+      "desktop": ["ui/glide.rs::Node.listed", "ui/glide.rs::Node.glides"],
+      "none": {"apple": "A SwiftUI transition with a motion token"}
+    },
+    {
+      "id": "launch-entrance",
+      "name": "Launch entrance",
+      "group": "motion",
+      "needs": ["the home page to build up after launch"],
+      "purpose": "The staggered entrance of the home page after launch or after the profile picker.",
+      "apple": ["apple/LaunchEntrance.swift::LaunchChrome", "apple/LaunchEntrance.swift::LaunchGround"],
+      "android": ["launchRow", "launchHeader", "launchProfile", "LaunchTabs"]
+    },
+    {
+      "id": "glass",
+      "name": "Glass",
+      "group": "surfaces",
+      "needs": ["a glass surface behind a button, chip, menu or sheet"],
+      "purpose": "The one glass of the app. The level decides blur and tint: button, chip, menu, sheet or full screen.",
+      "note": "Glass is flat: no shadow, no bevel, no glow. Text and symbols on it are pure white. Never put glass on glass; `swiftlyOnGlass` is the surface for that. The level names in code are German: `knopf` button, `chip` chip, `menue` menu, `blatt` sheet, `vollbild` full screen.",
+      "apple": ["swiftlyGlass", "swiftlyOnGlass", "swiftlyCoverGlass"],
+      "android": ["swiftlyGlass", "swiftlyOnGlass", "swiftlyCoverGlass", "swiftlyPictureUnder"],
+      "desktop": ["ui/components.rs::shared_glass", "ui/components.rs::glass_surface", "ui/components.rs::glass_button", "ui/components.rs::video_glass_surface"],
+      "androidtv": ["tvGlass"],
+      "tv": "`swiftlyCoverGlass` is the lighter glass on a cover."
+    },
+    {
+      "id": "page-backdrop",
+      "name": "Page backdrop",
+      "group": "surfaces",
+      "needs": ["the colored background of a page", "a picture that fades into the page"],
+      "purpose": "The background of a page: the color of its picture, or the glow of the chosen look.",
+      "apple": ["SwiftlyPageBackdrop", "swiftlyBackdropFade", "swiftlyFadeUnderHeader"],
+      "android": ["SwiftlyPageBackdrop", "swiftlyBackdropFade", "swiftlyFadeUnderHeader"],
+      "desktop": ["desktop/look_glow.rs::error", "desktop/detail_screen.rs::mood_strips"]
+    },
+    {
+      "id": "edge-veil",
+      "name": "Edge veil",
+      "group": "surfaces",
+      "needs": ["content to fade out under a bar or at the edge of the screen"],
+      "purpose": "Blur and shade that let content fade out below the header, the tab bar or a side edge.",
+      "note": "A page frame already brings its veils. Add one only when you write a new frame.",
+      "apple": ["SwiftlyEdgeBlur", "SwiftlyTopVeil", "SwiftlySideVeil", "SwiftlyProgressiveBlur", "SwiftlyBlurLayer", "swiftlyTopVeilMeasured", "swiftlyTopEdgeIsOurs"],
+      "android": ["SwiftlyEdgeBlur", "SwiftlyBottomVeil", "SwiftlyRegisterPageHaze", "SwiftlyBlurFill"],
+      "desktop": ["desktop/home.rs::root_veil"],
+      "androidtv": ["tvFadeUnderBar"]
+    },
+    {
+      "id": "snow",
+      "name": "Winter snow",
+      "group": "surfaces",
+      "needs": ["the seasonal snow of the winter look"],
+      "purpose": "The slow snow of the winter look, off with reduced motion.",
+      "apple": ["apple/SnowFall.swift::snowFall"],
+      "android": ["WinterSnowBehind", "WinterSnowFront"],
+      "desktop": ["desktop/snow.rs::Snow"]
+    },
+    {
+      "id": "support-hint",
+      "name": "Support hint and row",
+      "group": "support",
+      "needs": ["to lead to the support page"],
+      "purpose": "The card on the home page and the row in the profile that lead to the support page.",
+      "apple": ["SwiftlySupportHint", "SwiftlySupportRow"],
+      "android": ["SwiftlySupportHint", "SwiftlySupportRow"],
+      "desktop": ["ui/support.rs::hint", "ui/support.rs::support_row"]
+    },
+    {
+      "id": "support-page",
+      "name": "Support page",
+      "group": "support",
+      "needs": ["the page that offers ways to support the app"],
+      "purpose": "The offer and the thank-you page. Nothing is preselected and nothing is locked.",
+      "apple": ["SwiftlySupportStage", "SwiftlySupportOffer", "SwiftlySupportCodeOffer", "SwiftlySupportThanks", "SwiftlySupportTVOffer", "SwiftlySupportTVButton", "SwiftlySupportTVStyle", "SwiftlyTicket", "SwiftlyTicketStill"],
+      "android": ["SwiftlySupportStage", "SwiftlySupportOffer", "SwiftlySupportThanks", "SwiftlySupportLight", "SwiftlySupportTvStage", "SwiftlySupportTvOffer", "SwiftlySupportTvLink", "SwiftlySupportTvButton", "SwiftlySupportTvThanks", "SwiftlyTicket"],
+      "desktop": ["desktop/share_window.rs::SupportWindow", "ui/support_ticket.rs::stage"],
+      "tv": "The `TV` variants put icons at the left and the choice at the right."
+    },
+    {
+      "id": "support-icons",
+      "name": "App icon tile, fan and wheel",
+      "group": "support",
+      "needs": ["to show the app icons"],
+      "purpose": "App icons as a single tile, as a fan of five, or as a wheel to leaf through.",
+      "apple": ["SwiftlyIconTile", "SwiftlyIconFan", "SwiftlyLookWheel"],
+      "android": ["SwiftlyIconTile", "SwiftlyIconFan", "SwiftlyLookWheel", "SwiftlySupportGlow"],
+      "desktop": ["ui/support.rs::icon_tile", "ui/support.rs::icon_fan", "ui/support.rs::look_wheel", "ui/support.rs::look_light"]
+    },
+    {
+      "id": "plan-card",
+      "name": "Plan card",
+      "group": "support",
+      "needs": ["a card for one plan or one tip"],
+      "purpose": "One card of the support offer: a plan, a tip, a status, a question or a problem.",
+      "apple": ["SwiftlyPlanCard", "SwiftlyWaitingDots"],
+      "android": ["SwiftlyPlanCard", "SwiftlyWaitingDots"],
+      "none": {"desktop": "Not needed: no store"}
+    },
+    {
+      "id": "looks",
+      "name": "Looks panel parts",
+      "group": "support",
+      "needs": ["to show or choose a look of the app"],
+      "purpose": "The cards, rows and small previews of the panel in which a look is chosen.",
+      "apple": ["SwiftlyLookCard", "SwiftlyLookRow", "SwiftlyLookDivider", "swiftlyLookGroup", "SwiftlyLookMiniature", "SwiftlyLookStack", "SwiftlyLookFan", "SwiftlyLookGlow", "swiftlyGlassPill"],
+      "android": ["SwiftlyLookCard", "SwiftlyLookRow", "SwiftlyLookToggleRow", "SwiftlyLookDivider", "swiftlyLookGroup", "SwiftlyLookMiniature", "SwiftlyLookStack", "SwiftlyLookFan", "SwiftlyLookGlow", "swiftlyGlassPill"],
+      "desktop": ["desktop/looks_panel.rs::LooksPanel", "desktop/app_icon.rs::look_stack_rgba"]
+    },
+    {
+      "id": "server-card",
+      "name": "Server card and mark",
+      "group": "signin",
+      "needs": ["to show a media server", "the logo of a server kind"],
+      "purpose": "The server during sign-in: its kind, name and status; and the grid in which its kind is chosen.",
+      "apple": ["SwiftlyServerCard", "SwiftlyServerMark", "SwiftlyKindGrid"],
+      "android": ["SwiftlyServerCard", "SwiftlyServerMark", "SwiftlyKindGrid"],
+      "desktop": ["desktop/login_flow.rs::server_card", "desktop/login_flow.rs::logo", "desktop/login_flow.rs::kind_tile"]
+    },
+    {
+      "id": "people",
+      "name": "People grid",
+      "group": "signin",
+      "needs": ["to choose a person with a round picture and a name"],
+      "purpose": "People as round pictures with their names, in a grid that grows with the width.",
+      "apple": ["SwiftlyPeople", "SwiftlyPerson", "SwiftlyLoginAvatar"],
+      "android": ["SwiftlyPeople", "SwiftlyPerson", "SwiftlyAddPerson", "SwiftlyLoginAvatar"],
+      "desktop": ["desktop/login_flow.rs::profile", "desktop/login_flow.rs::person"]
+    },
+    {
+      "id": "login-text",
+      "name": "Sign-in texts",
+      "group": "signin",
+      "needs": ["the title and lines of a sign-in step"],
+      "purpose": "The headline, the lines and the error text of a sign-in step, and the shake for a wrong password.",
+      "apple": ["SwiftlyLoginTitle", "SwiftlyLoginText", "swiftlyShake"],
+      "android": ["SwiftlyLoginTitle", "SwiftlyLoginText", "swiftlyShake"],
+      "desktop": ["desktop/login_flow.rs::title_block", "desktop/login_flow.rs::error_line"]
+    }
+  ]
+}

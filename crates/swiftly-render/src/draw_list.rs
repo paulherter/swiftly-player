@@ -29,6 +29,9 @@ pub enum QuadKind {
     /// A colour glyph (emoji): premultiplied RGBA from the colour page of the glyph atlas ([`Atlas::color_page`]), drawn
     /// untinted; only the alpha of the quad colour (and the group opacity) applies.
     ColorGlyph = 7,
+    /// A picture of the image atlas in a plane turned in depth ([`DrawList::plane`]). The rect is what the plane covers;
+    /// `color2`, `border_color` and `gradient[0]` lead from there back to the picture, `gradient[1..]` is the light on it.
+    Plane = 8,
 }
 
 impl QuadKind {
@@ -43,6 +46,7 @@ impl QuadKind {
             5 => QuadKind::BackdropBlur,
             6 => QuadKind::Radial,
             7 => QuadKind::ColorGlyph,
+            8 => QuadKind::Plane,
             _ => return None,
         })
     }
@@ -473,12 +477,15 @@ impl DrawList {
             at.max_y().min(self.height),
         ];
         self.held |= other.held;
+        // Its letters and icons stand on the pixel grid of its own corner, so the way there is a whole number of pixels too.
+        let whole = |v: f32| (v * self.scale).round() / self.scale;
+        let (dx, dy) = (whole(at.x), whole(at.y));
         for q in other.quads() {
             let mut q = *q;
-            q.rect.x += at.x;
-            q.run_out[0] += at.x;
-            q.rect.y += at.y;
-            for (i, d) in [at.x, at.y, at.x, at.y].into_iter().enumerate() {
+            q.rect.x += dx;
+            q.run_out[0] += dx;
+            q.rect.y += dy;
+            for (i, d) in [dx, dy, dx, dy].into_iter().enumerate() {
                 q.clip[i] += d;
                 q.round_clip[i] += d;
             }
@@ -493,6 +500,19 @@ impl DrawList {
                 self.quads.push(q);
             }
         }
+    }
+
+    /// How many letters stand between two device pixels, of how many. Such a letter is drawn from two pixels at once and looks
+    /// soft; a picture at rest has none.
+    pub fn soft_letters(&self) -> (usize, usize) {
+        let off = |v: f32| {
+            let px = v * self.scale;
+            (px - px.round()).abs() > 0.03
+        };
+        let letters = self.quads.iter().filter(|q| q.kind == QuadKind::Glyph);
+        letters.fold((0, 0), |(soft, all), q| {
+            (soft + usize::from(off(q.rect.x) || off(q.rect.y)), all + 1)
+        })
     }
 
     /// From here on quads belong to a layer over the window (or no longer). Returns what was set before.
@@ -989,6 +1009,52 @@ impl DrawList {
         self.push(q);
     }
 
+    /// A picture of the image page in a plane turned in depth. `to` leads from the picture's unit square to points (rows of a
+    /// projective matrix: `x = (to[0] * (u, v, 1)) / (to[2] * (u, v, 1))`). The picture's own clear rim is its smooth edge.
+    /// `light` is a band of light `(a, b, c)` over it, strongest where `a * u + b * v + c` is 0 and gone at 1 and -1, laid on as
+    /// soft light. Nothing is drawn of a plane that reaches behind the eye.
+    pub fn plane(&mut self, uv: [f32; 4], to: [[f32; 3]; 3], tint: Color, light: Option<[f32; 3]>) {
+        let at = |u: f32, v: f32| {
+            let [x, y, w] = to.map(|r| r[0] * u + r[1] * v + r[2]);
+            (w > 1e-4).then(|| (x / w, y / w))
+        };
+        let (Some(a), Some(b), Some(c), Some(d)) =
+            (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0))
+        else {
+            return;
+        };
+        let all = [a, b, c, d];
+        let (mut lo, mut hi) = (a, a);
+        for p in all {
+            lo = (lo.0.min(p.0), lo.1.min(p.1));
+            hi = (hi.0.max(p.0), hi.1.max(p.1));
+        }
+        let r = Rect::new(lo.0, lo.1, hi.0 - lo.0, hi.1 - lo.1);
+        // From the rect's unit square to points first, so moving or growing the list later keeps the picture in its place.
+        let unit = [[r.w, 0.0, r.x], [0.0, r.h, r.y], [0.0, 0.0, 1.0]];
+        let Some(back) = inverse(to) else { return };
+        let mut m = [[0.0_f32; 3]; 3];
+        for (i, row) in m.iter_mut().enumerate() {
+            for (j, v) in row.iter_mut().enumerate() {
+                *v = (0..3).map(|k| back[i][k] * unit[k][j]).sum();
+            }
+        }
+        // In front of the eye `w` is positive all over the plane; its size is free, so the middle gets 1.
+        let middle = (m[2][0] + m[2][1]) / 2.0 + m[2][2];
+        if r.w <= 0.0 || r.h <= 0.0 || tint.a <= 0.0 || middle.abs() < 1e-9 {
+            return;
+        }
+        let m = m.map(|row| row.map(|v| v / middle));
+        let mut q = self.quad(r, QuadKind::Plane);
+        q.uv = uv;
+        q.color = tint;
+        q.color2 = Color::new(m[0][0], m[0][1], m[0][2], m[1][0]);
+        q.border_color = Color::new(m[1][1], m[1][2], m[2][0], m[2][1]);
+        let [a, b, c] = light.unwrap_or([0.0; 3]);
+        q.gradient = [m[2][2], a, b, c];
+        self.push(q);
+    }
+
     /// Turns everything drawn since `from` (the number of [`quads`](Self::quads) before) by `radians` clockwise about `pivot`, as one
     /// picture. Clips stay upright.
     pub fn turn_from(&mut self, from: usize, radians: f32, pivot: [f32; 2]) {
@@ -1208,6 +1274,22 @@ fn point_on_rounded_rect(r: Rect, rad: f32, d: f32) -> (f32, f32) {
     corner(r.x + rad, r.y + rad, pi, d)
 }
 
+/// The inverse of a 3 x 3 matrix, `None` when it has none (a plane seen exactly on its edge).
+fn inverse(m: [[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
+    let m = m.map(|r| r.map(f64::from));
+    let part = |a: usize, b: usize, c: usize, d: usize| m[a][c] * m[b][d] - m[a][d] * m[b][c];
+    let det = m[0][0] * part(1, 2, 1, 2) - m[0][1] * part(1, 2, 0, 2) + m[0][2] * part(1, 2, 0, 1);
+    if det.abs() < 1e-6 {
+        return None;
+    }
+    let rows = [
+        [part(1, 2, 1, 2), -part(0, 2, 1, 2), part(0, 1, 1, 2)],
+        [-part(1, 2, 0, 2), part(0, 2, 0, 2), -part(0, 1, 0, 2)],
+        [part(1, 2, 0, 1), -part(0, 2, 0, 1), part(0, 1, 0, 1)],
+    ];
+    Some(rows.map(|r| r.map(|v| (v / det) as f32)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1274,6 +1356,26 @@ mod tests {
             let left = window.quads()[0].rect.x * scale;
             assert!((left - left.round()).abs() < 1e-2, "{os}: {left}");
             assert!((left - (220. * scale + 10.)).abs() <= 0.51);
+        }
+    }
+
+    /// The settings stand in the middle of the window, so their corner falls anywhere: their letters stay on the grid too.
+    #[test]
+    fn a_window_in_the_middle_stays_on_the_pixel_grid() {
+        for os in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let scale = os * 0.88;
+            let mut page = DrawList::new(400., 100., scale);
+            let letter = Rect::new(10. / scale, 7. / scale, 9. / scale, 12. / scale);
+            page.glyph(letter, [0.0, 0.0, 0.1, 0.1], Color::WHITE);
+            let mut window = DrawList::new(1454.5454, 900., scale);
+            let at = Rect::new(527.27, 133.35, 400., 100.);
+            window.append_into(&page, at, at, 10.);
+            assert_eq!(window.soft_letters(), (0, 1), "{os}");
+            let q = &window.quads()[0].rect;
+            assert!((q.x - at.x - letter.x).abs() * scale <= 0.51);
+            assert!((q.y - at.y - letter.y).abs() * scale <= 0.51);
+            window.shift_all(0.5 / scale);
+            assert_eq!(window.soft_letters(), (1, 1));
         }
     }
 

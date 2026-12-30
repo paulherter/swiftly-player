@@ -271,7 +271,7 @@ internal fun TvHubPill(text: String, modifier: Modifier = Modifier, selected: Bo
 @Composable
 internal fun TvHubRow(modifier: Modifier = Modifier, focusChanged: (Boolean) -> Unit = {}, perform: () -> Unit, content: @Composable (Boolean) -> Unit) {
     FocusArea(modifier.fillMaxWidth(), magnifier = 1f, focusChanged = focusChanged, perform = perform) { focus ->
-        Box(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(tvRowSurface(focus))) { content(focus) }
+        Box(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerRow)).background(tvRowSurface(focus))) { content(focus) }
     }
 }
 
@@ -294,7 +294,7 @@ internal fun TvPosterRow(title: String, poster: String?, meta: String, status: S
 /** A Seerr poster; the film strip stands while there is no picture. */
 @Composable
 internal fun TvPoster(poster: String?, modifier: Modifier, ink: Color = Theme.font) {
-    Box(modifier.clip(smoothRoundedShape(TvTheme.cornerTile)).background(Theme.area), contentAlignment = Alignment.Center) {
+    Box(modifier.clip(smoothRoundedShape(TvTheme.cornerCoverSmall)).background(Theme.area), contentAlignment = Alignment.Center) {
         Symbol(Glyph.Film, 11.dp, color = ink)
         ServerPicture(model = tmdbImage(poster, 342), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
     }

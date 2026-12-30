@@ -14,7 +14,7 @@ pub const PRODUCTION_KEYS: &[(u8, [u8; 32])] = &[(
     ],
 )];
 
-/// Public key 1 of the local test service (`Gemeinsam/plan-2212/teilen-testschluessel.txt`). Only a debug build that
+/// Public key 1 of the local test service. Only a debug build that
 /// talks to a service on this device believes it.
 pub const TEST_KEY: [u8; 32] = [
     0x0c, 0xb8, 0x1b, 0xb6, 0x86, 0x27, 0x27, 0x16, 0x02, 0x79, 0x6a, 0x89, 0x44, 0x6c, 0x38, 0x5b,

@@ -105,6 +105,7 @@ Notes:
 | Jellyfin logo | banner-dark.svg and icon-transparent.svg of jellyfin-ux 69a2b7b | CC-BY-SA-4.0 | The Jellyfin contributors (listed in the project's CONTRIBUTORS.md) | https://github.com/jellyfin/jellyfin-ux/tree/69a2b7b1237732a134dd501ff55b9404cf2d1601/branding/SVG | Apple (iPhone, iPad, Mac, Apple TV), Android, Android TV, Windows, Linux |
 | Plex logo | plex-logo (for dark backgrounds) | Plex trademark guidelines | Plex, Inc. | https://www.plex.tv/about/privacy-legal/plex-trademarks-and-guidelines/ | Apple (iPhone, iPad, Mac, Apple TV), Android, Android TV, Windows, Linux |
 | Emby logo | EmbyLogo and the word mark | Trademark of Emby LLC | Emby LLC | https://emby.media | Apple (iPhone, iPad, Mac, Apple TV), Android, Android TV, Windows, Linux |
+| Noto Emoji (one symbol: heart hands) | emoji_u1faf6.svg from commit 3f09871afd5d, only its paths, drawn by Swiftly itself | Apache-2.0 | Google, Inc. | https://github.com/googlefonts/noto-emoji | Linux, Windows |
 | figma-squircle (corner smoothing, ported to Kotlin) | the corner maths of figma-squircle, ported to Compose (SmoothCornerShape) | MIT | Tien Pham | https://github.com/phamfoo/figma-squircle | Android, Android TV |
 | Figtree (typeface of the website) | Webfont, see Website/schrift/ | OFL-1.1 | The Figtree Project Authors | https://github.com/erikdkennedy/figtree | Website |
 | Coil | 3.7.0 | Apache-2.0 | Coil Contributors | https://github.com/coil-kt/coil | Android, Android TV |
@@ -126,6 +127,7 @@ Notes:
 - **Jellyfin logo** — Part of the Jellyfin project (https://jellyfin.media). Used unmodified, only scaled, where it stands for a Jellyfin server; on Android converted to a vector drawable with the same shapes and colours, on Windows and Linux to a PNG. The converted files are under CC-BY-SA-4.0 too.
 - **Plex logo** — The Plex logo is a trademark of Plex and used under a license. It stands for a Plex server and shows that the app is compatible with Plex. Swiftly Player is independent and not affiliated with or endorsed by Plex.
 - **Emby logo** — Name and logo belong to Emby LLC and stand for an Emby server only. Swiftly Player is independent and not affiliated with or endorsed by Emby.
+- **Noto Emoji (one symbol: heart hands)** — Copyright 2013 Google, Inc. The picture on the sticker of the thank-you page. The Noto Emoji font itself is not included.
 - **Figtree (typeface of the website)** — Website only; the license text is in Website/schrift/OFL.txt.
 - **Java Native Access (JNA) with libffi** — JNA is offered under Apache-2.0 or LGPL-2.1-or-later; Swiftly uses it under Apache-2.0. Its native library libjnidispatch contains libffi (MIT).
 - **Google Play In-App Review (review, review-ktx)** — Not free software: under Google's Play Core Software Development Kit Terms of Service (https://developer.android.com/guide/playcore/license).
@@ -234,6 +236,10 @@ Notes:
 - **glad** — Generated OpenGL loader used by VLC's video output.
 - **AOMedia AV1 (libaom)** — macOS slice only. Used together with the AOM Patent License 1.0 of the upstream project.
 - **GNU libiconv** — macOS slice only.
+
+## Agent skills "motion" and "break-the-ui"
+
+The skills in `.agents/skills/motion` and `.agents/skills/break-the-ui` are adapted from Emil Kowalski's skills (https://github.com/emilkowalski/skills), MIT License, Copyright (c) 2026 Emil Kowalski. They were changed by the Swiftly project and are not reviewed or endorsed by him. They are documentation for contributors and not part of the apps. The license text is in `LICENSE-emil-kowalski.txt` in both folders.
 
 ## License texts
 

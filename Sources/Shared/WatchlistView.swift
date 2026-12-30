@@ -87,7 +87,7 @@ struct WatchlistView: View {
                 .padding(.top, SwiftlyTokens.Spacing.sm)
                 .opacity(state.items.isEmpty ? 0 : 1)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .animation(Theme.reveal, value: state.items.isEmpty)
             .pageRefreshable { await state.load(model) }
             }

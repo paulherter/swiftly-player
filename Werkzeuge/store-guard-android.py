@@ -28,6 +28,9 @@ The direct APK is checked the other way round: no `com.android.vending.BILLING` 
 no `com.android.billingclient` classes (Google's policy applies to Play, but the direct build
 must not depend on Play either).
 
+The Play build also has to know Swiftly Music from Google Play: `PassedOnReader.MUSIC_FROM_PLAY` holds the fingerprint of that app's
+signing key, and the package carries it. Empty, malformed or our own direct key (the upload key read by mistake) is an error.
+
 Without arguments it takes the newest `bundle/playRelease/*.aab` (or `apk/play/release/*.apk`)
 and the newest `apk/direct/release/*.apk` under `Android/phone/build/outputs`. Exit 1 on any hit
 or when no Play artifact exists.
@@ -43,7 +46,8 @@ outputs = root / "Android/phone/build/outputs"
 sdk = Path(os.environ.get("ANDROID_HOME") or Path.home() / "Library/Android/sdk")
 
 WORDS = [("pay.paulherter", False), ("swiftlyplayer.com/supporter", False), ("Stripe", False),
-         ("supporter key", True), ("Unterstützer-Schlüssel", False), ("SupporterKey", False), ("kann diesen Kauf nicht übernehmen", False)]
+         ("supporter key", True), ("Unterstützer-Schlüssel", False), ("SupporterKey", False), ("kann diesen Kauf nicht übernehmen", False),
+         ("Unterstützer wirst du in Swiftly aus", False)]
 
 def tool(name):
     found = sorted(sdk.glob(f"build-tools/*/{name}"), key=lambda p: [int(x) for x in re.findall(r"\d+", p.parent.name)])
@@ -94,6 +98,29 @@ def scan(artifact: Path):
                     break
     return checked, hits
 
+MUSIC_SOURCE = root / "Android/phone/src/main/java/de/paulherter/swiftly/support/PassedOn.kt"
+
+def music_problem(source: str, dex: bytes):
+    """What is wrong with the fingerprint of Swiftly Music from Google Play, or None."""
+    value = re.search(r'const val MUSIC_FROM_PLAY = "([^"]*)"', source)
+    direct = re.search(r'const val DIRECT = "([0-9a-f]{64})"', source)
+    if not value or not direct:
+        return "PassedOn.kt no longer names MUSIC_FROM_PLAY and DIRECT"
+    value = value.group(1)
+    if not value:
+        return "the signing key of Swiftly Music from Google Play is missing (PassedOn.kt, MUSIC_FROM_PLAY)"
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        return "MUSIC_FROM_PLAY is not 64 lower case hex digits without colons"
+    if value == direct.group(1):
+        return "MUSIC_FROM_PLAY is our own direct key: that was the upload key, the app signing key is needed"
+    if value.encode() not in dex:
+        return "the package was built before MUSIC_FROM_PLAY was entered"
+    return None
+
+def dex_of(artifact: Path) -> bytes:
+    with zipfile.ZipFile(artifact) as z:
+        return b"".join(z.read(n) for n in z.namelist() if n.endswith(".dex"))
+
 def manifest_text(apk: Path) -> str:
     aapt2 = tool("aapt2")
     if not aapt2:
@@ -140,6 +167,17 @@ def self_test() -> int:
             f"{texts}.share.json": json.dumps({"Gerät verbinden": "Connect a device"}),
         })
         problems += [f"false finding: {h}" for h in clean]
+    own, other = "a" * 64, "b" * 64
+    def source(value):
+        return f'private const val DIRECT = "{own}"\n const val MUSIC_FROM_PLAY = "{value}"'
+    for name, value, dex in [("empty", "", b""), ("short", "b" * 63, b"b" * 63), ("colons", ":".join(["bb"] * 32), b""), ("upper case", "B" * 64, b"B" * 64),
+                             ("direct key", own, own.encode()), ("older package", other, own.encode())]:
+        if not music_problem(source(value), dex):
+            problems.append(f"Music fingerprint not refused: {name}")
+    if music_problem("nothing", b"") is None:
+        problems.append("Music fingerprint: a source without the line not refused")
+    if music_problem(source(other), other.encode()):
+        problems.append("Music fingerprint: a good one refused")
     print("store-guard-android self-test:", "; ".join(problems) if problems else "every probe as expected")
     return 1 if problems else 0
 
@@ -195,6 +233,9 @@ def main():
             print(f"    {h}")
     else:
         print("  clean.")
+    music = music_problem(MUSIC_SOURCE.read_text(), dex_of(play))
+    print("Swiftly Music from Google Play: " + (music or "known."))
+    error = error or bool(music)
     if direct is not None and direct.exists():
         problems = check_direct(direct)
         print(f"Direct build {direct.name}: " + ("no Billing." if not problems else "; ".join(problems)))

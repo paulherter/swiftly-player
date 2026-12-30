@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 
 /**
@@ -179,6 +180,7 @@ object Theme {
      * from `SwiftlyTokens` (generated, the same names as on Apple); the type levels keep the touch ladder of `DesignTokens`, as on iOS. Set once in `TvActivity.onCreate`.
      */
     @JvmStatic var tvMode: Boolean = false
+        set(value) { field = value; SwiftlyCorner.tv = value }
 
     // MARK: Colors (verbatim from Colors.swift)
     //
@@ -291,16 +293,16 @@ object Theme {
     // a custom `Shape` (own Bezier math in every component). Deliberately not done.
 
     /** Button, poster, tile: under 48 dp height. */
-    val corner get() = if (tvMode) 10.dp else SwiftlyTokens.Radius.control.dp
+    val corner get() = if (tvMode) 10.dp else SwiftlyCorner.control.dp
     val cornerTile get() = if (tvMode) 10.dp else SwiftlyTokens.Radius.tile.dp
     /** Search and input field. */
     val cornerField get() = if (tvMode) 10.dp else SwiftlyTokens.Radius.field.dp   // token radius.field (22)
     /** Under 34 dp height: season field, badges. */
     val cornerSmall get() = if (tvMode) 8.dp else SwiftlyTokens.Radius.small.dp
     /** Settings card, group. */
-    val cornerCard get() = if (tvMode) 16.dp else SwiftlyTokens.Radius.card.dp
+    val cornerCard get() = if (tvMode) 16.dp else SwiftlyCorner.card.dp
     /** Own surface, panel, info box. */
-    val cornerArea get() = if (tvMode) 16.dp else SwiftlyTokens.Radius.area.dp
+    val cornerArea get() = if (tvMode) 16.dp else SwiftlyCorner.area.dp
     /** Sheet from below: top corners only. */
     val cornerSheet get() = if (tvMode) 28.dp else SwiftlyTokens.Radius.sheet.dp
     /** The primary button on a detail page (the continue / play button). */
@@ -318,8 +320,8 @@ object Theme {
     val edgeNarrow get() = if (tvMode) 18.dp else SwiftlyTokens.Spacing.page.dp
     /** Whether the window is in the wide layout; set once by the root (the same switch as `LocalWide`). */
     val windowWide = androidx.compose.runtime.mutableStateOf(false)
-    /** The page margin in the wide layout (tablet, unfolded foldable). */
-    val edgePageWide = SwiftlyTokens.Spacing.pageWide.dp
+    /** The page margin in the wide layout (tablet, unfolded foldable): the top row's own edge, so headings start on the way back's line. */
+    val edgePageWide = de.paulherter.swiftly.design.parts.SwiftlyTopRow.edge
     val tileSpacing = 12.dp
     /** Row to row on the home page: the iPhone's `railsSpacing` is the token `space.rail-gap` (36); Android TV keeps its own 40. */
     val railsSpacing get() = if (tvMode) 40.dp else SwiftlyTokens.Spacing.railGap.dp

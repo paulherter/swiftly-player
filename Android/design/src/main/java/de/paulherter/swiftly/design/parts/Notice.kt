@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.motion
 
@@ -100,7 +101,7 @@ fun SwiftlyNoticeCard(
     device: SwiftlyDevice = SwiftlyDevice.current,
 ) {
     val scale = if (device == SwiftlyDevice.Tv) SwiftlyPartsTheme.tvScale else 1f
-    val shape = smoothRoundedShape(SwiftlyTokens.Radius.card.dp)
+    val shape = smoothRoundedShape(SwiftlyCorner.card.dp)
     Box(
         modifier.fillMaxWidth().clip(shape).background(SwiftlyTokens.Colors.surfaceControl.color),
         contentAlignment = Alignment.Center,

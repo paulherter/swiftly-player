@@ -160,7 +160,7 @@ struct LiveTVView: View {
             .onScrollTargetVisibilityChange(idType: String.self) { ids in
                 store.visibleChannelRows(ids)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .scrollDismissesKeyboard(.interactively)
             .accountSwitchFade(model: model, ready: true, change: $accountSwitch)
             #if DEBUG
@@ -242,7 +242,7 @@ struct LiveTVView: View {
                     .accessibilityIdentifier("live-day")
             }
         }
-        return ScrollView(.horizontal, showsIndicators: false) {
+        return ScrollView(.horizontal) {
             HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 // The full guide grid on demand, as a pushed subpage.
                 if gridChip { AppParts.chip(String(localized: "Programm"), symbol: "square.grid.2x2") { gridOpen = true }.accessibilityIdentifier("live-grid") }
@@ -256,6 +256,7 @@ struct LiveTVView: View {
             }
             .padding(.horizontal, Theme.margin(wide: wide))
         }
+        .swiftlyNoScrollBars()
         // The header pads its content; the chips scroll from screen edge to screen edge.
         .padding(.horizontal, -Theme.margin(wide: wide))
     }
@@ -653,7 +654,7 @@ struct LiveNowShelf: View {
                 Button { sectionSelection?.wrappedValue = .liveTv } label: { RailTitle(name: store.homeRail.title, all: true) }
                     .buttonStyle(Theme.PressButton())
                     .padding(.horizontal, Theme.margin(wide: wide))
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
                         ForEach(store.homeRail.tiles, id: \.channel.id) { tile in
                             self.tile(store, channel: tile.channel, title: tile.title, sub: tile.sub, progress: tile.progress.map(Double.init))
@@ -661,6 +662,7 @@ struct LiveNowShelf: View {
                     }
                     .padding(.horizontal, Theme.margin(wide: wide))
                 }
+                .swiftlyNoScrollBars()
                 // As in `Rail`: with large text the heading grows and pushes the tiles down, and the row cut off their second line.
                 .swiftlyRailHoverRoom()
                 .railPaging(.landscape(wide: wide))
@@ -746,7 +748,7 @@ struct LiveEditChannels: View {
                 }
                 .padding(.top, SwiftlyTokens.Spacing.sm)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .contentMargins(.bottom, Theme.stripHeight + 12, for: .scrollContent)
         }
         .background(Theme.reason.ignoresSafeArea())
@@ -855,7 +857,7 @@ struct LiveChannelPage: View {
                 }
                 .padding(.top, SwiftlyTokens.Spacing.sm)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .contentMargins(.bottom, Theme.stripHeight + 12, for: .scrollContent)
         }
         .background(Theme.reason.ignoresSafeArea())

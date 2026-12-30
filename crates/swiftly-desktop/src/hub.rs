@@ -18,6 +18,8 @@ use swiftly_ui::view::Node;
 use swiftly_ui::{Cx, ImageId};
 use swiftly_vm::ImageRef;
 
+use crate::title_logo::{Logo, READ_PX};
+
 /// How long a picture takes to fade in (`Shared/Picture.swift`: the length of `motion.select`).
 pub const REVEAL_MS: f64 = swiftly_ui::feel::PICTURE_SECONDS * 1000.0;
 
@@ -396,6 +398,8 @@ struct State {
     shown: HashMap<String, (Url, u32, u32, u32)>,
     /// BlurHash pictures already uploaded, by hash.
     blurs: HashMap<String, ImageId>,
+    /// The logos of title pages, cut and measured once; `None` for a picture with nothing in it.
+    logos: HashMap<String, Option<Rc<Logo>>>,
     /// Mood hues per BlurHash (the page colour of the first frame), counted once.
     blur_tones: HashMap<String, Vec<f64>>,
 }
@@ -614,6 +618,7 @@ impl ImageHub {
                 exact: false,
                 shown: HashMap::new(),
                 blurs: HashMap::new(),
+                logos: HashMap::new(),
                 blur_tones: HashMap::new(),
             }),
         })
@@ -1148,6 +1153,67 @@ impl ImageHub {
         let slot = self.slot_inner(image, (w, h), priority, fade_ms, true, Some(&drawn));
         let (w, h) = drawn.get();
         (slot, w, h)
+    }
+
+    /// The logo of a title page, at most `max_w` points wide (`TitleMark`): with the size it stands at and, around a dark one, how far
+    /// its halo reaches over that size. It is there without a fade.
+    pub(crate) fn title_logo(&self, image: &ImageRef, max_w: f32) -> (RemoteSlot, (f32, f32), f32) {
+        let none = |slot| (slot, (0.0, 0.0), 0.0);
+        let Ok(url) = Url::parse(&image.address) else {
+            return none(RemoteSlot::Failed);
+        };
+        let scale = self.scale.get();
+        let px = READ_PX.max((max_w * scale).ceil() as u32);
+        let url = sized_for_device(&url, px, px);
+        let key = image_key(&url);
+        let mut guard = self.state.borrow_mut();
+        let s = &mut *guard;
+        s.touched.push((key.clone(), url.clone()));
+        let known = self.backend.borrow().request(&url, px, Priority::Visible);
+        let img = match known {
+            Slot::Loading => {
+                s.want(&key);
+                s.waiting.insert(key);
+                return none(RemoteSlot::Loading);
+            }
+            Slot::Failed(_) => {
+                s.waiting.remove(&key);
+                s.failed.insert(key);
+                return none(RemoteSlot::Failed);
+            }
+            Slot::Ready(img) => img,
+        };
+        s.waiting.remove(&key);
+        if s.logos.len() >= 40 && !s.logos.contains_key(&key) {
+            s.logos.clear();
+        }
+        let logo = s
+            .logos
+            .entry(key.clone())
+            .or_insert_with(|| Logo::read(&img).map(Rc::new));
+        let Some(logo) = logo.clone() else {
+            return none(RemoteSlot::Failed);
+        };
+        let (w, h) = logo.size(max_w);
+        let device = |v: f32| (v * scale).round().max(1.0) as u32;
+        let (tw, th) = (device(w), device(h));
+        let bleed = logo.bleed_px(scale);
+        let entry_key = format!("{key}@logo-{tw}x{th}");
+        let (pw, ph) = (tw + 2 * bleed, th + 2 * bleed);
+        let may_evict = !s.building_hidden;
+        let there = (s.region.as_ref()).is_some_and(|r| r.entries.contains_key(&entry_key));
+        let made = (!there).then(|| logo.drawn(tw, th, scale));
+        let picture = made.as_ref().unwrap_or(&*img);
+        let Some(uv) = self.entry_uv(s, &entry_key, picture, pw, ph, may_evict) else {
+            s.blocked |= may_evict;
+            return none(RemoteSlot::Loading);
+        };
+        let slot = RemoteSlot::Ready {
+            image: ImageId { uv },
+            alpha: 1.0,
+        };
+        let size = (tw as f32 / scale, th as f32 / scale);
+        (slot, size, bleed as f32 / scale)
     }
 
     /// [`ImageHub::slot`] for a tile that must not cause traffic (the rows of an account that is being left): the

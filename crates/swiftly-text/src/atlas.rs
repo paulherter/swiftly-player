@@ -5,6 +5,11 @@
 //! eighth of a pixel, and one glyph costs at most four atlas entries. Vertical subpixels are not worth a 4x blow-up;
 //! text does not move smoothly in y. Hinting is off (Apple does not hint either), so stems look the same at every bin.
 //!
+//! **Few pixels per point.** On a monitor at 100 % a small letter is six or seven pixels high, and an x-height or a crossbar
+//! between two pixels is a grey row. Below the scale given to [`GlyphAtlas::set_crisp_below`] glyphs are fitted to whole
+//! pixels in height only, as FreeType's light hinting does for every other Linux program, and are emboldened in width only.
+//! Advances come from the layout, so widths and line breaks stay as they are.
+//!
 //! **Device scale.** Layout is measured in points and does not depend on the scale. Rasterising happens at
 //! `size * scale` pixels with glyph positions multiplied by the scale, so a 2x screen gets true 2x outlines and
 //! identical line breaks.
@@ -30,9 +35,10 @@ use parley::{GlyphRun, PositionedLayoutItem};
 use swash::FontRef;
 use swash::scale::image::{Content, Image};
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
-use swash::zeno::{Format, Vector};
+use swash::zeno::{Format, Mask, Origin, Vector};
 use swiftly_render::{Atlas, AtlasFormat, Color, DirtyRect, DrawList, PixelPage, Rect};
 
+use crate::fit::HeightFitter;
 use crate::layout::TextLayout;
 
 /// Number of horizontal subpixel positions.
@@ -81,6 +87,8 @@ struct GlyphKey {
     bin: u8,
     /// Dark text (on a light surface) is emboldened less than light text: see [`text_tuning`].
     dark: bool,
+    /// Fitted to whole pixels in height: see [`GlyphAtlas::set_crisp_below`].
+    crisp: bool,
 }
 
 /// The texel page of colour glyphs: 1024 x 1024 RGBA is 4 MB and holds a few hundred emoji at 30 px.
@@ -159,6 +167,8 @@ pub struct GlyphAtlas {
     color_shelf: Shelf,
     full: bool,
     stats: AtlasStats,
+    crisp_below: f32,
+    fitter: HeightFitter,
 }
 
 impl GlyphAtlas {
@@ -174,7 +184,15 @@ impl GlyphAtlas {
             color_shelf: Shelf::default(),
             full: false,
             stats: AtlasStats::default(),
+            crisp_below: 0.0,
+            fitter: HeightFitter::default(),
         }
+    }
+
+    /// Fits glyphs to whole pixels in height wherever a list is drawn at less than `scale` pixels per point. 0, the start
+    /// value, never does.
+    pub fn set_crisp_below(&mut self, scale: f32) {
+        self.crisp_below = scale;
     }
 
     /// Call once per frame before emitting text. If the page ran full in the last frame, everything is dropped so
@@ -276,6 +294,7 @@ impl GlyphAtlas {
                 coords: coords_hash,
                 bin: bin as u8,
                 dark: !has_color && luma < 0.5,
+                crisp: !has_color && scale < self.crisp_below,
             };
             let slot = match self.cache.get(&key) {
                 Some(s) => {
@@ -339,6 +358,34 @@ impl GlyphAtlas {
         } else {
             text_tuning().0
         };
+        // Emboldening shifts the outline up and to the right (measured on ink centroids: about 1.1 and 0.85 times the
+        // strength); moving it back keeps the glyph centred on its box.
+        let left = f32::from(key.bin) / SUBPIXEL_BINS as f32 - strength * 1.1;
+        if key.crisp {
+            let mut outline = scaler.scale_outline(key.glyph as u16)?;
+            let size = ((key.font, key.font_index), key.size, key.coords);
+            self.fitter
+                .fit(font.data, size, coords, key.glyph, &mut outline);
+            // In height the strength would only grey the rows the fitting has just cleared.
+            outline.embolden(strength, 0.0);
+            let (data, placement) = Mask::new(outline.path())
+                .format(Format::Alpha)
+                .origin(Origin::BottomLeft)
+                .offset(Vector::new(left, 0.0))
+                .render_offset(Vector::new(left, 0.0))
+                // Measures the glyph first: without it `render` returns a placement whose top leaves out the height.
+                .inspect(|_, _, _| {})
+                .render();
+            self.stats.rasterised += 1;
+            let (w, h) = (placement.width, placement.height);
+            if w == 0 || h == 0 {
+                return None; // a space
+            }
+            let mut image = Image::new();
+            image.data = data;
+            image.placement = placement;
+            return self.put_mask(&image, w, h);
+        }
         let image = Render::new(if has_color {
             &sources_color
         } else {
@@ -346,12 +393,7 @@ impl GlyphAtlas {
         })
         .format(Format::Alpha)
         .embolden(strength)
-        // Emboldening shifts the outline up and to the right (measured on ink centroids: about 1.1 and 0.85 times the
-        // strength); moving it back keeps the glyph centred on its box.
-        .offset(Vector::new(
-            f32::from(key.bin) / SUBPIXEL_BINS as f32 - strength * 1.1,
-            -strength * 0.85,
-        ))
+        .offset(Vector::new(left, -strength * 0.85))
         .render(&mut scaler, key.glyph as u16)?;
         self.stats.rasterised += 1;
         let (w, h) = (image.placement.width, image.placement.height);

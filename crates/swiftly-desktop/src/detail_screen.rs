@@ -6,7 +6,7 @@
 use crate::art;
 use crate::home::{BAR_SINCE, BAR_SPAN, Form, HeadBar, bar_strength, glass_ground, ramp};
 use crate::home_data::Scenario;
-use crate::hub::{HubSlot, HubSlotExt};
+use crate::hub::{HubSlot, HubSlotExt, RemoteSlot};
 use crate::net::AppTransport;
 use crate::title_data;
 use crate::title_fade::TitleFade;
@@ -310,26 +310,49 @@ impl Art {
         }
     }
 
-    /// The logo of a title page (`TitleMark` under `arrivesStill`): the place stays empty while the logo is on its way, then
-    /// it is there without a fade; the `name` stands in only for a logo that does not come.
+    /// The logo of a title page (`TitleMark` under `arrivesStill`) on a page `page_w` wide. The place has the size of the `name` and
+    /// stays empty while the logo is on its way, then it is there without a fade; the name shows only for a logo that does not come.
     fn title_logo(
         &self,
         logo: &swiftly_vm::ImageRef,
-        id: &str,
-        (w, h): (f32, f32),
-        name: impl FnOnce() -> Node,
+        (id, title): (&str, &str),
+        page_w: f32,
+        name: Node,
     ) -> Node {
+        let max_w = page_w * crate::title_logo::PAGE_SHARE;
         let hub = self.hub.borrow().clone();
-        match hub.filter(|_| !self.blank.get()) {
-            Some(hub) => {
-                // The logo is shown whole, whatever its shape (F-665: cut to the column's shape it lost its top and foot).
-                let visible = swiftly_images::Priority::Visible;
-                let (slot, lw, lh) = hub.slot_fit_with(Some(logo), (w, h), visible, 0.0);
-                let name = || name().frame(Some(w), Some(h), Alignment::LEADING);
-                crate::hub::remote_node(slot, lw, lh, 0.0, name)
+        let (seen, mark) = match hub.filter(|_| !self.blank.get()) {
+            Some(hub) => match hub.title_logo(logo, max_w) {
+                (RemoteSlot::Ready { image, .. }, (w, h), bleed) => {
+                    let room = 2.0 * bleed;
+                    // The halo of a dark logo lies over the edges of its place.
+                    let mark = Node::image(image, w + room, h + room, 0.0).frame(
+                        Some(w),
+                        Some(h),
+                        Alignment::CENTER,
+                    );
+                    (0.0, Some(mark))
+                }
+                (RemoteSlot::Loading, ..) => (0.0, None),
+                (RemoteSlot::Failed, ..) => (1.0, None),
+            },
+            None => {
+                let demo = self.node_for(Some(logo), true, id, max_w.min(280.0), 56.0, 0.0);
+                (0.0, Some(demo))
             }
-            None => self.node_for(Some(logo), true, id, w, h, 0.0),
-        }
+        };
+        let name = name
+            .frame(Some(max_w), None, Alignment::LEADING)
+            .opacity(seen, swiftly_ui::Motion::Instant);
+        let mut layers = vec![name];
+        layers.extend(mark);
+        Node::zstack(Alignment::LEADING, layers)
+            .flex_frame(FlexFrame {
+                min_h: Some(2.0 * crate::title_logo::ROW),
+                align: Some(Alignment::BOTTOM_LEADING),
+                ..FlexFrame::default()
+            })
+            .a11y_label(swiftly_ui::a11y::Role::Heading, title)
     }
 
     /// [`Art::node_for`] without the symbol a missing picture gets (`Picture(url:corner:)` on the Mac: the plain ground).
@@ -1043,7 +1066,7 @@ impl<D: Clone + PartialEq + Headed + 'static> Pushed<D> {
         self
     }
 
-    /// A page that is no title page: on the desktop it stands at once and fades when it goes ([`TitleFade::whole`]).
+    /// A page that is no title page: on the desktop it stands at once ([`TitleFade::whole`]).
     pub(crate) fn for_page(mut self) -> Self {
         if self.ui.env().idiom == swiftly_ui::Idiom::Desktop {
             self.title = Some(TitleFade::whole());
@@ -1135,7 +1158,7 @@ impl<D: Clone + PartialEq + Headed + 'static> Pushed<D> {
         if let Some(title) = &mut self.title {
             // The page is built by the first frame, once, from the data and pictures it has by then: built here as well, the
             // click paid for two whole pages before anything moved.
-            title.retarget(true, now, self.ui.env().reduce_motion);
+            title.retarget(true, now);
             return;
         }
         if self.nav.depth() == 1 {
@@ -1146,7 +1169,7 @@ impl<D: Clone + PartialEq + Headed + 'static> Pushed<D> {
 
     pub(crate) fn pop(&mut self, now: f64) -> bool {
         let r = if let Some(title) = &mut self.title {
-            title.retarget(false, now, self.ui.env().reduce_motion)
+            title.retarget(false, now)
         } else {
             self.nav.pop(now)
         };
@@ -1260,6 +1283,11 @@ impl<D: Clone + PartialEq + Headed + 'static> Pushed<D> {
 
     pub(crate) fn ui(&mut self) -> &mut Ui<PageParts<D>> {
         &mut self.ui
+    }
+
+    /// What of a text field lies at `(x, y)`.
+    pub(crate) fn text_hit(&self, x: f32, y: f32) -> swiftly_ui::field::TextHit {
+        self.ui.text_hit(x, y)
     }
 
     /// The window-point frame of the control `key`.
@@ -2429,13 +2457,9 @@ pub(crate) fn hero(k: &Kit, h: &Head, buttons: Vec<Node>) -> Node {
             };
             let mut col = vec![
                 // `TitleMark` on the title page measures 28 bold (the library's big title is 34), at most three lines;
-                // with "Titel als Logo" on and a logo on the server it draws the logo (2 rows high, the column wide).
+                // with "Titel als Logo" on and a logo on the server it draws the logo (`title_logo.rs`).
                 match h.logo.as_ref().filter(|_| crate::live::title_logo_shown()) {
-                    Some(logo) => k.art.title_logo(logo, &h.id, (col_w, 56.0), name).frame(
-                        Some(col_w),
-                        Some(56.0),
-                        Alignment::LEADING,
-                    ),
+                    Some(logo) => k.art.title_logo(logo, (&h.id, &h.title), w, name()),
                     None => name().frame(Some(col_w), None, Alignment::LEADING),
                 },
                 // `metaLine`: 12 regular, quiet, two lines at most; 4 under the name (Onest, no tracking: `.growing(12)`).
@@ -3014,14 +3038,39 @@ fn tile_rail_with_heading(
     landscape: bool,
     size: Size,
 ) -> Node {
-    let kids = tiles
-        .iter()
-        .enumerate()
-        .map(|(i, t)| sized_tile(k, t, &format!("{key}:{i}"), landscape, size))
-        .collect();
     let edge = k.lk.edge;
-    let row =
-        Node::hstack(Align::Start, Some(k.lk.tile_gap), kids).padding(ins(0.0, edge, 0.0, edge));
+    let row = if k.lk.form == Form::Desktop {
+        // A collection can hold thousands of titles: only the tiles near the window are built.
+        let (cx, env, icons, art) = (k.cx.clone(), *k.env, k.icons.clone(), k.art.clone());
+        let (tiles, prefix, hold_mood) = (tiles.to_vec(), key.to_owned(), k.hold_mood);
+        let item = Size::new(size.w, tile_row_height(k, size));
+        Node::lazy_stack(
+            Axis::Horizontal,
+            k.lk.tile_gap,
+            tiles.len(),
+            item,
+            edge,
+            edge,
+            move |i| {
+                let k = Kit {
+                    cx: &cx,
+                    env: &env,
+                    lk: look(&env),
+                    art: &art,
+                    icons: &icons,
+                    hold_mood,
+                };
+                sized_tile(&k, &tiles[i], &format!("{prefix}:{i}"), landscape, size)
+            },
+        )
+    } else {
+        let kids = tiles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| sized_tile(k, t, &format!("{key}:{i}"), landscape, size))
+            .collect();
+        Node::hstack(Align::Start, Some(k.lk.tile_gap), kids).padding(ins(0.0, edge, 0.0, edge))
+    };
     segment_row(k, key, heading, row, tile_row_height(k, size))
 }
 
@@ -6067,6 +6116,44 @@ mod round3_tests {
         };
         assert!((wide("2011") - wide("2020")).abs() < 0.01);
         assert!((wide("1111") - wide("8888")).abs() < 0.01);
+    }
+
+    /// A title in a collection of 2000: the row builds the tiles near the window, not all of them.
+    #[test]
+    fn a_huge_collection_builds_only_the_tiles_near_the_window() {
+        let w = world(false);
+        let (art, icons) = (w.art.clone(), w.icons.clone());
+        let tiles: Vec<Tile> = (0..2000)
+            .map(|i| Tile {
+                id: format!("t{i}"),
+                row_key: format!("t{i}"),
+                ..tile("Movie", None, vec![], None)
+            })
+            .collect();
+        let mut ui = Ui::new(
+            move |_: &(), env: &Env, cx: &Cx| {
+                let k = Kit {
+                    cx,
+                    env,
+                    lk: look(env),
+                    art: &art,
+                    icons: &icons,
+                    hold_mood: false,
+                };
+                tile_rail(&k, "collection:c", "Sammlung", &tiles, false)
+            },
+            (),
+            w.env,
+            w.cx.clone(),
+        );
+        let _ = ui.frame(0.0);
+        assert!(ui.frame_of("collection:c:0").is_some());
+        assert!(
+            ui.built_items() < 40,
+            "{} tiles were built",
+            ui.built_items()
+        );
+        assert!(ui.frame_of("collection:c:1999").is_none());
     }
 
     /// F-296: the Mac's `CollectionRail` gives its tiles no width (116 x 174), "Ähnliche Titel" has the rails' own (172).

@@ -5,9 +5,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -48,11 +50,13 @@ import de.paulherter.swiftly.design.parts.SwiftlyLoginTextRole
 import de.paulherter.swiftly.design.parts.SwiftlyLoginTitle
 import de.paulherter.swiftly.design.parts.SwiftlyRow
 import de.paulherter.swiftly.design.parts.SwiftlyRowMode
+import de.paulherter.swiftly.design.parts.SwiftlySettingGroup
 import de.paulherter.swiftly.design.parts.SwiftlySpinner
 import de.paulherter.swiftly.design.parts.SwiftlyStatusAction
 import de.paulherter.swiftly.design.parts.SwiftlyStatusMode
 import de.paulherter.swiftly.design.parts.SwiftlyStatusPage
 import de.paulherter.swiftly.design.parts.SwiftlyStatusPlacement
+import de.paulherter.swiftly.pressText
 import de.paulherter.swiftly.rustcore.ReceiveStep
 import de.paulherter.swiftly.rustcore.ShareDevice
 import de.paulherter.swiftly.rustcore.ShareStep
@@ -60,6 +64,8 @@ import de.paulherter.swiftly.rustcore.SharedDevice
 import de.paulherter.swiftly.rustcore.SharedDevices
 import de.paulherter.swiftly.rustcore.ShareAgain
 import de.paulherter.swiftly.shared.Glyph
+import de.paulherter.swiftly.shared.PrimaryButton
+import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.tv.QrCode
 import de.paulherter.swiftly.tv.TvPanelPlace
@@ -136,7 +142,8 @@ internal fun ConnectPage(app: SwiftlyApplication, back: () -> Unit) {
             when (step) {
                 is ShareStep.Confirm -> {
                     Question(step.device, step.name, step.replaces.isNotEmpty())
-                    if (step.replaces.isNotEmpty()) SettingGroup("") {
+                    // The page already stands on its margin; `SettingGroup` would add it a second time.
+                    if (step.replaces.isNotEmpty()) SwiftlySettingGroup(margin = 0.dp, look = AppRow.look) {
                         step.replaces.forEach { device ->
                             SwiftlyRow(SwiftlyRowMode.Action, device.name, icon = AppRow.icon(device.device.glyph), under = translated("Verbunden am %@", day(device.since)),
                                        trailingIcon = if (leaves == device.id) AppLogin.glyph(Glyph.Checkmark) else null, look = AppRow.look,
@@ -200,17 +207,42 @@ internal fun ReceivePage(app: SwiftlyApplication, back: () -> Unit) {
     }) {
         Column(Modifier.fillMaxWidth().padding(top = SwiftlyTokens.Spacing.cardGap.dp), horizontalAlignment = Alignment.CenterHorizontally,
                verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.cardGap.dp)) {
-            when (step) {
-                ReceiveStep.Idle, ReceiveStep.Opening, ReceiveStep.Done ->
-                    SwiftlyLoginText(translated("Code wird geholt"), SwiftlyLoginTextRole.Hint, look = AppLogin.look)
-                is ReceiveStep.Showing -> {
-                    SwiftlyLoginTitle(null, line = translated("Scann den Code mit dem Handy, auf dem du Unterstützer bist. Oder tipp ihn dort im Profil unter „Verbundene Geräte“ ein."),
-                                      look = AppLogin.look)
-                    QrCode(step.link, description = translated("Code"))
-                    SwiftlyCode(step.code.filter { it != '-' }.toList(), slots = CODE_LENGTH, split = CODE_LENGTH / 2, look = AppLogin.look)
-                    SwiftlyLoginText(waitLine(secondsLeft(run)), SwiftlyLoginTextRole.Hint, look = AppLogin.look)
-                }
-                is ReceiveStep.Failed -> SwiftlyLoginText(step.why.shown(), SwiftlyLoginTextRole.Error, look = AppLogin.look)
+            CodeShown(run, translated("Scann den Code mit dem Handy, auf dem du Unterstützer bist. Oder tipp ihn dort im Profil unter „Verbundene Geräte“ ein."))
+        }
+    }
+}
+
+/** What the step has to show: the line over the code, the code in both ways, the time left, or what went wrong. */
+@Composable
+private fun CodeShown(run: ReceiveRun, line: String) = when (val step = run.step) {
+    ReceiveStep.Idle, ReceiveStep.Opening, ReceiveStep.Done ->
+        SwiftlyLoginText(translated("Code wird geholt"), SwiftlyLoginTextRole.Hint, look = AppLogin.look)
+    is ReceiveStep.Showing -> {
+        SwiftlyLoginTitle(null, line = line, look = AppLogin.look)
+        QrCode(step.link, description = translated("Code"))
+        SwiftlyCode(step.code.filter { it != '-' }.toList(), slots = CODE_LENGTH, split = CODE_LENGTH / 2, look = AppLogin.look)
+        SwiftlyLoginText(waitLine(secondsLeft(run)), SwiftlyLoginTextRole.Hint, look = AppLogin.look)
+    }
+    is ReceiveStep.Failed -> SwiftlyLoginText(step.why.shown(), SwiftlyLoginTextRole.Error, look = AppLogin.look)
+}
+
+/** "Swiftly unterstützen" where nothing is sold. Connected, the sheet goes and the thanks come. */
+@Composable
+internal fun CodeSheetBody(app: SwiftlyApplication, close: () -> Unit, key: @Composable () -> Unit) {
+    var typing by remember { mutableStateOf(false) }
+    if (typing) return key()
+    val run = Share.receiveRun(app)
+    val step = run.step
+    LaunchedEffect(Unit) { run.open() }
+    LaunchedEffect(step) { if (step is ReceiveStep.Done) close() }
+    DisposableEffect(Unit) { onDispose { run.close() } }
+    Column(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = SwiftlyTokens.Spacing.md.dp), horizontalAlignment = Alignment.CenterHorizontally,
+           verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.cardGap.dp)) {
+        CodeShown(run, translated(CODE_LINE))
+        if (step is ReceiveStep.Failed) PrimaryButton(translated("Neuen Code holen")) { run.open() }
+        app.support.keyWord?.let { word ->
+            Box(Modifier.heightIn(min = SwiftlyTokens.Size.controlHeight.dp).pressText { typing = true }, contentAlignment = Alignment.Center) {
+                Text(word, style = Theme.small, color = Theme.fontQuiet)
             }
         }
     }

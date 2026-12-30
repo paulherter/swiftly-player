@@ -90,31 +90,18 @@ const APP_TEXT: &[(&str, &str)] = &[
         "Packages/SwiftlyDesign/Sources/SwiftlyDesign/TokensPending.swift",
         "static let curveEaseOut = (x1: 0.23, y1: 1.0, x2: 0.32, y2: 1.0)",
     ),
-    // A page opens over the ground and closes by fading; nothing slides (`SwiftlyMacPush`).
+    // The old page is gone at once, the new one fades in, open and close alike; nothing slides (`SwiftlyMacPush`).
     (
         "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
-        "static let seconds = SwiftlyLook.Motion.push.response * slow",
+        "static let seconds = 0.12 * slow",
     ),
     (
         "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
-        "static let out = SwiftlyLook.Motion.page.response * slow",
+        "static var fadeIn: Animation { SwiftlyMotion.easeOut(seconds) }",
     ),
     (
         "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
-        "static var fadeIn: Animation { SwiftlyMotion.easeOut(seconds).delay(rest) }",
-    ),
-    // Only pages over one standing ground (Music) begin earlier; the Player waits for the whole way out.
-    (
-        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
-        "static var rest: Double { SwiftlyMacPush.groundStands ? out - lap : out }",
-    ),
-    (
-        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
-        "UIView.animate(withDuration: SwiftlyMacZoom.out, delay: 0, options: .curveEaseOut)",
-    ),
-    (
-        "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/ZoomTransition.swift",
-        "UIView.animate(withDuration: SwiftlyMacZoom.seconds, delay: 0, options: .curveEaseInOut)",
+        "UIView.animate(withDuration: SwiftlyMacZoom.seconds, delay: 0, options: [.curveEaseOut, .allowUserInteraction])",
     ),
     // The names the pages use.
     (
@@ -211,16 +198,15 @@ fn round(x: f64) -> f64 {
     (x * 1e6).round() / 1e6
 }
 
-/// Pages open and close as `SwiftlyMacZoom` does: 0.18 s to the ground, then the content in 0.3 s; closing 0.3 s.
+/// Pages open and close as `SwiftlyMacZoom` does: the old one is gone at once, the new one fades in within 0.12 s.
 #[test]
-fn a_page_opens_over_the_ground_and_closes_by_fading() {
-    assert_eq!(Id::TitleGround.curve(), Curve::tween(Ease::Out, 0.18));
+fn a_page_fades_in_alone_and_quickly() {
     assert_eq!(
         Id::TitleContent.curve(),
-        Curve::tween(Ease::DesignOut, 0.3).delayed(0.18)
+        Curve::tween(Ease::DesignOut, 0.12)
     );
-    assert_eq!(Id::TitleClose.curve(), Curve::tween(Ease::InOut, 0.3));
-    // Sign-in to library is a spring of the same 0.18 s (`SwiftlyLook.Motion.page`).
+    assert_eq!(Id::TitleClose.curve(), Curve::tween(Ease::Out, 0.12));
+    // Sign-in to library is a spring of 0.18 s (`SwiftlyLook.Motion.page`).
     assert_eq!(spring(Id::Page), settled(0.18));
 }
 

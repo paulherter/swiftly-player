@@ -134,8 +134,8 @@ fn keys_of(pages: &[Page]) -> Vec<(PageId, String)> {
 }
 
 // reference is now Catalyst build 61: the desktop goldens gain "Titel als Logo" (`titelAlsLogo`, switch off) in "Kacheln und Listen",
-// because that build's Aussehen page shows the row between "Alphabet in Listen" and "Leere Serien ausblenden"
-// (Design-Arbeit/linux-1zu1/catalyst/catalyst-set-kacheln.png); the key reads in the desktop's detail hero (logo instead of title text).
+// because that build's Aussehen page shows the row between "Alphabet in Listen" and "Leere Serien ausblenden".
+// The key reads in the desktop's detail hero (logo instead of title text).
 #[test]
 fn goldens_match_for_every_platform_kind_and_live_tv() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/settings_tree");

@@ -244,7 +244,7 @@ struct TVLoginFlowView: View {
         }
     }
 
-    /// Measures of Design-Arbeit/login/tv-login.html (1920 x 1080 points).
+    /// Measures on a stage of 1920 x 1080 points.
     private enum Spec {
         static let headerTop: CGFloat = 60
         static let wideWidth: CGFloat = 1280

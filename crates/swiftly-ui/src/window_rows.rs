@@ -242,7 +242,7 @@ pub fn window(icons: &Icons, size: Size, side: Node, page: Node, close: (&str, &
                 .clipped(),
         ],
     );
-    let ground = Node::rect(color(color::SURFACE_MARK), 0.0)
+    let ground = Node::rect(self::ground(), 0.0)
         .on_tap_silent(Action::from(GROUND))
         .a11y_hidden();
     let window = row
@@ -401,6 +401,11 @@ pub fn row_line() -> Node {
     )
     .padding(ins(0.0, metric::ROW_PAD.0, 0.0, 0.0))
     .a11y_hidden()
+}
+
+/// The ground of the window's page.
+pub fn ground() -> Color {
+    color(color::SURFACE_MARK)
 }
 
 /// The opaque colour of a card, for a row that is lifted out of it.

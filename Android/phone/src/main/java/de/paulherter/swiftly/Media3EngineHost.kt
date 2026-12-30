@@ -65,6 +65,11 @@ class Media3EngineHost(
                 PlayerEngine.Event.Ended -> { state(PlayerEngineState.Ended); ticking = false }
                 PlayerEngine.Event.Error -> {
                     val kind = engine.lastError
+                    // The core opens the channel once more after an error: from then on FFmpeg takes this sound instead of the decoder that failed.
+                    if (kind != null && liveSoundRetry(kind, deviceSoundFailures.knows(kind.audioMime), engine::ffmpegDecodes)) {
+                        AppLog.writeOut("[LiveTV] sound decoder failed (${kind.audioMime}), FFmpeg takes the sound")
+                        deviceSoundFailures.note(kind.audioMime)
+                    }
                     state(PlayerEngineState.Error("Media3: ${kind?.name ?: "unknown"}", kind?.name))
                     ticking = false
                 }

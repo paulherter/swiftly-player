@@ -23,6 +23,60 @@ pub const CONTENT_KEY: &str = "field.text";
 /// Diameter of the touch selection handles' knob.
 pub const HANDLE_KNOB: f32 = 10.0;
 
+/// Width of the line around the field with the keyboard (`fieldFocusLine`).
+pub const FOCUS_LINE: f32 = 2.0;
+/// Two presses within this time and distance belong together (the default of Windows, of the Linux desktops and of macOS).
+pub const DOUBLE_CLICK_MS: f64 = 500.0;
+/// The distance to [`DOUBLE_CLICK_MS`], in points.
+pub const DOUBLE_CLICK_PT: f32 = 4.0;
+
+/// The line around a text field that has the keyboard: it fades in with the focus and out again. An overlay of the field;
+/// `corner` is the field's own.
+pub fn focus_line(color: Color, corner: f32, focused: bool) -> Node {
+    Node::flexible()
+        .paint(crate::Paint::Stroke {
+            color,
+            width: FOCUS_LINE,
+            radius: corner,
+        })
+        .opacity(if focused { 1.0 } else { 0.0 }, crate::feel::toggle())
+}
+
+/// What of a text field lies under the pointer ([`crate::Ui::text_hit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextHit {
+    /// No text field.
+    Outside,
+    /// A button in a field (the X that clears it).
+    Button,
+    /// The field itself; `live`: its editable text ([`CONTENT_KEY`]) stands in it.
+    Field {
+        /// Whether the editable text is drawn in it.
+        live: bool,
+    },
+}
+
+/// Counts presses that belong together: 1, 2 (a double click), 3, and from there anew.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Clicks {
+    last: Option<(f64, f32, f32)>,
+    count: u8,
+}
+
+impl Clicks {
+    /// A press at `(x, y)`; which one of its row it is.
+    pub fn press(&mut self, x: f32, y: f32, now: f64) -> u8 {
+        let again = self.last.is_some_and(|(t, px, py)| {
+            now - t <= DOUBLE_CLICK_MS
+                && (x - px).abs() <= DOUBLE_CLICK_PT
+                && (y - py).abs() <= DOUBLE_CLICK_PT
+        });
+        self.count = if again { self.count % 3 + 1 } else { 1 };
+        self.last = Some((now, x, y));
+        self.count
+    }
+}
+
 /// Whether the caret is drawn `now` ms, given the last edit or caret move at `last_input`.
 pub fn caret_on(now: f64, last_input: f64) -> bool {
     (((now - last_input).max(0.0) / BLINK_MS) as u64).is_multiple_of(2)
@@ -337,43 +391,47 @@ fn content(
     (node, lh, caret_end)
 }
 
-/// The event of a double click `x` points right of the start of the text area of the field with the keyboard: the word
-/// there, everything in a masked field (its word borders are secret), `None` beside the text.
-///
-/// It knows no line, so a field of several lines needs [`double_click_at`].
-pub fn double_click(cx: &crate::cx::Cx, x: f32) -> Option<TextInputEvent> {
-    cx.field_wrap
-        .get()
-        .is_none()
-        .then(|| double_click_at(cx, x, 0.0))
-        .flatten()
-}
-
-/// The same for a point `x` right of and `y` under the start of the text area, in a field of one or several lines.
-pub fn double_click_at(cx: &crate::cx::Cx, x: f32, y: f32) -> Option<TextInputEvent> {
+/// The letter border nearest to a point `x` right of and `y` under the start of the text area of the field with the keyboard,
+/// in the text as it is shown (a masked field counts its bullets). `None` without such a field.
+pub fn caret_at(cx: &crate::cx::Cx, x: f32, y: f32) -> Option<usize> {
     let wrap = cx.field_wrap.get();
     let (text, style) = cx.field_text.borrow().clone()?;
     if text.is_empty() {
-        return None;
+        return Some(0);
     }
     let layout = cx
         .text
         .borrow_mut()
         .layout(&text, &style, wrap, None, Align::Start);
-    if x < 0.0 || x > layout.width() {
-        return None;
-    }
-    // One line answers for its whole height and the little air around it.
-    let y = if wrap.is_some() { y } else { 0.0 };
-    let index = layout.hit_test(x, y);
-    if wrap.is_some() && x > layout.caret_rect(index, CARET_WIDTH).x + style.size {
-        // Right of the end of a short line.
+    // One line answers for the whole height of its field.
+    Some(layout.hit_test(x, if wrap.is_some() { y } else { 0.0 }))
+}
+
+/// The event of a double click at that point: the word there or, beside the text and between words, the nearest one.
+/// Everything in a masked field (its word borders are secret) and in a text without a word.
+pub fn double_click_at(cx: &crate::cx::Cx, x: f32, y: f32) -> Option<TextInputEvent> {
+    let at = caret_at(cx, x, y)?;
+    let field = cx.field_text.borrow();
+    let text = &field.as_ref()?.0;
+    if text.is_empty() {
         return None;
     }
     if text.chars().all(|c| c == swiftly_text::MASK) {
         return Some(TextInputEvent::SelectAll);
     }
-    Some(TextInputEvent::SelectWord(index))
+    let word = |c: char| c.is_alphanumeric();
+    let left = text[..at]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| word(*c))
+        .map(|(i, c)| i + c.len_utf8());
+    let right = text[at..].find(word).map(|i| at + i);
+    Some(match (left, right) {
+        (Some(l), Some(r)) if at - l <= r - at => TextInputEvent::SelectWord(l),
+        (_, Some(r)) => TextInputEvent::SelectWord(r),
+        (Some(l), None) => TextInputEvent::SelectWord(l),
+        (None, None) => TextInputEvent::SelectAll,
+    })
 }
 
 /// The rectangle (x, y, w, h in the content's own coordinates) the input method's candidate window anchors to: the
@@ -443,7 +501,7 @@ mod area_tests {
         assert_eq!(height("Kurz", true), two, "one line keeps the room of two");
         let three = height("a\nb\nc", true);
         assert!((three - two * 1.5).abs() < 0.6, "{three} beside {two}");
-        // A double click takes the word of the line it is on; without its height it takes none.
+        // A double click takes the word of the line it is on, beside a short line its last one.
         let line = two / 2.0;
         let mut st = FieldState::new(TextEditor::multi_line());
         st.editor.set_text("eins\nzwei drei");
@@ -453,13 +511,72 @@ mod area_tests {
             panic!("a word on the second line");
         };
         assert!((5..=9).contains(&at), "zwei, not eins: {at}");
-        assert!(
-            double_click_at(&cx, 150.0, line * 0.5).is_none(),
+        assert_eq!(
+            double_click_at(&cx, 150.0, line * 0.5),
+            Some(TextInputEvent::SelectWord(4)),
             "beside a short line"
         );
-        assert!(double_click(&cx, 4.0).is_none());
         // Long text wraps at the width and stops growing at four lines.
         let long = "Der Server wird gleich neu gestartet. ".repeat(12);
         assert!((height(&long, true) - two * 2.0).abs() < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+
+    /// What a double click `x` points right of the start of `text` takes.
+    fn taken(text: &str, password: bool, x: f32) -> String {
+        let cx = crate::cx::Cx::deterministic();
+        let ink = Color::new(1.0, 1.0, 1.0, 1.0);
+        let look = FieldLook {
+            style: TextStyle::new(17.0, 400),
+            text: ink,
+            placeholder: ink,
+            caret: ink,
+            selection: ink,
+            caret_height: None,
+        };
+        let mut editor = TextEditor::single_line();
+        if password {
+            editor = editor.password();
+        }
+        let mut st = FieldState::new(editor);
+        st.editor.set_text(text);
+        st.set_focused(true, 0.0);
+        let _ = field_content(&cx, &st.view("", false, 0.0), &look);
+        if let Some(ev) = double_click_at(&cx, x, 0.0) {
+            st.apply(&ev, &mut swiftly_text::MemoryClipboard::default(), 0.0);
+        }
+        let sel = st.editor.selection();
+        st.editor.text()[sel].to_owned()
+    }
+
+    #[test]
+    fn a_double_click_takes_the_nearest_word() {
+        assert_eq!(taken("nord big licht", false, 4.0), "nord");
+        assert_eq!(
+            taken("nord big licht", false, 900.0),
+            "licht",
+            "right of it"
+        );
+        assert_eq!(taken("nord big licht", false, -40.0), "nord", "left of it");
+        assert_eq!(taken("nord   ", false, 900.0), "nord", "spaces at the end");
+        assert_eq!(taken("nord!!!", false, 900.0), "nord", "signs at the end");
+        assert_eq!(taken("???", false, 4.0), "???", "no word at all");
+        assert_eq!(taken("", false, 4.0), "");
+        assert_eq!(taken("two words", true, 4.0), "two words", "masked");
+    }
+
+    #[test]
+    fn clicks_count_to_three_and_start_anew() {
+        let mut c = Clicks::default();
+        assert_eq!(c.press(10.0, 10.0, 0.0), 1);
+        assert_eq!(c.press(11.0, 10.0, 200.0), 2);
+        assert_eq!(c.press(11.0, 11.0, 400.0), 3);
+        assert_eq!(c.press(11.0, 11.0, 600.0), 1);
+        assert_eq!(c.press(40.0, 11.0, 700.0), 1, "elsewhere");
+        assert_eq!(c.press(40.0, 11.0, 1300.0), 1, "too late");
     }
 }

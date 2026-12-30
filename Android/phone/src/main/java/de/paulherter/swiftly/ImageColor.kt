@@ -49,6 +49,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -69,7 +70,7 @@ object ImageTone {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Double>>?) = size > Limit
     }
     private const val Limit = 400
-    private val ongoing = mutableMapOf<String, Deferred<List<Double>>>()
+    private val ongoing = mutableMapOf<String, Deferred<List<Double>?>>()
     private val barrier = Any()
     /** Lives as long as the process, so a closed page does not cancel a computation another page needs. */
     private val section = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -89,11 +90,25 @@ object ImageTone {
             ongoing.getOrPut(image) { section.async { calculate(hostApp, image) } }
         }
         val result = task.await()
-        synchronized(barrier) { known[image] = result; ongoing.remove(image) }
-        return result
+        // Only a picture that was really read is remembered (empty: it has no hue). One that did not load is asked for again,
+        // else its page stayed without a glow until the app was closed.
+        synchronized(barrier) { if (result != null) known[image] = result; ongoing.remove(image) }
+        return result.orEmpty()
     }
 
-    private suspend fun calculate(context: Context, image: String): List<Double> {
+    /** [tones] for a glow that stands as long as its page: a picture that did not load is tried again a few times. */
+    suspend fun tonesPatient(context: Context, image: String): List<Double> {
+        for (pause in RetryPauses) {
+            val tones = tones(context, image)
+            if (tones.isNotEmpty() || remembered(image) != null) return tones
+            delay(pause)
+        }
+        return tones(context, image)
+    }
+    private val RetryPauses = listOf(1_000L, 3_000L, 9_000L)
+
+    /** `null`: the picture did not load. */
+    private suspend fun calculate(context: Context, image: String): List<Double>? {
         // Decoded at about 4x the counting size by power-of-two sampling only (INEXACT: no filtered scale in the decoder), then
         // brought to 48 px on the long side with a tent filter over every source pixel, like `CGImageSourceCreateThumbnailAtIndex`
         // (ImageTone.swift:122-127, max pixel size 48). A plain 48 px decode sampled every second or third pixel: on a picture
@@ -106,7 +121,7 @@ object ImageTone {
                 ImageRequest.Builder(context).data(image).size(TONE_SIZE * 4).precision(coil3.size.Precision.INEXACT)
                     .allowHardware(false).memoryCacheKey("$image#bildton").build()
             ) as? SuccessResult)?.image?.toBitmap()
-        }.getOrNull() ?: return emptyList()
+        }.getOrNull() ?: return null
         return withContext(Dispatchers.Default) {
             val width = bitMap.width
             val height = bitMap.height

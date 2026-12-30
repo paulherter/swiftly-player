@@ -4,14 +4,15 @@
 use crate::anim::Motion;
 use crate::cx::Cx;
 use crate::env::Env;
+use crate::field::TextHit;
 use crate::focus::{Focus, FocusId, FocusMap, Item, NavKey, Outcome};
 use crate::interact::{Cursor, PressStyle};
 use crate::tree::{
     FocusNode, Ghost, HitEntry, NodeState, PaintCx, Press, RNode, Rec, Win, Xf, apply, child_id,
-    collect_ids, extract_exits, find_key, focus_nodes, frame_of_key, hit, materialize, mirror,
-    paint, reconcile, scroll_nodes,
+    collect_ids, extract_exits, find_key, focus_nodes, frame_of_key, hit, holds_key, materialize,
+    mirror, paint, paint_ghost, reconcile, scroll_nodes,
 };
-use crate::tree::{PEntry, bar_views, pointer_hit};
+use crate::tree::{PEntry, Top, bar_views, pointer_hit, top_at};
 use crate::tuning;
 use crate::view::{Action, Edge, Key, Node};
 use std::collections::{HashMap, HashSet};
@@ -329,6 +330,7 @@ impl<P: PartialEq + Clone> Ui<P> {
                 &mut old,
                 Point::new(0.0, 0.0),
                 (None, false),
+                None,
                 &self.states,
                 seen,
                 &mut gone,
@@ -353,6 +355,10 @@ impl<P: PartialEq + Clone> Ui<P> {
             }
         }
         self.ghosts.extend(gone);
+        // The node it stood in left as well: it plays out over the rest.
+        for g in &mut self.ghosts {
+            g.place = g.place.filter(|(home, _)| seen.contains(home));
+        }
         let mut keep = HashSet::new();
         for g in &self.ghosts {
             collect_ids(&g.node, &mut keep);
@@ -426,21 +432,16 @@ impl<P: PartialEq + Clone> Ui<P> {
                 list: &mut list,
                 text: &mut ts,
                 states: &self.states,
+                ghosts: &self.ghosts,
                 on: 0.0,
                 held: 0.0,
                 over: 0.0,
             };
             paint(root, Point::new(0.0, 0.0), Xf::ID, &mut pc, true, 0.0);
-            for g in &self.ghosts {
-                if let Some(clip) = g.clip {
-                    pc.list.push_clip(clip);
-                }
+            for g in self.ghosts.iter().filter(|g| g.place.is_none()) {
                 pc.list.set_front(g.front);
-                paint(&g.node, g.origin, Xf::ID, &mut pc, false, 0.0);
+                paint_ghost(g, &mut pc);
                 pc.list.set_front(false);
-                if g.clip.is_some() {
-                    pc.list.pop_clip();
-                }
             }
         }
         if let Some((text, anchor)) = self.visible_tooltip(now_ms) {
@@ -655,6 +656,16 @@ impl<P: PartialEq + Clone> Ui<P> {
                 press_node = Some(id);
             }
         }
+        if self.cx.mouse_press.get()
+            && !suppress_tap
+            && let Some(e) = entries.iter().rev().find(|e| e.gestures.tap.is_some())
+            && e.text_box
+            && let Some(action) = e.gestures.tap
+        {
+            // A text field has the keyboard as soon as the mouse is down on it, so a drag from there marks text.
+            self.events.push(UiEvent::Tap(action));
+            suppress_tap = true;
+        }
         self.arena = Some(Arena {
             down: Point::new(x, y),
             down_t: now_ms,
@@ -667,6 +678,22 @@ impl<P: PartialEq + Clone> Ui<P> {
             mode,
             samples: vec![(now_ms, x, y)],
         });
+    }
+
+    /// Which part of a text field ([`Node::text_box`]) lies at `(x, y)`.
+    pub fn text_hit(&self, x: f32, y: f32) -> TextHit {
+        let Some(root) = &self.root else {
+            return TextHit::Outside;
+        };
+        let mut entries = Vec::new();
+        hit(root, Point::new(x, y), &self.states, &mut entries);
+        match entries.iter().rev().find(|e| e.gestures.tap.is_some()) {
+            Some(e) if e.text_box => TextHit::Field {
+                live: holds_key(root, e.id, crate::field::CONTENT_KEY.into()),
+            },
+            _ if entries.iter().any(|e| e.text_box) => TextHit::Button,
+            _ => TextHit::Outside,
+        }
     }
 
     /// Whether the touch that is down went down on nothing: no pressable node, no scroller and no gesture under it. A host
@@ -745,15 +772,13 @@ impl<P: PartialEq + Clone> Ui<P> {
         v
     }
 
-    /// The innermost bar whose edge strip holds `(x, y)`.
+    /// The innermost bar whose edge strip holds `(x, y)`, unless something lies over it there.
     fn bar_under(&self, x: f32, y: f32) -> Option<(u64, Rect)> {
-        self.bar_list().into_iter().rev().find(|(_, v)| {
-            x >= v.x + v.w - crate::scrollbar::ZONE
-                && x <= v.x + v.w
-                && y >= v.y
-                && y <= v.y + v.h
-                && v.h >= 2.0 * crate::scrollbar::MIN_THUMB
-        })
+        let root = self.root.as_ref()?;
+        match top_at(root, Point::new(x, y), Point::new(0.0, 0.0), &self.states)? {
+            Top::Bar(id, v) => Some((id, v)),
+            Top::Other => None,
+        }
     }
 
     /// The pointer (no button) moved: the bar under it is hot (wider while it shows); it does not wake on its own.

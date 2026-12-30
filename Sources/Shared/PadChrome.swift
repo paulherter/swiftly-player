@@ -262,7 +262,7 @@ struct SidebarBookmarks: View {
                     }
                 }
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .pointerCalm()
         }
         .padding(.horizontal, SwiftlyTokens.Spacing.sm)

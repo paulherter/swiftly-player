@@ -38,10 +38,10 @@ import de.paulherter.swiftly.SettingGroup
 import de.paulherter.swiftly.SheetRequest
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.ValueRow
-import de.paulherter.swiftly.readColumn
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.design.SwiftlyTokens
-import de.paulherter.swiftly.design.parts.SwiftlyNoticeCard
+import de.paulherter.swiftly.design.parts.SwiftlySupportHint
+import de.paulherter.swiftly.design.parts.SwiftlySupportPageMetric
 import de.paulherter.swiftly.shared.SecondaryButton
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
@@ -56,34 +56,28 @@ import kotlinx.coroutines.delay
 /** The ask, as a sheet from below (`app.sheet`): mark, intro, then what this build offers. */
 fun supportSheetShow(app: SwiftlyApplication, fromLooks: Boolean = false) {
     // The store build's sheet is iOS's "Hilf Swiftly zu wachsen": full height, in the look's glow, its own X.
-    // A build that sells nothing shows a plain sheet with its one field.
+    // A build that sells nothing shows a plain sheet with the code or its one field.
     val keyEntry = app.support.keyEntry
-    val grow = !app.isTv && keyEntry == null
+    val grow = !app.isTv && app.support.keyWord == null
+    val page = if (grow) GrowPageState(app, done = false) else null
     app.sheet.value = SheetRequest(keyEntry ?: translated("Swiftly unterstützen"), emptyList(), null, heading = !grow, full = grow,
-        backdrop = if (grow) ({ GrowBackdrop(app) }) else null, content = { close ->
+        window = SwiftlySupportPageMetric.window, backdrop = page?.let { ({ GrowBackdrop(it) }) }, content = { close ->
         if (fromLooks) {
             // Closing without a purchase ends the preview that led here (`LookTryOn`).
             val context = LocalContext.current
             DisposableEffect(Unit) { onDispose { app.looks.supportClosed(context) } }
         }
-        FlavorSupport.PhoneSheetBody(app, close)
+        if (page != null) GrowSheetBody(app, page, close) else FlavorSupport.PhoneSheetBody(app, close)
     }) { }
 }
 
 /** After a purchase or an accepted key: what is new, with a preview of the icons. */
 fun supportThanksShow(app: SwiftlyApplication, open: (Destination) -> Unit) {
-    val grow = !app.isTv
-    app.sheet.value = SheetRequest(translated("Danke. Du bist dabei."), emptyList(), null, heading = !grow, full = grow,
-        backdrop = if (grow) ({ GrowBackdrop(app) }) else null, content = { close ->
-        if (app.isTv) ThanksBody(app, close, open) else GrowThanksBody(app, close) { app.looks.goHome() }
+    val page = if (app.isTv) null else GrowPageState(app, done = true)
+    app.sheet.value = SheetRequest(translated("Danke. Du bist dabei."), emptyList(), null, heading = page == null, full = page != null,
+        window = SwiftlySupportPageMetric.window, backdrop = page?.let { ({ GrowBackdrop(it) }) }, content = { close ->
+        if (page == null) ThanksBody(app, close, open) else GrowThanksBody(app, page, close)
     }) { }
-}
-
-/** The look's soft glow behind the full support sheets, as on the home page. */
-@Composable
-private fun BoxScope.GrowBackdrop(app: SwiftlyApplication) {
-    val p = app.looks.palette.value
-    LookGlowLayer(p.glowColor, p.glowTint, app.looks.glowOpacity["soft"] ?: p.glowOpacity, Modifier.align(Alignment.TopCenter))
 }
 
 /**
@@ -103,12 +97,13 @@ fun SupportPromptWatcher(app: SwiftlyApplication, ask: () -> Unit, thanks: () ->
         if (!app.isTv && app.looks.askedThisSession) return@LaunchedEffect
         // On TV "What's new" is the one big ask; the support ask waits for the next time.
         if (app.isTv && (app.looks.tvWhatsNew.value != null || app.looks.tvGift.value != null)) return@LaunchedEffect
-        // No popup any more: the package's notice shows at the top of Home (phone); the sheet opens only on a tap.
+        // No popup any more: the package's hint shows on Home (phone); the sheet opens only on a tap.
         if (!app.isTv && !support.noticeOpen.value && support.decide().showsCard) {
             support.answer("shown")
             support.noticeOpen.value = true
         }
     }
+    // An open offer takes the thanks itself (`GrowSheetBody`) and clears the request before this wait is over.
     de.paulherter.swiftly.OnceDue(support.thanksDue, false, ready = idle) { delay(400); thanks }
 }
 
@@ -204,17 +199,16 @@ fun SupportHeaderHeart(app: SwiftlyApplication) {
 private var heartHasBeaten = false
 
 /**
- * **The rare notice at the top of the home page** (iOS `SupportAsk`). No pop-up: a card of the notice family that says Swiftly is
- * free and that supporting is a choice. One tap on the cross closes it; "Unterstützen" opens the support sheet. When it shows is
- * the core's rule (`SupportPromptWatcher`), and its showing is recorded there, so closing it needs no answer.
+ * **The rare support hint on the home page** (iOS `SupportAsk`), under "Weiterschauen". No pop-up: a card that says Swiftly is free and that
+ * supporting is a choice. The cross closes it, a tap opens the support page. When it shows is the core's rule (`SupportPromptWatcher`),
+ * and its showing is recorded there, so closing it needs no answer. The drawing is the package's `SwiftlySupportHint`.
  */
 @Composable
-fun SupportHomeCard(app: SwiftlyApplication) {
-    SwiftlyNoticeCard(
-        translated("Swiftly ist kostenlos. Wenn es dir gefällt, kannst du es freiwillig unterstützen."),
-        translated("Unterstützen"), { supportSheetShow(app) }, translated("Ausblenden"), { app.support.noticeOpen.value = false },
-        closeGlyph = { Symbol(Glyph.Cross, 13.dp, color = Theme.fontVeryQuiet, strength = Strength.Semibold) },
-        modifier = Modifier.padding(horizontal = Theme.edgeSpacing).readColumn(LocalWide.current), // the page's margin outside
+fun SupportHomeCard(app: SwiftlyApplication, modifier: Modifier = Modifier) {
+    SwiftlySupportHint(
+        translated("Swiftly ist kostenlos"), translated("Wenn es dir gefällt, kannst du es freiwillig unterstützen."), translated("Unterstützen"),
+        remember { SupportLooks.fan(app.looks) }, AppLook.glyph(Glyph.Cross, Strength.Semibold), translated("Ausblenden"), wide = LocalWide.current,
+        onOpen = { supportSheetShow(app) }, onClose = { app.support.noticeOpen.value = false }, modifier = modifier.padding(horizontal = Theme.edgeSpacing),
     )
 }
 

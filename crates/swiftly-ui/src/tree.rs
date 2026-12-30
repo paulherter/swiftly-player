@@ -184,6 +184,8 @@ pub(crate) struct RNode {
     pub paint: Vec<Paint>,
     pub gestures: Gestures,
     pub press_feedback: bool,
+    /// `Node::on_tap_silent`: a button without feedback, or a surface that only keeps clicks from what lies under it.
+    pub quiet_tap: bool,
     pub snap_pixels: bool,
     pub scroll: Option<ScrollSpec>,
     pub clip: bool,
@@ -207,6 +209,7 @@ pub(crate) struct RNode {
     pub a11y: Option<Box<crate::a11y::A11yNode>>,
     /// Where the node animates to when it is removed, and how.
     pub exit: Option<(f32, f32)>,
+    pub exit_beneath: bool,
     pub exit_motion: Option<Motion>,
     pub exit_offset: Option<(f32, f32)>,
     pub motion: Motion,
@@ -324,6 +327,7 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
         n.interact.hoverable = false;
         n.interact.ring = None;
     }
+    let quiet_tap = n.gestures.tap.is_some() && !n.press_feedback && !n.interact.text_box;
     n.press_feedback = n.press_feedback && n.interact.press != PressStyle::None;
     let motion = n.motion.resolved(rec.reduce);
     let chosen = n.interact.chosen;
@@ -445,6 +449,7 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
         paint: n.paint,
         gestures: n.gestures,
         press_feedback: n.press_feedback,
+        quiet_tap,
         snap_pixels: n.snap_pixels,
         scroll: n.scroll,
         clip: n.clip,
@@ -465,6 +470,7 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
         fade_role: n.fade_role,
         a11y: n.a11y,
         exit: n.exit,
+        exit_beneath: n.exit_beneath,
         exit_motion: n.exit_motion,
         exit_offset: n.exit_offset,
         tones: n.tones,
@@ -672,6 +678,7 @@ pub(crate) struct HitEntry {
     pub gestures: Gestures,
     pub press: bool,
     pub scroll: Option<ScrollSpec>,
+    pub text_box: bool,
 }
 
 fn paint_order(n: &RNode) -> Vec<usize> {
@@ -699,6 +706,7 @@ pub(crate) fn hit(
         gestures: n.gestures,
         press: n.press_feedback,
         scroll: n.scroll,
+        text_box: n.interact.text_box,
     });
     let mut local = Point::new(p.x - n.placed().x, p.y - n.placed().y);
     if let Some(spec) = n.scroll {
@@ -851,6 +859,8 @@ pub(crate) struct PaintCx<'a> {
     pub list: &'a mut DrawList,
     pub text: &'a mut TextSystem,
     pub states: &'a HashMap<u64, NodeState>,
+    /// The leaving nodes; those with a `place` are drawn by the node they stood in.
+    pub ghosts: &'a [Ghost],
     /// How far the nearest node with `Node::chosen` is chosen, and the nearest pressable is held.
     pub on: f32,
     pub held: f32,
@@ -1006,13 +1016,30 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
             Axis::Vertical => child_origin.y -= s.scroll_pos as f32,
         }
     }
+    let ghosts = pc.ghosts;
+    // What leaves beneath its successor, drawn before the child at `index` (`None`: after the last one).
+    let beneath = |index: Option<usize>, pc: &mut PaintCx| {
+        for g in ghosts {
+            let here = g.place.is_some_and(|(home, at)| {
+                home == n.id && index.map_or(at >= n.children.len(), |i| at == i)
+            });
+            if here {
+                paint_ghost(g, pc);
+            }
+        }
+    };
     if let Some(l) = &n.lazy {
+        beneath(None, pc);
         for it in &l.items {
             paint(it, child_origin, xf2, pc, false, fk);
         }
     }
     for i in paint_order(n) {
+        beneath(Some(i), pc);
         paint(&n.children[i], child_origin, xf2, pc, false, fk);
+    }
+    if n.lazy.is_none() {
+        beneath(None, pc);
     }
     if n.rail_end > 0.0 {
         let end = screen.x + screen.w;
@@ -1081,7 +1108,8 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
     }
 }
 
-/// Screen frames (window points, scroll offsets of the parents applied) of the vertical scroll views in tree order.
+/// Screen frames (window points, scroll offsets of the parents applied) of the vertical scroll views in tree order, the
+/// built items of lazy lists included.
 pub(crate) fn bar_views(
     n: &RNode,
     origin: Point,
@@ -1109,9 +1137,68 @@ pub(crate) fn bar_views(
             }
         }
     }
-    for c in &n.children {
+    let items = n.lazy.iter().flat_map(|l| l.items.iter());
+    for c in n.children.iter().chain(items) {
         bar_views(c, child_origin, states, out);
     }
+}
+
+/// What the pointer at a point meets first.
+pub(crate) enum Top {
+    /// The edge strip of this scroll view, with the frame of the view in window points.
+    Bar(u64, Rect),
+    /// Something else that takes a press.
+    Other,
+}
+
+/// What lies on top at `p` (in the parent's coordinates, `origin` is where the parent's content starts in window points),
+/// by the rules of [`hit`]: a bar under a window, a sheet or a menu is out of reach. A view's bar lies over its own content,
+/// the bar of a view inside it over that.
+pub(crate) fn top_at(
+    n: &RNode,
+    p: Point,
+    origin: Point,
+    states: &HashMap<u64, NodeState>,
+) -> Option<Top> {
+    if n.skipped() || !n.reaches(p) {
+        return None;
+    }
+    let r = n.placed();
+    let mut local = Point::new(p.x - r.x, p.y - r.y);
+    let mut inner = Point::new(origin.x + r.x, origin.y + r.y);
+    if let Some(spec) = n.scroll {
+        let off = states.get(&n.id).map_or(0.0, |s| s.scroll_pos as f32);
+        match spec.axis {
+            Axis::Horizontal => {
+                local.x += off;
+                inner.x -= off;
+            }
+            Axis::Vertical => {
+                local.y += off;
+                inner.y -= off;
+            }
+        }
+    }
+    let items = n.lazy.iter().flat_map(|l| l.items.iter().rev());
+    let order = paint_order(n);
+    let top = items
+        .chain(order.iter().rev().map(|&i| &n.children[i]))
+        .find_map(|c| top_at(c, local, inner, states));
+    if let Some(Top::Bar(..)) = top {
+        return top;
+    }
+    let bar = n.scroll.is_some_and(|s| s.axis == Axis::Vertical)
+        && r.contains(p)
+        && p.x >= r.x + r.w - crate::scrollbar::ZONE
+        && r.h >= 2.0 * crate::scrollbar::MIN_THUMB
+        && states
+            .get(&n.id)
+            .and_then(|s| s.scroll.as_ref())
+            .is_some_and(|b| b.metrics.scrollable());
+    if bar {
+        return Some(Top::Bar(n.id, r.offset(origin.x, origin.y)));
+    }
+    top.or_else(|| (!n.is_inert() && r.contains(p)).then_some(Top::Other))
 }
 
 /// The shadow of a focus look with its alpha scaled by the focus amount `k`.
@@ -1339,6 +1426,7 @@ fn paint_one(p: &Paint, r: Rect, screen: swiftly_render::Rect, xf: Xf, pc: &mut 
                 pc.list.fill(line, lines.color.get(), w / 2.0);
             }
         }
+        Paint::Ticket(stage) => stage.paint(pc.list, screen, xf.s),
         Paint::Shadow { style, radius } => {
             let mut s = *style;
             s.dx *= xf.s;
@@ -1390,6 +1478,15 @@ pub(crate) fn find_key(n: &RNode, key: Key) -> Option<u64> {
         }
     }
     n.children.iter().find_map(|c| find_key(c, key))
+}
+
+/// Whether the node `id` has a node with `key` in it.
+pub(crate) fn holds_key(n: &RNode, id: u64, key: Key) -> bool {
+    if n.id == id {
+        return find_key(n, key).is_some();
+    }
+    let items = n.lazy.iter().flat_map(|l| l.items.iter());
+    items.chain(&n.children).any(|c| holds_key(c, id, key))
 }
 
 /// The frame `(x, y, w, h)` in window points of the first node with `key`, scroll offsets included.
@@ -1560,8 +1657,71 @@ fn leaf_role(r: crate::a11y::Role) -> bool {
     )
 }
 
+/// What stands in `n`, itself left out. The built items of lazy lists come first, as in [`a11y_nodes`].
+fn inside(n: &RNode) -> impl Iterator<Item = &RNode> {
+    let items = n.lazy.iter().flat_map(|l| l.items.iter());
+    items.chain(&n.children).filter(|c| !c.skipped())
+}
+
+/// Whether `n` takes clicks but is no button to a screen reader: a card or a ground that only keeps them from what lies under
+/// it. It has controls of its own inside, or nothing at all to see or read but its colour. A silent tap on an icon or a text
+/// stays a button, and so does everything that takes focus or was described.
+fn catches_clicks(n: &RNode) -> bool {
+    n.quiet_tap
+        && n.a11y.is_none()
+        && n.focus.is_none()
+        && n.gestures.long_press.is_none()
+        && (inside(n).any(has_control) || !has_content(n))
+}
+
+/// Whether `n` or something in it is a control to a screen reader.
+fn has_control(n: &RNode) -> bool {
+    use crate::a11y::Role;
+    match n.a11y.as_deref() {
+        Some(a) if a.role == Role::Decorative => return false,
+        Some(a) if leaf_role(a.role) => {
+            return !matches!(a.role, Role::Text | Role::Heading | Role::Image);
+        }
+        Some(_) => {}
+        None if n.gestures.tap.is_some()
+            || n.gestures.long_press.is_some()
+            || n.focus.is_some() =>
+        {
+            return !catches_clicks(n) || inside(n).any(has_control);
+        }
+        None => {}
+    }
+    inside(n).any(has_control)
+}
+
+/// Whether `n` or something in it shows more than plain surfaces.
+fn has_content(n: &RNode) -> bool {
+    use crate::a11y::Role;
+    match n.a11y.as_deref() {
+        Some(a) if a.role == Role::Decorative => return false,
+        Some(_) => return true,
+        None => {}
+    }
+    let surface = |p: &Paint| {
+        matches!(
+            p,
+            Paint::Fill { .. }
+                | Paint::Linear { .. }
+                | Paint::Stops { .. }
+                | Paint::Radial { .. }
+                | Paint::Blur { .. }
+                | Paint::BlurSaturated { .. }
+                | Paint::BlurFade { .. }
+                | Paint::Glass { .. }
+                | Paint::Stroke { .. }
+                | Paint::Shadow { .. }
+        )
+    };
+    !n.paint.iter().all(surface) || inside(n).any(has_content)
+}
+
 /// Builds the screen-reader nodes of `n` (explicit descriptions where a view gave them; otherwise buttons for
-/// everything that takes a tap or focus and static text for the rest) with frames in window points. Plain layout
+/// everything that takes a tap or focus, surfaces that only catch clicks aside, and static text for the rest) with frames in window points. Plain layout
 /// nodes disappear: their children are hoisted into `out`.
 pub(crate) fn a11y_nodes(
     n: &RNode,
@@ -1584,7 +1744,8 @@ pub(crate) fn a11y_nodes(
         }
     }
     let interactive =
-        n.gestures.tap.is_some() || n.gestures.long_press.is_some() || n.focus.is_some();
+        (n.gestures.tap.is_some() || n.gestures.long_press.is_some() || n.focus.is_some())
+            && !catches_clicks(n);
     let mut node = match n.a11y.as_deref() {
         Some(t) if t.role == Role::Decorative => return,
         Some(t) => t.clone(),
@@ -1658,8 +1819,19 @@ pub(crate) fn a11y_nodes(
     out.push(node);
 }
 
+/// Draws a leaving node where its last layout had it.
+pub(crate) fn paint_ghost(g: &Ghost, pc: &mut PaintCx) {
+    if let Some(clip) = g.clip {
+        pc.list.push_clip(clip);
+    }
+    paint(&g.node, g.origin, Xf::ID, pc, false, 0.0);
+    if g.clip.is_some() {
+        pc.list.pop_clip();
+    }
+}
+
 /// A node that left the tree and plays its exit transition (`Node::exit_to`) before it disappears. It keeps the frames of
-/// its last layout and is drawn over the rest; taps, focus and hover no longer reach it.
+/// its last layout and is drawn over the rest, or at its `place`; taps, focus and hover no longer reach it.
 pub(crate) struct Ghost {
     pub node: RNode,
     /// Window position of the parent's content origin (where `node.frame` is relative to).
@@ -1668,6 +1840,8 @@ pub(crate) struct Ghost {
     pub clip: Option<swiftly_render::Rect>,
     /// It leaves out of a layer over the window.
     pub front: bool,
+    /// `Node::exit_beneath`: the nearest node around it that is still there, and the child index it had in there.
+    pub place: Option<(u64, usize)>,
 }
 
 /// Moves every node with an exit transition that is not in `seen` out of `old` (the previous tree). Nodes inside an
@@ -1676,6 +1850,7 @@ pub(crate) fn extract_exits(
     old: &mut RNode,
     origin: Point,
     (clip, front): (Option<swiftly_render::Rect>, bool),
+    place: Option<(u64, usize)>,
     states: &HashMap<u64, NodeState>,
     seen: &HashSet<u64>,
     out: &mut Vec<Ghost>,
@@ -1698,10 +1873,16 @@ pub(crate) fn extract_exits(
             Axis::Vertical => child_origin.y -= off,
         }
     }
+    // A child that leaves beneath keeps its place in the nearest node that stays: in `old`, else where `old` itself stood.
+    let id = old.id;
+    let place_of = |i: usize| if stays { Some((id, i)) } else { place };
     let mut i = 0;
+    // The index in the tree as it was: `i` falls behind with every node taken out.
+    let mut at = 0;
     while i < old.children.len() {
         if leaves(&old.children[i]) {
             out.push(Ghost {
+                place: place_of(at).filter(|_| old.children[i].exit_beneath),
                 front: front || old.children[i].over_window,
                 node: old.children.remove(i),
                 origin: child_origin,
@@ -1709,21 +1890,39 @@ pub(crate) fn extract_exits(
             });
         } else {
             let c = &mut old.children[i];
-            extract_exits(c, child_origin, (clip, front), states, seen, out);
+            extract_exits(
+                c,
+                child_origin,
+                (clip, front),
+                place_of(at),
+                states,
+                seen,
+                out,
+            );
             i += 1;
         }
+        at += 1;
     }
     if let Some(l) = old.lazy.as_mut() {
         for mut it in std::mem::take(&mut l.items) {
             if leaves(&it) {
                 out.push(Ghost {
+                    place: place_of(usize::MAX).filter(|_| it.exit_beneath),
                     front: front || it.over_window,
                     node: it,
                     origin: child_origin,
                     clip,
                 });
             } else {
-                extract_exits(&mut it, child_origin, (clip, front), states, seen, out);
+                extract_exits(
+                    &mut it,
+                    child_origin,
+                    (clip, front),
+                    place_of(usize::MAX),
+                    states,
+                    seen,
+                    out,
+                );
             }
         }
     }

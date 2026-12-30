@@ -660,7 +660,7 @@ struct ServerLogsView: View {
                         .animation(Theme.reveal, value: isLoading)
                     Color.clear.frame(height: 1).id("end")
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
                 .onChange(of: isOpen) { _, open in if open { proxy.scrollTo("end", anchor: .bottom) } }
             }
             .fadingUnderSubpageHeader(title: title) {

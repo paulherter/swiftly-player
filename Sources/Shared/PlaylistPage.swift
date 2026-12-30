@@ -154,7 +154,7 @@ struct PlaylistView: View {
             .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             .opacity(shown.isEmpty ? 0 : 1)
         }
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
         .animation(Theme.reveal, value: shown.isEmpty)
         .scrollDistance {
             let clamped = min(max($0, 0), Theme.valueRailsDistance)

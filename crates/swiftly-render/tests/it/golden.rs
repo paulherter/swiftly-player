@@ -35,6 +35,50 @@ fn goldens_have_the_expected_content() {
     );
 }
 
+/// A plane that lies flat is the picture itself, wherever the list is moved to, and one that reaches behind the eye is left out.
+#[test]
+fn a_flat_plane_is_the_picture_itself() {
+    let mut scene = common::poster();
+    let uv = scene.list.quads()[0].uv;
+    let clear = scene.clear;
+    let draw = |scene: &common::Scene, list: &swiftly_render::DrawList| {
+        SoftwareRenderer::render(list, clear, &scene.sources())
+    };
+    let empty = swiftly_render::DrawList::new(140.0, 198.0, 1.0);
+    let (mut picture, mut plane, mut behind) = (empty.clone(), empty.clone(), empty);
+    let white = swiftly_render::Color::WHITE;
+    picture.image(
+        swiftly_render::Rect::new(12.0, 12.0, 116.0, 174.0),
+        uv,
+        white,
+        0.0,
+    );
+    plane.plane(
+        uv,
+        [[116.0, 0.0, 12.0], [0.0, 174.0, 12.0], [0.0, 0.0, 1.0]],
+        white,
+        None,
+    );
+    behind.plane(
+        uv,
+        [[116.0, 0.0, 12.0], [0.0, 174.0, 12.0], [-1.2, 0.0, 1.0]],
+        white,
+        None,
+    );
+    assert!(behind.quads().is_empty());
+    let (max, _) = draw(&scene, &picture).diff(&draw(&scene, &plane));
+    assert!(max <= 1, "{max} levels apart");
+    scene.list = plane;
+    for q in [&mut picture, &mut scene.list] {
+        for q in q.quads_mut() {
+            q.rect.x -= 7.0;
+            q.rect.y += 5.0;
+        }
+    }
+    let (max, _) = draw(&scene, &picture).diff(&draw(&scene, &scene.list));
+    assert!(max <= 1, "moved with its list: {max} levels apart");
+}
+
 /// Skips (with a note) when the machine has no GPU adapter.
 fn gpu() -> Option<GpuContext> {
     match GpuContext::headless() {

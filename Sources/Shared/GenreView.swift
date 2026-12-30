@@ -126,7 +126,7 @@ struct GenreView: View {
             .padding(.top, Self.firstRowTop)
             .padding(.bottom, (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg))
         }
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
         #if os(tvOS)
         .onScrollGeometryChange(for: CGFloat.self) {
             $0.contentOffset.y + $0.contentInsets.top

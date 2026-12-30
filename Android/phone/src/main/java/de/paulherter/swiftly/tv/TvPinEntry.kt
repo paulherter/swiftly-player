@@ -58,7 +58,7 @@ internal fun TvPinEntry(pin: de.paulherter.swiftly.rustcore.ProfilePinPart, send
     Box(Modifier.padding(top = 10.dp).graphicsLayer { translationX = shakeX.value * density }) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             repeat(4) { i ->
-                val shape = smoothRoundedShape(TvTheme.corner)
+                val shape = smoothRoundedShape(TvTheme.cornerCover)
                 Box(Modifier.size(60.dp, 80.dp).clip(shape).background(Theme.raised)
                         .then(if (i == filled && !pin.checking) Modifier.border(2.dp, Theme.font, shape) else Modifier),
                     contentAlignment = Alignment.Center) {

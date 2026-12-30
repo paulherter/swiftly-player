@@ -359,7 +359,7 @@ private fun StepButton(label: String, symbol: String, enabled: Boolean, modifier
         modifier.heightIn(min = (row + SwiftlyTokens.Spacing.xs).dp)
             .graphicsLayerScale(scale)
             .alpha(if (enabled) 1f else SwiftlyTokens.State.disabledOpacity)
-            .clip(smoothRoundedShape((SwiftlyMenuMetric.rowRadius + 2).dp))
+            .clip(smoothRoundedShape(SwiftlyMenuMetric.stepRadius.dp))
             .background(SwiftlyTokens.Colors.surfaceControl.color)
             .repeatingTap(source, enabled, step),
         horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp, Alignment.CenterHorizontally),

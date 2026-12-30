@@ -32,7 +32,7 @@ struct AdminIssuesView: View {
                     .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                     .arrives(flow.settled)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .fadingUnderSubpageHeader(title: String(localized: "Meine Meldungen")) { back() }
             .swiftlyRefreshable { await flow.load(model) }
         }
@@ -62,7 +62,7 @@ struct AdminIssuesContent: View {
                            quiet: ("Erneut versuchen", { Task { await flow.load(model) } }))
                     .frame(minHeight: 420)
             } else if let info = flow.issues {
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     HStack(spacing: SwiftlyTokens.Spacing.sm) {
                         ForEach(info.pills, id: \.pill) { pill in
                             AppParts.chip("\(pill.title) \(pill.count)", selected: pill.selected) {
@@ -73,6 +73,7 @@ struct AdminIssuesContent: View {
                     }
                     .padding(.horizontal, Theme.margin(wide: wide))
                 }
+                .swiftlyNoScrollBars()
                 .padding(.vertical, SwiftlyTokens.Spacing.md)
                 if info.rows.isEmpty, !SeerrAdminFlow.unread(info.load, rows: 0) {
                     SwiftlyStatusPage(symbol: "checkmark.circle", title: "Keine Meldungen",
@@ -162,7 +163,7 @@ struct IssueDetailView: View {
                 VStack(alignment: .leading, spacing: 0) { content }
                     .arrives(settled, height: 420)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .scrollDismissesKeyboard(.interactively)
             .fadingUnderSubpageHeader(title: detail?.row.title ?? String(localized: "Meldung")) { back() }
         }

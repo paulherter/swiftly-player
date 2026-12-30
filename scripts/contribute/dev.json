@@ -1,0 +1,127 @@
+{
+ "name": "Swiftly Player",
+ "ask": "https://github.com/paulherter/swiftly-player/issues/new/choose",
+ "help_page": "https://github.com/paulherter/swiftly-player/blob/main/Documentation/Building.md#if-it-does-not-start",
+ "first_build": "The first build also builds every library. That takes from a few minutes on a fast computer to half an hour on an old one; later builds take seconds.",
+ "env": {"SWIFTLY_DEFAULT_LOCALE": "en"},
+ "space_gb": 10,
+ "red_on": {"windows": ["subtitles_downloaded_with_the_title_are_in_the_offline_spec", "the_system_is_asked_for_a_way"],
+  "mac": ["a_click_with_no_picture_between_press_and_release_chooses_the_size", "every_row_of_the_core_is_reached_in_the_window",
+   "the_arrows_go_into_an_open_list_and_back_to_its_row", "the_keyboard_goes_on_where_the_mouse_clicked"]},
+ "groups": {
+  "Start here": ["doctor", "run", "demo"],
+  "Other devices": ["android", "iphone", "ipad", "appletv", "mac"],
+  "Your change": ["check", "test", "picture", "texts"],
+  "A server to try things with": ["server"]
+ },
+ "commands": {
+  "doctor": {"options": ["./dev doctor android    the parts for Android; on a Mac also: apple"], "say": "look what is missing on this computer, and how to get it"},
+  "run": {
+   "say": "start the real app; it asks for your server",
+   "needs": ["compiler", "cmake", "nasm", "fontconfig", "rust", "space", "screen"],
+   "build": ["cargo", "build", "-p", "swiftly-desktop", "--features", "mpv"],
+   "say_before": ["", "The app opens now. Its messages appear here; close its window to come back."],
+   "run": [["cargo", "run", "-q", "-p", "swiftly-desktop", "--features", "mpv", "--", "--app"]]
+  },
+  "demo": {
+   "say": "start the app with invented films, no server needed",
+   "needs": ["compiler", "cmake", "nasm", "fontconfig", "rust", "space", "screen"],
+   "build": ["cargo", "build", "-p", "swiftly-desktop", "--features", "mpv"],
+   "say_before": ["", "The app opens now. Its messages appear here; close its window to come back."],
+   "run": [["cargo", "run", "-q", "-p", "swiftly-desktop", "--features", "mpv", "--", "--demo", "app"]]
+  },
+  "android": {"say": "build the app and open it on your phone, TV or emulator"},
+  "iphone": {"say": "build the app and open it in the iPhone simulator"},
+  "ipad": {"say": "the same for the iPad"},
+  "appletv": {"say": "the same for the Apple TV"},
+  "mac": {"say": "build the Mac app and open it"},
+  "check": {"options": ["./dev check --known    also the older findings, with their places"], "say": "the quick check before a pull request: design, texts, layout of the code"},
+  "test": {"options": ["./dev test --list     only name them"], "say": "run only the tests that belong to your change"},
+  "picture": {"options": ["./dev picture before.png    the name of the file, in the folder build", "--state empty, offline or loading", "--form touch or tv", "--size 1920x1080"], 
+   "say": "save a picture of the app without opening a window",
+   "file_argument": "build/picture.png",
+   "needs": ["compiler", "cmake", "nasm", "fontconfig", "rust", "space"],
+   "env": {"SWIFTLY_CONFIG_DIR": "build/profile"},
+   "build": ["cargo", "build", "-p", "swiftly-desktop", "--features", "mpv"],
+   "run": [["cargo", "run", "-q", "-p", "swiftly-desktop", "--features", "mpv", "--", "--demo", "app", "--size", "1280x800", "--frames", "60", "--png", "{file}"]],
+   "say_after": ["", "The picture is {file}"]
+  },
+  "texts": {
+   "say": "after a change in translations/: write the files the apps read, and check them",
+   "needs": ["compiler", "rust"],
+   "mark": ["cargo", "run", "--locked", "-q", "-p", "swiftly-l10n", "--features", "supporter-key", "--bin", "l10n", "--", "fill", "--mark-fresh", "{language}"],
+   "run": [
+    ["cargo", "run", "--locked", "-q", "-p", "swiftly-l10n", "--features", "supporter-key", "--bin", "l10n", "--", "generate"],
+    ["cargo", "run", "--locked", "-q", "-p", "swiftly-l10n", "--features", "supporter-key", "--bin", "l10n", "--", "check", "--strict"]
+   ]
+  },
+  "server": {
+   "say": "start a small server with invented films; sign in to it from any app",
+   "needs": ["compiler", "cmake", "nasm", "fontconfig", "rust", "space"],
+   "build": ["cargo", "build", "-p", "xtask"],
+   "say_before": ["", "Address http://localhost:8096 (from the Android emulator http://10.0.2.2:8096), user demo, password demo.", "It runs until you press Ctrl+C. Open a second terminal for the app."],
+   "run": [["cargo", "xtask", "fixture-server", "--port", "8096", "--real-shapes"]]
+  }
+ },
+ "needs": {
+  "app": {"say": "the app", "next": "./dev run", "parts": ["git", "compiler", "cmake", "nasm", "fontconfig", "curl", "rust", "mpv", "space", "screen"]},
+  "android": {"say": "Android and Android TV", "next": "./dev android", "parts": ["git", "rust", "cmake", "sdk", "java", "ndk", "android-targets", "cargo-ndk"]},
+  "apple": {"say": "iPhone, iPad and Apple TV", "next": "./dev iphone", "parts": ["a-mac", "git", "xcode", "brew", "xcodegen", "cmake", "rust", "apple-targets"]}
+ },
+ "android": {
+  "app": "de.paulherter.swiftly",
+  "core": ["Werkzeuge/rust-kern-android.sh", "all", "direct"],
+  "core_file": "build/android-core/direct/jniLibs/{abi}/libswiftly_uniffi.so",
+  "core_from": ["crates", "Cargo.lock"],
+  "install": ["./gradlew", ":phone:installDirectDebug"]
+ },
+ "apple": {
+  "project": "Swiftly.xcodeproj",
+  "mac": {
+   "spec": "project.yml",
+   "project": "Swiftly.xcodeproj",
+   "scheme": "Swiftly-iOS",
+   "identifier": "de.paulherter.swiftly.selfbuilt",
+   "versions": "Packages/SwiftlyAether/Package.resolved",
+   "packages": [
+    "FFmpegBuild",
+    "LibTrueHD",
+    "LibDovi"
+   ]
+  },
+  "iphone": {
+   "scheme": "Swiftly-iOS",
+   "device": "iPhone",
+   "products": "Debug-iphonesimulator",
+   "core": "aarch64-apple-ios-sim",
+   "part": "ios-arm64-simulator"
+  },
+  "ipad": {
+   "scheme": "Swiftly-iOS",
+   "device": "iPad",
+   "products": "Debug-iphonesimulator",
+   "core": "aarch64-apple-ios-sim",
+   "part": "ios-arm64-simulator"
+  },
+  "appletv": {
+   "scheme": "Swiftly-tvOS",
+   "device": "Apple TV",
+   "products": "Debug-appletvsimulator",
+   "core": "aarch64-apple-tvos-sim",
+   "part": "tvos-arm64-simulator"
+  },
+  "cores": [
+   {
+    "crate": "swiftly-uniffi",
+    "library": "libswiftly_uniffi.a",
+    "framework": "Packages/SwiftlyCore/SwiftlyCoreFFI.xcframework",
+    "hide_personality": true
+   }
+  ],
+  "make_project": [
+   "xcodegen",
+   "generate",
+   "--quiet"
+  ]
+ }
+}

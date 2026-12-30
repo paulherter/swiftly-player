@@ -922,7 +922,7 @@ fn the_settings_window_and_titles_open_in_place() {
 }
 
 /// No page of the window travels sideways (`ZoomTransition.swift` `SwiftlyMacPush`): "Server hinzufügen" stands in the
-/// settings window, whole from the first frame, and fades out where it stands.
+/// settings window, whole from the first frame; when it goes, the page behind comes out of the ground.
 #[test]
 fn downloads_is_a_page_and_a_sign_in_page_stands_at_once() {
     let mut s = shell();
@@ -968,7 +968,7 @@ fn downloads_is_a_page_and_a_sign_in_page_stands_at_once() {
     let grounds = column_grounds(&mut s, now + 16.0 + half);
     assert!(
         grounds.iter().any(|a| *a > 0.2 && *a < 0.8),
-        "half way out it is not half faded: {grounds:?}"
+        "half way out the page behind is not half there: {grounds:?}"
     );
     now += 16.0;
     run(&mut s, &mut now, 700.0);

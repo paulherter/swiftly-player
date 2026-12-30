@@ -9,7 +9,7 @@ const DIRECT_ONLY_KEYS: usize = 27;
 const SHARE_KEYS: usize = 33;
 const SHARE_RECEIVE_KEYS: usize = 6;
 /// All of them, in every build that has every feature.
-const ALL_KEYS: usize = 2155;
+const ALL_KEYS: usize = 2157;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -62,7 +62,7 @@ fn key_counts_match_the_sources() {
         .filter(|e| e.origin == Origin::Package)
         .count();
     // None of the hidden texts is one the package ships.
-    assert_eq!((app_only + hidden, both, package_only), (2008, 82, 65));
+    assert_eq!((app_only + hidden, both, package_only), (2010, 82, 65));
 
     // The counts come from the translation files (the source of the catalogue), not from the Apple files.
     let t = swiftly_l10n::files::load(&root()).unwrap();

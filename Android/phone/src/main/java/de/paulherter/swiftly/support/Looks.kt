@@ -111,6 +111,7 @@ class Looks(private val app: SwiftlyApplication, private val debug: Boolean = Bu
         saved.value = selection
         this.owned.value = owned.toSet()
         if (!endSeason()) run("show")
+        PassedOn.write(app)
     }
 
     /** One step of the package's `LookTryOn`; stores what became permanent. */
@@ -126,9 +127,10 @@ class Looks(private val app: SwiftlyApplication, private val debug: Boolean = Bu
             app.store.remember(SELECTION, savedSelection)
             if (change == SeasonReturn.Change.Leave) app.store.forget(BEFORE_SEASON)
             saved.value = savedSelection
+            PassedOn.write(app)
         }
         val own = state.getJSONArray("owned").strings().toSet()
-        if (own != owned.value) app.store.remember(OWNED, JSONArray(own.sorted()).toString())
+        if (own != owned.value) { app.store.remember(OWNED, JSONArray(own.sorted()).toString()); PassedOn.write(app) }
         owned.value = own
         shown.value = answer.getJSONObject("shown").toString()
         previewing.value = state.has("preview")

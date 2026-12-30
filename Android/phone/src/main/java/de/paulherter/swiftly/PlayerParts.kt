@@ -4,7 +4,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -21,6 +20,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.SwiftlyPending
 import de.paulherter.swiftly.design.parts.LocalSwiftlyGlyphSize
+import de.paulherter.swiftly.design.parts.LocalSwiftlyPlayerPillsCompact
 import de.paulherter.swiftly.design.parts.SwiftlyCloseButton
 import de.paulherter.swiftly.design.parts.SwiftlyDevice
 import de.paulherter.swiftly.design.parts.SwiftlyMenuLook
@@ -97,24 +97,44 @@ internal fun PlayerBarTop(handOver: (androidx.compose.ui.geometry.Rect) -> Unit,
 internal fun playerBarTopWidth() = 40.dp + 40.dp + SwiftlyPending.playerControlGap.dp
 
 /**
- * The row of glass pills above the timeline (iOS `BarRow`): Folgen or Sender, Untertitel & Ton, Einstellungen, and at the right end
- * the fixed slot the offers of the next step take (skip intro, next episode).
+ * The row of glass pills under the timeline (iOS `BarRow`): Folgen or Sender, Untertitel & Ton, Einstellungen. The offers of the next
+ * step stand in the page's own slot at the right end.
  */
 @Composable
 internal fun PlayerBarRow(
     showFolgen: Boolean, listSymbol: String = "rectangle.stack.fill", listLabel: String = translated("Folgen"),
     folgen: () -> Unit, tracks: () -> Unit, settings: () -> Unit, modifier: Modifier = Modifier,
-    slot: @Composable () -> Unit = {},
 ) {
-    Row(
-        modifier.fillMaxWidth().height(SwiftlyPlayerPill.height().dp),
-        horizontalArrangement = Arrangement.spacedBy(SwiftlyPending.playerControlGap.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (showFolgen) SwiftlyPlayerPill(listSymbol, listLabel, AppIcons, folgen)
-        SwiftlyPlayerPill("captions.bubble.fill", translated("Untertitel & Ton"), AppIcons, tracks)
-        SwiftlyPlayerPill("slider.horizontal.3", translated("Einstellungen"), AppIcons, settings)
-        Spacer(Modifier.weight(1f))
-        slot()
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
+        val narrow = maxWidth < playerRowNarrow
+        androidx.compose.runtime.CompositionLocalProvider(LocalSwiftlyPlayerPillsCompact provides narrow) {
+            // The words give way from the right, whole ones only: three cut words said nothing.
+            FirstThatFits(Modifier.fillMaxWidth().height(SwiftlyPlayerPill.height(SwiftlyPlayerPill.compact() || narrow).dp), 4) { variant ->
+                val words = 3 - variant
+                Row(horizontalArrangement = Arrangement.spacedBy(SwiftlyPending.playerControlGap.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (showFolgen) SwiftlyPlayerPill(listSymbol, listLabel, AppIcons, folgen, showsTitle = words > 0)
+                    SwiftlyPlayerPill("captions.bubble.fill", translated("Untertitel & Ton"), AppIcons, tracks, showsTitle = words > (if (showFolgen) 1 else 0))
+                    SwiftlyPlayerPill("slider.horizontal.3", translated("Einstellungen"), AppIcons, settings, showsTitle = words > (if (showFolgen) 2 else 1))
+                }
+            }
+        }
+    }
+}
+
+/** Under this row width the pills take the phone's size (iOS `Theme.playerRowNarrow`). */
+private val playerRowNarrow = 640.dp
+
+/** The first of [count] variants whose own width fits (SwiftUI's `ViewThatFits`); the last one where none does. */
+@Composable
+private fun FirstThatFits(modifier: Modifier, count: Int, content: @Composable (Int) -> Unit) {
+    androidx.compose.ui.layout.SubcomposeLayout(modifier) { limits ->
+        var chosen: List<androidx.compose.ui.layout.Measurable> = emptyList()
+        for (variant in 0 until count) {
+            chosen = subcompose(variant) { content(variant) }
+            if (chosen.maxOf { it.maxIntrinsicWidth(limits.maxHeight) } <= limits.maxWidth) break
+        }
+        val placed = chosen.map { it.measure(limits.copy(minWidth = 0, minHeight = 0)) }
+        layout(limits.maxWidth, limits.maxHeight) { placed.forEach { it.placeRelative(0, (limits.maxHeight - it.height) / 2) } }
     }
 }
 

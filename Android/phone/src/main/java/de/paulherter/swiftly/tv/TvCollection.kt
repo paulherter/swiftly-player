@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
 fun TvCollectionTile(app: SwiftlyApplication, s: CollectionTile, art: String, modifier: Modifier = Modifier, focusChanged: (Boolean) -> Unit = {}, perform: () -> Unit) {
     TvTile(s.poster, s.name, collectionCount(art, s.count), modifier = modifier, focusChanged = focusChanged,
              substitute = if (s.poster == null) ({
-                 CollectionMosaic(app, s.id, art, 300, Modifier.fillMaxSize(), corner = TvTheme.cornerTile, symbolText = false)
+                 CollectionMosaic(app, s.id, art, 300, Modifier.fillMaxSize(), corner = TvTheme.cornerPoster, symbolText = false)
              }) else null, perform = perform)
 }
 
@@ -137,7 +137,7 @@ private val headingInset = 9.dp
 private fun TvCollectionHeading(name: String, modifier: Modifier = Modifier, perform: () -> Unit) {
     FocusArea(modifier.offset(x = -headingInset), magnifier = TvTheme.focusPillMagnifier, press = true, perform = perform) { focus ->
         val ink = if (focus) Theme.reason else Theme.fontText
-        Column(verticalArrangement = Arrangement.Center, modifier = Modifier.clip(smoothRoundedShape(TvTheme.cornerButton)).background(if (focus) TvTheme.focusWhite else Color.White.copy(alpha = 0f))
+        Column(verticalArrangement = Arrangement.Center, modifier = Modifier.clip(smoothRoundedShape(TvTheme.cornerGrey)).background(if (focus) TvTheme.focusWhite else Color.White.copy(alpha = 0f))
                    .heightIn(min = tvDp(66f)).padding(horizontal = headingInset)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(translated("Teil der Sammlung"), style = TvTheme.rail, color = ink, maxLines = 1)

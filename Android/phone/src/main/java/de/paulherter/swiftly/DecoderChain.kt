@@ -59,6 +59,29 @@ internal fun errorKindOf(error: PlaybackException): PlayerEngine.ErrorKind {
         audio = audioMime != null, audioMime = audioMime)
 }
 
+/** What "Erneut versuchen" does differently from the start that failed. */
+internal enum class RetryPath {
+    /** The stream never came or broke off: the same way again. */
+    Same,
+    /** FFmpeg takes the sound. */
+    FfmpegSound,
+    /** The device's software decoder takes the picture. */
+    SoftwarePicture,
+    /** Everything was tried: back to the device's own choice. */
+    Device,
+}
+
+/**
+ * **The same file on the same way only fails the same way.** Each press takes the next one. [reached]: the player had read the title's tracks;
+ * without them the server or the connection failed and no decoder is to blame.
+ */
+internal fun retryPath(e: PlayerEngine.ErrorKind?, reached: Boolean, soundTried: Boolean, soundPossible: Boolean, pictureTried: Boolean): RetryPath = when {
+    !reached || e?.name?.startsWith("ERROR_CODE_IO") == true -> RetryPath.Same
+    !soundTried && soundPossible && !pictureRefused(e) -> RetryPath.FfmpegSound
+    !pictureTried && e?.audio != true -> RetryPath.SoftwarePicture
+    else -> RetryPath.Device
+}
+
 /** Live TV: the device's sound decoder failed, so the channel is prepared once more with FFmpeg for the sound (a film's [ErrorStep.FfmpegSound]). */
 internal fun liveSoundRetry(e: PlayerEngine.ErrorKind, tried: Boolean, decodes: (String?) -> Boolean): Boolean =
     e.audio && e.decoder && !tried && decodes(e.audioMime)

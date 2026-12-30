@@ -266,6 +266,7 @@ fun Subpage(
     val padColumn = LocalPadColumn.current
     val placeDeep = if (placeClose == null && !padColumn) LocalPlaceDeepClose.current else null
     val veil = pageVeil(offset)
+    val pushedTop = LocalPushedTop.current
     // Only where the title travels: not in the pinned row of a place sheet, not in the split profile's columns.
     val resting = rest?.takeIf { placeClose == null && placeDeep == null && !padColumn && pushed.stacked && pushed.title.isNotEmpty() }
     val density = LocalDensity.current.density
@@ -311,6 +312,19 @@ fun Subpage(
                     },
                     below = { below?.invoke(offset()) },
                 ) { SwiftlyHeaderTitle(pushed.title) } }
+            } else if (pushedTop != null) {
+                val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                // With a title the veil counts the row and the room above the title as the bar (iOS `pushedBar`).
+                val reach = LocalSwiftlyTopVeilReach.current + if (pushed.title.isEmpty()) 0.dp
+                    else SwiftlyEdgeFade.ownBarReach(statusBar, PadTopRowGap + de.paulherter.swiftly.design.parts.SwiftlyTopRow.height + PadTitleTop)
+                CompositionLocalProvider(LocalSwiftlyTopVeilReach provides reach) { SwiftlyPageHeader(
+                    SwiftlyHeaderMode.Pushed, leadingInset = Theme.edgeSpacing, trailingInset = Theme.edgeSpacing,
+                    scrolled = offset(), veilScrolled = veil(), showsRow = pushed.title.isNotEmpty(),
+                    top = PadTopRowGap, bottom = SUBPAGE_HEADER_BOTTOM,
+                    above = { PageTop(pushedTop, pushed.back) },
+                    trail = right,
+                    below = { below?.invoke(offset()) },
+                ) { SwiftlyHeaderTitle(pushed.title, SwiftlyHeaderTitleStyle.Subpage) } }
             } else {
                 SwiftlyPageHeader(
                     SwiftlyHeaderMode.Pushed, leadingInset = Theme.backInset, trailingInset = Theme.backInset,
@@ -518,7 +532,10 @@ fun PlaceSheet(opened: Boolean, close: () -> Unit, onGone: () -> Unit, back: () 
     val motion = de.paulherter.swiftly.design.SwiftlyTokens.Motion.sheet
     // Every opening starts at the top like the iOS system sheet: a new key per opening, so the pages' saved scroll positions
     // (the host keeps them by page) are not taken back (round 6, cell 7: the profile reopened scrolled, the account card hidden).
-    val openings = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    // Counted while composing, not in the effect below: that built the pages twice per opening and threw the first ones away, and
+    // with them what a page takes only once (the link of a scanned code).
+    val turns = androidx.compose.runtime.remember { intArrayOf(0) }
+    val opening = androidx.compose.runtime.remember(opened) { if (opened) turns[0]++; turns[0] }
     // `rise` runs 0..1 and the card moves by `rise` times the screen height: the spring's default rest threshold (0.01) would stop it
     // up to a hundredth of the height (about 24 px) short of its place and snap the last stretch in one frame. A quarter pixel instead.
     val screenHeight = androidx.compose.ui.platform.LocalContext.current.resources.displayMetrics.heightPixels
@@ -527,7 +544,7 @@ fun PlaceSheet(opened: Boolean, close: () -> Unit, onGone: () -> Unit, back: () 
     // the speed the finger let go and does not stop and start again.
     val flung = androidx.compose.runtime.remember { floatArrayOf(0f) }
     androidx.compose.runtime.LaunchedEffect(opened) {
-        if (opened) { openings.intValue++; drag.snapTo(0f); rise.animateTo(1f, motion.spec(visibilityThreshold = rest)) }
+        if (opened) { drag.snapTo(0f); rise.animateTo(1f, motion.spec(visibilityThreshold = rest)) }
         else {
             val v = flung[0]; flung[0] = 0f
             rise.animateTo(0f, motion.spec(exit = true, visibilityThreshold = rest), initialVelocity = -v / screenHeight)
@@ -585,7 +602,7 @@ fun PlaceSheet(opened: Boolean, close: () -> Unit, onGone: () -> Unit, back: () 
             // The card already stands below the status bar: its pages must not pad for it again.
             .then(if (wideSheet) Modifier else Modifier.consumeWindowInsets(androidx.compose.foundation.layout.WindowInsets.statusBars))
             .nestedScroll(pullFromContent)) {
-            androidx.compose.runtime.key(openings.intValue) { content() }
+            androidx.compose.runtime.key(opening) { content() }
             // The grab edge: a drag down moves the card with the finger; past a fifth of the screen or a flick it closes.
             Box(Modifier.fillMaxWidth().height(SheetGrabHeight)
                 .draggable(dragState, androidx.compose.foundation.gestures.Orientation.Vertical,

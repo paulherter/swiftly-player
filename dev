@@ -1,0 +1,14 @@
+#!/bin/sh
+# One command for everything: ./dev shows the list. The work is done by scripts/contribute/dev.py.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+for python in python3 python; do
+  if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+    exec "$python" "$here/scripts/contribute/dev.py" "$@"
+  fi
+done
+echo "Python 3.9 or newer is missing. Install it, then run the same command again:"
+echo "  Fedora          sudo dnf install -y python3"
+echo "  Ubuntu, Debian  sudo apt install -y python3"
+echo "  Arch            sudo pacman -S --needed python"
+echo "  Mac             xcode-select --install"
+exit 1

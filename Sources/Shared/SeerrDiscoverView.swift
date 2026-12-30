@@ -30,7 +30,7 @@ struct SeerrDiscoverView: View {
         VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
             RailTitle(name: rail.title)
                 .padding(.horizontal, Theme.margin(wide: wide))
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
                     ForEach(rail.tiles) { card in
                         tile(card, row: "\(rail.id)")
@@ -38,9 +38,10 @@ struct SeerrDiscoverView: View {
                 }
                 .padding(.horizontal, Theme.margin(wide: wide))
             }
+            .swiftlyNoScrollBars()
             // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
             .swiftlyRailHoverRoom()
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .railPaging(.posters(wide: wide))
         }
     }

@@ -3365,6 +3365,19 @@ impl PageScreen {
         out
     }
 
+    /// What of a text field lies at `(x, y)`.
+    pub(crate) fn text_hit(&self, x: f32, y: f32) -> swiftly_ui::field::TextHit {
+        self.host.text_hit(x, y)
+    }
+
+    /// Takes the keyboard from the reply field.
+    pub(crate) fn unfocus(&mut self) {
+        if let Some(side) = &self.side {
+            side.admin.blur();
+        }
+        self.refresh();
+    }
+
     /// The text area of the field with the keyboard (`[x, y, w, h]`), for the pointer.
     pub(crate) fn field_area(&self) -> Option<[f32; 4]> {
         self.host.frame_of(swiftly_ui::field::CONTENT_KEY)

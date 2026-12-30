@@ -1,6 +1,6 @@
 //! The wire format of the service: paths, fields and error words. **Everything the service decides about its format
 //! is in this file**, so a change there is a change here and nowhere else.
-//! Binding description: `Gemeinsam/plan-2212/teilen-schnittstelle.md`. Times are Unix seconds.
+//! Times are Unix seconds.
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;

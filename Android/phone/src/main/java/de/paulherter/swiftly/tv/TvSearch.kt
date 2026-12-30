@@ -267,7 +267,7 @@ fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit,
                     speaking = true
                     runCatching { speechResult.launch(speech) }.onFailure { speaking = false }
                 }) else null,
-                modifier = Modifier.padding(top = TvTheme.contentTop)
+                modifier = Modifier.padding(top = TvTheme.listTop)
                     // Down from the bar, Left from the hits and Up from the top row of the hits land on the last key, not on
                     // whichever key lies beside the tile.
                     .focusProperties { enter = { focus.key(focus.lastKey) } }
@@ -295,7 +295,7 @@ fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit,
                         }
                         .focusGroup()
                         .verticalScroll(scroll)
-                        .padding(start = TvTheme.railsPadding, top = TvTheme.contentTop, bottom = 40.dp)) {
+                        .padding(start = TvTheme.railsPadding, top = TvTheme.listTop, bottom = 40.dp)) {
                     Crossfade(screen, animationSpec = Motion.reveal(), label = "suche") { which ->
                         when (which) {
                             // Nothing while loading, no placeholder tiles (tvOS); the hits fade in.
@@ -363,7 +363,8 @@ private fun Recent(history: List<String>, focus: SearchFocus, onPick: (String) -
     // 40 pt symbol in a 52 pt column, white focus surface over the group), the card is `groupsArea`.
     Column(Modifier.width(SearchLayout.historyWidth)) {
         Text(translated("Zuletzt gesucht"), style = TvTheme.groupTitle, color = Theme.fontText, modifier = Modifier.padding(bottom = 12.dp))
-        Column(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerArea)).background(TvTheme.groupsArea).padding(horizontal = 13.dp)) {
+        Column(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerBox)).background(TvTheme.groupsArea)
+                   .padding(horizontal = SettingsLook.groupInset + SettingsLook.groupEdge, vertical = SettingsLook.groupEdge)) {
             history.forEachIndexed { i, w ->
                 HistoryRow(w, Glyph.History, if (i == 0) Modifier.focusRequester(focus.recent) else Modifier) { onPick(w) }
                 SeparatorLine(start = 0.dp)
@@ -485,7 +486,7 @@ private fun <T> Tiles(items: List<T>, id: (T) -> String, tile: @Composable (T) -
     }) { tiles, room ->
         val placed = tiles.map { it.measure(room.copy(minWidth = 0, minHeight = 0)) }
         val across = (TvTheme.posterWidth + TvTheme.gridColumn).roundToPx()
-        val gap = (TvTheme.latticeRow - 16.dp).roundToPx()
+        val gap = TvTheme.latticeRow.roundToPx()
         val rows = placed.chunked(TvSpec.searchColumns)
         val heights = rows.map { row -> row.maxOf { it.height } }
         val tall = heights.sum() + gap * (rows.size - 1).coerceAtLeast(0)

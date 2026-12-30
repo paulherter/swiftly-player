@@ -440,12 +440,11 @@ fn the_wheel_over_the_open_channel_list_rolls_it_and_keeps_the_volume() {
     assert!(front(&mut shell).frame_of(LIST).is_some(), "still open");
     assert_eq!(front(&mut shell).take_picked_channel(), None);
 
-    // Closed, the wheel over the picture is the volume again (Linux only).
+    // Closed, the wheel over the picture is the volume again, on every system.
     front(&mut shell).toggle_channels();
     run(&mut shell, &mut now);
     let picture = (640.0, 300.0);
-    let linux = cfg!(target_os = "linux");
-    assert_eq!(turn(&mut shell, &mut now, picture, -1.0), linux, "closed");
+    assert!(turn(&mut shell, &mut now, picture, -1.0), "closed");
 
     // The other lists of the player: the menus of the core and the list of devices, which only the player knows of.
     for layer in [

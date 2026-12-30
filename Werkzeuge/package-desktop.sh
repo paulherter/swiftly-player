@@ -50,7 +50,8 @@ licences() { # <folder>: the licence texts of the app and of everything in it
   cp LICENSE THIRD-PARTY-NOTICES.md "$1/"; cp LICENSES/*.txt "$1/LICENSES/"
   chmod -R u=rwX,go=rX "$1"
 }
-build_note() { (cd "$OUT"; { echo "commit $COMMIT"; echo "version $PV ($B)"; sha256sum -- *.tar.gz *.deb *.rpm *.zip *.exe 2>/dev/null || true; } > BUILD.txt; cat BUILD.txt); }
+support_check() { (shopt -s nullglob; bash Werkzeuge/support-in-package-check.sh "$OUT"/*.tar.gz "$OUT"/*.deb "$OUT"/*.rpm "$OUT"/*.zip "$OUT"/*.exe); }
+build_note() { support_check; (cd "$OUT"; { echo "commit $COMMIT"; echo "version $PV ($B)"; echo "features $FEATURES"; sha256sum -- *.tar.gz *.deb *.rpm *.zip *.exe 2>/dev/null || true; } > BUILD.txt; cat BUILD.txt); }
 row_check() { LC_ALL=C grep -aqF "$ROW" "$1" || { echo "the binary $1 does not carry the Settings row '$ROW'" >&2; exit 1; }; }
 # The folders of the build machine; the Windows program names none of them (the Linux one is built in a container and stripped).
 BUILD_DIRS=("$PWD" "${CARGO_TARGET_DIR:-$PWD/target}" "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustup}" "$HOME")
@@ -78,6 +79,8 @@ runtime_check() { # <exe or dll>
 # The Linux packages keep the name of the released app's packages ("swiftly-jellyfin"), so apt/dnf treat them as the
 # update of the installed 1.0.x and replace it; the new binary and launcher have their own names.
 PKG=swiftly-jellyfin
+# What every package contains: the player and the support window with the code for connected devices.
+export FEATURES=mpv,share
 # The oldest glibc the Linux packages promise to run on (ubuntu:22.04 = 2.35, the container below). The .deb depends on it
 # and Werkzeuge/glibc-check.sh fails the packaging when the binary needs a newer one.
 GLIBC_BASELINE=${SWIFTLY_MAX_GLIBC:-2.35}
@@ -104,7 +107,7 @@ if [ -z "${SWIFTLY_NATIVE_LINUX_BUILD:-}" ] && command -v podman >/dev/null; the
   CACHE=${SWIFTLY_BUILD_CACHE:-$HOME/.cache/swiftly-linux-build}
   mkdir -p "$CACHE/cargo" "$CACHE/rustup" "$CACHE/target"
   flock "$CACHE/lock" podman run --rm -v "$PWD":/src -v "$CACHE":/cache -w /src \
-    -e SWIFTLY_BUILD_NUMBER -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup -e CARGO_TARGET_DIR=/cache/target -e CARGO_INCREMENTAL=0 -e CARGO_TERM_COLOR=never \
+    -e SWIFTLY_BUILD_NUMBER -e FEATURES -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup -e CARGO_TARGET_DIR=/cache/target -e CARGO_INCREMENTAL=0 -e CARGO_TERM_COLOR=never \
     "$IMAGE" bash -c '
       set -e
       if ! command -v cc >/dev/null || ! dpkg -s libfontconfig1-dev >/dev/null 2>&1; then
@@ -113,11 +116,11 @@ if [ -z "${SWIFTLY_NATIVE_LINUX_BUILD:-}" ] && command -v podman >/dev/null; the
       fi
       [ -x "$CARGO_HOME/bin/rustup" ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none >/dev/null 2>&1
       export PATH="$CARGO_HOME/bin:$PATH"
-      cargo build -q --release -p swiftly-desktop --features mpv
+      cargo build -q --release -p swiftly-desktop --features $FEATURES
       echo "glibc needed by the binary: $(objdump -T /cache/target/release/swiftly-desktop | grep -o "GLIBC_[0-9.]*" | sort -Vu | tail -1)"'
   BIN=$CACHE/target/release/swiftly-desktop
 else
-  cargo build -q --release -p swiftly-desktop --features mpv
+  cargo build -q --release -p swiftly-desktop --features $FEATURES
   BIN=${CARGO_TARGET_DIR:-target}/release/swiftly-desktop
 fi
 bash Werkzeuge/glibc-check.sh "$BIN" "$GLIBC_BASELINE"
@@ -147,6 +150,7 @@ D="$OUT/deb"; mkdir -p "$D/DEBIAN"; cp -a "$R/usr" "$D/"
 licences "$D/usr/share/doc/$PKG"
 cat LICENSE THIRD-PARTY-NOTICES.md LICENSES/*.txt > "$D/usr/share/doc/$PKG/copyright"; chmod 644 "$D/usr/share/doc/$PKG/copyright"
 SIZE=$(du -sk "$D/usr" | cut -f1)
+# winit loads libX11, libX11-xcb, libXcursor and libXi while it starts, so no linker names them; libmpv brings them only by chance.
 cat > "$D/DEBIAN/control" <<EOT
 Package: $PKG
 Provides: swiftly-player
@@ -154,7 +158,7 @@ Version: $PV
 Section: video
 Priority: optional
 Architecture: amd64
-Depends: libmpv2 | libmpv1, libc6 (>= $GLIBC_BASELINE), ca-certificates, libfontconfig1, libfreetype6, libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1 | libgl1-mesa-dri
+Depends: libmpv2 | libmpv1, libc6 (>= $GLIBC_BASELINE), ca-certificates, libfontconfig1, libfreetype6, libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libwayland-client0, libvulkan1 | libgl1-mesa-dri
 Installed-Size: $SIZE
 Maintainer: Paul Herter <kontakt@paulherter.de>
 Description: Swiftly Player, Jellyfin client
@@ -175,6 +179,10 @@ License: MPL-2.0
 BuildArch: x86_64
 Requires: libmpv.so.2()(64bit)
 Requires: libxkbcommon-x11
+Requires: libX11
+Requires: libX11-xcb
+Requires: libXcursor
+Requires: libXi
 Requires: libxkbcommon
 Requires: libwayland-client
 Requires: vulkan-loader
@@ -213,7 +221,7 @@ done
 # The C parts name their files too; clang-cl reads CL whoever calls it. Not _CL_: that one is added behind the "--" of the call and taken for files. sccache must not hand out objects made without it.
 CMAP=""
 for d in "$HOME=/build" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "${CARGO_TARGET_DIR:-$PWD/target}=/target"; do CMAP+=" /clang:-ffile-prefix-map=$d"; done
-CL="${CL:-}$CMAP" SCCACHE_C_CUSTOM_CACHE_BUSTER=paths RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static $REMAP" cargo xwin build -q --release --target x86_64-pc-windows-msvc -p swiftly-desktop --features mpv
+CL="${CL:-}$CMAP" SCCACHE_C_CUSTOM_CACHE_BUSTER=paths RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static $REMAP" cargo xwin build -q --release --target x86_64-pc-windows-msvc -p swiftly-desktop --features $FEATURES
 EXE=${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-msvc/release/swiftly-desktop.exe
 row_check "$EXE"
 path_check "$EXE"

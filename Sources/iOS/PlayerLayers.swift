@@ -192,7 +192,7 @@ private struct SelectionColumn<ContentBody: View>: View {
                 VStack(alignment: .leading, spacing: 0) { content }
                     .padding(.bottom, SwiftlyTokens.Spacing.md)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .scrollBounceBehavior(.basedOnSize)
         }
         .frame(maxWidth: wide ? (mass.pad ? Theme.trackColumnWidthPad : Theme.trackColumnWidth)
@@ -875,7 +875,7 @@ struct EpisodesLayer: View {
                         }
                         .padding(.horizontal, mass.page)
                     }
-                    .scrollIndicators(.hidden)
+                    .swiftlyNoScrollBars()
                     .fixedSize(horizontal: false, vertical: true)
                     // **The running episode in view** once the row is there. On opening it
                     // sits there right away; if the row arrives later (server, season
@@ -1021,7 +1021,7 @@ struct EpisodesLayer: View {
                             .scrollTargetLayout()
                     }
                     .contentMargins(.horizontal, menuBleed, for: .scrollContent)
-                    .scrollIndicators(.hidden)
+                    .swiftlyNoScrollBars()
                     .scrollClipDisabled()
                     .fixedSize(horizontal: false, vertical: true)
                     .onAppear { if let focus { reader.scrollTo(focus, anchor: Self.firstSpot) } }
@@ -1105,7 +1105,7 @@ struct EpisodesLayer: View {
                     .padding(.horizontal, SwiftlyTokens.Spacing.sm)
                     .padding(.bottom, SwiftlyTokens.Spacing.page)
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
                 .onChange(of: episodes.map(\.id), initial: true) { _, ids in
                     if tab == .episodes, ids.contains(item.id) { reader.scrollTo(item.id, anchor: .center) }
                 }
@@ -1269,7 +1269,7 @@ struct EpisodesLayer: View {
                 }
                 .padding(.horizontal, mass.page)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .fixedSize(horizontal: false, vertical: true)
             .onAppear { if let now = rows.first(where: \.current) { reader.scrollTo(now.index, anchor: .center) } }
         }

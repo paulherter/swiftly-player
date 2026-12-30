@@ -635,7 +635,7 @@ struct ExpandList<Record: Identifiable>: View {
                 ViewThatFits(in: .vertical) {
                     rows
                     ScrollViewReader { reader in
-                        ScrollView(showsIndicators: false) { rows }
+                        ScrollView { rows }.swiftlyNoScrollBars()
                             .onAppear {
                                 if let current = entries.first(where: isSelected) {
                                     reader.scrollTo(current.id, anchor: .center)
@@ -869,7 +869,7 @@ struct SwipeRow<ContentBody: View>: View {
             }
             .scrollTargetLayout()
         }
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { _, new in
             range = new
             // Pulled far enough: trigger without hitting the button.

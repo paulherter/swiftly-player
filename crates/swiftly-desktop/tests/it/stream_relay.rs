@@ -772,20 +772,23 @@ fn many_subtitles_never_hold_up_the_film() {
     );
     let (_engine, given) = opened(&format!("{base}/film.mkv"), Some(&format!("{base}/1.srt")));
     let subtitle = given.external_subtitles[0].url.clone();
-    let readers: Vec<_> = (0..SUBTITLES)
-        .map(|_| {
+    let (waiting, change) = &*slow;
+    // One after the other: a connection counts as the player's once its request is read, and of those that are not read yet
+    // the relay keeps only so many. All at once they are more than that while the program is slow to start. In the end all
+    // of them wait together.
+    let readers: Vec<_> = (1..=SUBTITLES)
+        .map(|asked| {
             let subtitle = subtitle.clone();
-            std::thread::spawn(move || get(&subtitle).1)
+            let reader = std::thread::spawn(move || get(&subtitle).1);
+            let (held, late) = change
+                .wait_timeout_while(waiting.lock().unwrap(), Duration::from_secs(9), |n| {
+                    *n < asked
+                })
+                .unwrap();
+            assert!(!late.timed_out(), "only {} are asked for", *held);
+            reader
         })
         .collect();
-    let (waiting, change) = &*slow;
-    let (held, late) = change
-        .wait_timeout_while(waiting.lock().unwrap(), Duration::from_secs(9), |n| {
-            *n < SUBTITLES
-        })
-        .unwrap();
-    assert!(!late.timed_out(), "only {} are asked for", *held);
-    drop(held);
     assert_eq!(get(&given.url).1, FILM);
     assert_eq!(ask(&given.url, "GET", "Range: bytes=9-\r\n").1, &FILM[9..]);
     *waiting.lock().unwrap() = usize::MAX / 2;

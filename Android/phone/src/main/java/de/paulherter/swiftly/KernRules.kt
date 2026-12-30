@@ -197,9 +197,6 @@ object KernRules {
     fun supportRecordLaunch(usage: String, nowMs: Long): String = legacySupportRecordLaunch(usage, nowMs)
     /** One more app start on the stored count (`support.launches`); returns the new count as text. */
     fun supportCountLaunch(launches: String): String = legacySupportCountLaunch(launches)
-    /** The profile's welcome sheet may show: from the 10th start, once, not in the first session, not to a supporter. */
-    fun supportProfileIntroDue(launches: String, usedBefore: Boolean, supporter: Boolean, shown: Boolean): Boolean =
-        legacySupportProfileIntroDue(launches, usedBefore, supporter, shown)
     fun supportDecide(status: String, usage: String, history: String, isPlaying: Boolean, secondsSinceLaunch: Double, tv: Boolean, nowMs: Long): String =
         legacySupportDecide(LegacySupportContext(status, usage, history, isPlaying, secondsSinceLaunch, tv, nowMs), offset(nowMs))
     fun supportHistoryAfter(history: String, answer: String, nowMs: Long): String = legacySupportHistoryAfter(history, answer, nowMs)

@@ -37,6 +37,11 @@ fn read(s: &Suite, report: &mut String) -> Vec<(usize, A11yNode)> {
         let _ = writeln!(report, "{}{}", "  ".repeat(*d), spoken(n));
     }
     let built = a11y_bridge::build(title, &nodes, 1.0);
+    assert!(
+        built.doubled.is_empty(),
+        "{title}: one identity twice: {:?}",
+        built.doubled
+    );
     let update = built.update;
     // Every node id is unique and the focus points at a node of the tree.
     let mut ids: Vec<u64> = update.nodes.iter().map(|(i, _)| i.0).collect();
@@ -193,6 +198,11 @@ fn the_window_buttons_are_in_the_tree_and_can_be_pressed() {
     let _ = shell.frame(16.0);
     let (title, nodes) = shell.a11y_nodes();
     let built = a11y_bridge::build(title, &nodes, os * desk::render_factor());
+    assert!(
+        built.doubled.is_empty(),
+        "one identity twice: {:?}",
+        built.doubled
+    );
     let mut ids: Vec<u64> = built.update.nodes.iter().map(|(i, _)| i.0).collect();
     let total = ids.len();
     ids.sort_unstable();

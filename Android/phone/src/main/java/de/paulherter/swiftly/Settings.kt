@@ -3,6 +3,7 @@ package de.paulherter.swiftly
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material3.LocalContentColor
 import de.paulherter.swiftly.design.parts.LocalSwiftlyGlyphSize
+import de.paulherter.swiftly.design.parts.SwiftlyDevice
 import de.paulherter.swiftly.design.parts.SwiftlyGlyphSlot
 import de.paulherter.swiftly.design.parts.SwiftlyRow
 import de.paulherter.swiftly.design.parts.SwiftlyRowLook
@@ -136,6 +137,11 @@ class Settings(store: SettingsBacking) {
     var startLive by remembered("startLive", { bool("startLive", true) }, yesNo)
     /** "Live TV" tab on or off (core key `liveAktiv`, default on, synced); the core decides the tab from it and the server (`LiveStore.setEnabled`). */
     var liveActive by remembered("liveAktiv", { bool("liveAktiv", true) }, yesNo)
+    /**
+     * **Swiftly Connect**: this device shows what plays on the others, and they show it. Off, it plays for itself; what is saved goes
+     * on, and so does a running film. Kept on this device only. Written through [connectSet], which also tells the server.
+     */
+    var swiftlyConnect by remembered("swiftlyConnect", { bool("swiftlyConnect", true) }, yesNo)
     var newAccessDisconnected by remembered("neuGetrennt", { bool("neuGetrennt", true) }, yesNo)
     /** "Next episode" lists series whose last episode was watched again; on by default. Synced. */
     var nextUpRewatching by remembered("naechsteWiederschauen", { bool("naechsteWiederschauen", false) }, yesNo)
@@ -527,10 +533,14 @@ private val LocalRowsInGroup = compositionLocalOf { false }
  */
 @Composable
 fun CardView(content: @Composable ColumnScope.() -> Unit) {
-    SwiftlySettingGroup(top = 0.dp, look = AppRow.look) {
+    SwiftlySettingGroup(margin = groupMargin(), top = 0.dp, look = AppRow.look) {
         CompositionLocalProvider(LocalRowsInGroup provides true) { content() }
     }
 }
+
+/** A card stands on the page margin, in line with the title above it (iOS `SettingGroup`: `margin: Theme.margin(wide: true)` on iPad). */
+@Composable
+private fun groupMargin() = if (SwiftlyDevice.current == SwiftlyDevice.Tv) 0.dp else Theme.margin(LocalWide.current)
 
 /** Mirrors `Einstellungsgruppe`/`SettingGroup`: the heading and the card below it, in the package's group. */
 @Composable
@@ -539,7 +549,7 @@ fun SettingGroup(title: String, headerAction: (@Composable () -> Unit)? = null, 
     // iOS `SettingGroup(title: "")` reserves an empty heading line above its card, `SettingGroup { }` none. In a wide window an empty
     // title reserves it; [emptyLine] reserves it on every width (the groups that are `title: ""` on iOS).
     val reserved = title.isEmpty() && (LocalWide.current || emptyLine)
-    SwiftlySettingGroup(title = if (reserved) " " else title.ifEmpty { null }, look = AppRow.look, headerAction = headerAction, titleFromEdge = titleFromEdge) {
+    SwiftlySettingGroup(title = if (reserved) " " else title.ifEmpty { null }, margin = groupMargin(), look = AppRow.look, headerAction = headerAction, titleFromEdge = titleFromEdge) {
         CompositionLocalProvider(LocalRowsInGroup provides true) { content() }
     }
 }

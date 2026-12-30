@@ -75,6 +75,10 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     /** The next open (`media3Configure`) offers the device's sound decoders last; the FFmpeg extension decodes where it can. */
     fun ffmpegAudioPrefer(on: Boolean) { ffmpegAudioFirst = on }
 
+    /** The next open offers the device's software decoders for the picture first. */
+    fun softwarePicturePrefer(on: Boolean) { softwarePictureFirst = on }
+    @Volatile private var softwarePictureFirst = false
+
     /**
      * Settings that are fixed when Media3 is built (main thread, before `openMedia3`): the sound output mode
      * (`Settings.passthrough`) and whether the Dolby Vision decoder is skipped for this title. A changed output mode
@@ -203,6 +207,9 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     /** Where the film was opened (ms): the track chosen right after the opening is read from before that point. */
     private var openedAtMs = 0L
 
+    /** The picture is still being prepared: read from before the target, or landed there without its first frame yet. */
+    val pictureHidden: Boolean get() = preRoll is PreRoll.State.Reading || unhideOnFrame
+
     private fun subtitleOn(e: ExoPlayer): Boolean = e.currentTracks.groups.any { g ->
         g.type == C.TRACK_TYPE_TEXT && (0 until g.length).any { g.isTrackSelected(it) }
     }
@@ -237,7 +244,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         e.seekTo(s.target)
         e.playWhenReady = s.resume
         updateMirror(e)
-        mainHandler.postDelayed({ if (unhideOnFrame) { unhideOnFrame = false; frameAlphaSet(1f) } }, 1500)
+        mainHandler.postDelayed({ if (unhideOnFrame) { unhideOnFrame = false; frameAlphaSet(1f) } }, 4_000)
     }
 
     private fun preRollCancel(e: ExoPlayer?) {
@@ -507,6 +514,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         preRollCancel(null)
         openedAtMs = ((since ?: 0.0) * 1000).toLong().coerceAtLeast(0)
         reportedPlaying = false
+        lastError = null
         tracksArrived = false
         silentAudioReported = false
         seen.clear()
@@ -541,7 +549,8 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
             .setMediaCodecSelector { mime, secure, tunneling ->
                 if (dvOff && mime == MimeTypes.VIDEO_DOLBY_VISION) emptyList()
                 // Debug builds only: a device sound decoder that cannot be created (proof of the retry chain, see `testMarker`).
-                else if (MimeTypes.isAudio(mime) && testMarker("fail-audio-decoder") && !(ffmpegAudioFirst && ffmpegDecodes(mime))) listOf(brokenDecoder(mime))
+                else if (MimeTypes.isAudio(mime) && testMarker("fail-audio-decoder") && !((ffmpegAudioFirst || deviceSoundFailures.knows(mime)) && ffmpegDecodes(mime))) listOf(brokenDecoder(mime))
+                else if (softwarePictureFirst && MimeTypes.isVideo(mime)) deviceSound.getDecoderInfos(mime, secure, tunneling).sortedByDescending { it.softwareOnly }
                 else deviceSound.getDecoderInfos(mime, secure, tunneling)
             }
             // The `no-ffmpeg` test marker takes the extension's renderer away too, as on a device whose ABI has no FFmpeg libraries.
@@ -737,7 +746,8 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
 
     /** Milliseconds. */
     var time: Long
-        get() = exo?.takeIf { onMainThread() }?.currentPosition?.also { exoTime = it } ?: exoTime
+        // While it reads from before the target the film stands at the target, not ten seconds earlier.
+        get() = exo?.takeIf { onMainThread() }?.let { (preRoll as? PreRoll.State.Reading)?.target ?: it.currentPosition }?.also { exoTime = it } ?: exoTime
         set(value) { onMain { seekTo(value.coerceAtLeast(0)) } }
 
     /** Milliseconds, 0 while unknown. */
@@ -976,6 +986,9 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
             shown + (v?.droppedBufferCount ?: 0) + (v?.skippedOutputBufferCount ?: 0),
             (a?.renderedOutputBufferCount ?: 0).toLong(), (a?.renderedOutputBufferCount ?: 0).toLong(), 0, 0, 0)
     }
+
+    /** A picture of the open title has been drawn (main thread). */
+    val picturesShown: Boolean get() = (counters()?.displayedPictures ?: 0) > 0
 
     companion object {
         /**

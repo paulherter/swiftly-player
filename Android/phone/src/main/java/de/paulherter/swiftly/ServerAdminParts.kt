@@ -40,6 +40,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.parts.SwiftlyRow
 import de.paulherter.swiftly.design.parts.SwiftlyRowMode
@@ -198,7 +199,7 @@ private fun ServerStreamCardView(app: SwiftlyApplication, s: ServerStreamCard, a
             if (s.badges.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
                 s.badges.forEach { b ->
                     Text(b.text, style = Theme.small.copy(fontWeight = FontWeight.SemiBold), color = Theme.font, maxLines = 1,
-                         modifier = Modifier.clip(smoothRoundedShape(SwiftlyTokens.Radius.coverMini.dp)).background(badgeTint(b.kind))
+                         modifier = Modifier.clip(smoothRoundedShape(SwiftlyCorner.coverMini.dp)).background(badgeTint(b.kind))
                              .padding(horizontal = SwiftlyTokens.Spacing.xs.dp))
                 }
             }

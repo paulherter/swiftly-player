@@ -1511,15 +1511,14 @@ pub(crate) fn typed_line(content: Node, d: &swiftly_text::Display, h: f32) -> No
         .clipped()
 }
 
-/// `SwiftlyFieldChrome` (`Field.swift`): a 2 pt line (`fieldFocusLine`) that fades in with the focus and out again.
+/// The line around the field with the keyboard, in the accent colour: every field of the window wears the same one.
 pub(crate) fn focus_line(corner: f32, focused: bool) -> Node {
-    Node::flexible()
-        .paint(Paint::Stroke {
-            color: color(color::BORDER_EDGE),
-            width: 2.0,
-            radius: corner,
-        })
-        .opacity(if focused { 1.0 } else { 0.0 }, swiftly_ui::feel::toggle())
+    swiftly_ui::field::focus_line(color(crate::look_glow::accent()), corner, focused)
+}
+
+/// [`tappable`] for a text field: it stands still under a click ([`Node::text_box`]).
+pub(crate) fn typable(n: Node, f: &Fm, key: &str, corner: f32) -> Node {
+    tappable(n, f, key, corner).text_box()
 }
 
 /// `SwiftlyField` (`Field.swift`): a rounded field (52 high, corner 22) with a leading symbol, the text (dots when `secret`) or the placeholder and a
@@ -1641,11 +1640,15 @@ pub fn input_ex(
         Form::Touch => (56.0, 10.0),
         Form::Desktop => mac::FIELD_BOX,
     };
-    let line = focus_line(corner, focused);
+    let line = if desk {
+        focus_line(corner, focused)
+    } else {
+        swiftly_ui::field::focus_line(color(color::BORDER_EDGE), corner, focused)
+    };
     let n = Node::hstack(Align::Center, Some(gap), row)
         .padding(EdgeInsets::symmetric(pad, 0.0))
         .frame(None, Some(h), Alignment::LEADING);
-    tappable(
+    typable(
         wide(n, Alignment::LEADING)
             .background(
                 Node::rect(color(color::SURFACE_CONTROL), corner),

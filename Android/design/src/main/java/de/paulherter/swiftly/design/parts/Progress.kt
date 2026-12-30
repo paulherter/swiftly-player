@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -38,17 +39,17 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.input.pointer.positionChange
 import de.paulherter.swiftly.design.LocalReduceMotion
 import de.paulherter.swiftly.design.SwiftlyMotion
 import de.paulherter.swiftly.design.SwiftlyPending
@@ -229,7 +230,6 @@ fun SwiftlyTimeSlider(
     val white = SwiftlyPartsTheme.buttonFill
     val bufferedOpacity = SwiftlyTokens.State.playerBufferedOpacity
     val stretchOpacity = SwiftlyTokens.State.playerStretchOpacity
-    val surfaceBase = SwiftlyTokens.Colors.surfaceBase.color
     val hitHeight = height + if (mode == SwiftlyTimeSliderMode.Touch) hitTop else 0f
 
     Box(
@@ -312,9 +312,9 @@ fun SwiftlyTimeSlider(
                         drawRoundRect(white.copy(alpha = stretchOpacity), topLeft = Offset(w * minOf(share, restShare), (size.height - th) / 2),
                             size = Size(w * abs(share - restShare), th), cornerRadius = CornerRadius(th / 2))
                     }
-                    // Dark, so they show on the light track and on the white bar alike.
+                    // Real gaps, last, through everything above: the film shows in them, not a painted colour.
                     val nw = notchSize.dp.toPx()
-                    notches.forEach { spot -> drawRect(surfaceBase, topLeft = Offset(w * spot - nw / 2, 0f), size = Size(nw, size.height)) }
+                    notches.forEach { spot -> cutOut(Offset(w * spot - nw / 2, 0f), Size(nw, size.height)) }
                 }
                 Box(Modifier.matchParentSize().maskDstIn()) {
                     mask(SwiftlyTimeSliderShape(width, share, lifted, growth, thin, thick, notchSize))
@@ -335,6 +335,15 @@ fun SwiftlyTimeSlider(
         if (shown != null && mode == SwiftlyTimeSliderMode.Pointer) Box(Modifier.align(Alignment.TopStart)) { preview(shown) }
     }
 }
+
+/** Takes away what was drawn here before; needs an offscreen layer around it ([swiftlyCuttable]), or it takes the picture behind too. */
+private fun DrawScope.cutOut(topLeft: Offset, size: Size) = drawRect(Color.Black, topLeft, size, blendMode = BlendMode.Clear)
+
+/** Around a bar that has gaps ([swiftlyGap]): the gaps open to what lies behind the bar. */
+fun Modifier.swiftlyCuttable(): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+
+/** A gap as large as this element, through everything drawn before it inside [swiftlyCuttable]. */
+fun Modifier.swiftlyGap(): Modifier = drawBehind { cutOut(Offset.Zero, size) }
 
 /** Keeps only what the mask's own alpha covers of what was drawn before it in the same offscreen layer (SwiftUI `.mask`). */
 private fun Modifier.maskDstIn(): Modifier = this.drawWithContent {

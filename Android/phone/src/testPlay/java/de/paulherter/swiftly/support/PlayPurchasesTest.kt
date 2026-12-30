@@ -89,6 +89,17 @@ class PlayPurchasesTest {
         assertEquals("the page is open", tips, back(now = 6_000, askedAt = 5_000, areaOpen = true))
     }
 
+    /** Play that never answers must not leave grey bars for good; a price that is there always wins. */
+    @Test fun silenceCountsAsMissingPrices() {
+        assertFalse("still loading", PlayPurchases.pricesMissing(priced = false, answered = false, silent = false))
+        assertTrue("answered without a price", PlayPurchases.pricesMissing(priced = false, answered = true, silent = false))
+        assertTrue("no answer at all", PlayPurchases.pricesMissing(priced = false, answered = false, silent = true))
+        assertFalse("a late price", PlayPurchases.pricesMissing(priced = true, answered = true, silent = true))
+        val source = java.io.File("src/play/java/de/paulherter/swiftly/support/FlavorSupport.kt").readText()
+        assertTrue("if (open) main.postDelayed(silence, SILENCE_MS)" in source)
+        assertTrue("main.removeCallbacks(silence)" in source)
+    }
+
     /** "Google Play erneut fragen" asks at any time, also when the last answer never came. */
     @Test fun aPressAlwaysAsks() {
         for (asking in listOf(false, true)) for (areaOpen in listOf(false, true))
@@ -100,7 +111,7 @@ class PlayPurchasesTest {
     /** The button is the press, the page says when it is open, and the time is the clock that only runs forward. */
     @Test fun buttonPageAndClockAreWired() {
         val main = "src/main/java/de/paulherter/swiftly/"
-        for (page in listOf("support/GrowSheet.kt", "tv/TvLooks.kt")) {
+        for (page in listOf("support/GrowSheet.kt", "tv/TvSupport.kt")) {
             val source = java.io.File(main + page).readText()
             assertTrue(page, "support.channel.askAgain()" in source)
             assertTrue(page, "support.channel.areaShown(true); onDispose { support.channel.areaShown(false) }" in source)
@@ -138,6 +149,15 @@ class PlayPlanPriorityTest {
         assertEquals("monthly", PlayPurchases.bestPlan(listOf(tip, sub)))
         assertEquals("", PlayPurchases.bestPlan(listOf(tip)))
         assertEquals("monthly", PlayPurchases.bestPlan(listOf(tip, sub, tip)))
+    }
+
+    /** The year is a product of its own: above the month, below forever, and it keeps the status like both. */
+    @Test fun theYearStandsBetweenMonthAndForever() {
+        val year = listOf("supporter_yearly")
+        assertEquals("yearly", PlayPurchases.plan(year))
+        assertEquals("yearly", PlayPurchases.bestPlan(listOf(listOf("supporter"), year)))
+        assertEquals("lifetime", PlayPurchases.bestPlan(listOf(year, listOf("supporter_lifetime"))))
+        assertFalse(PlayPurchases.summarize(setOf("supporter_yearly"), listOf(PlayPurchases.Seen(year, purchased = true))).statusGone)
     }
 
     @Test fun rankOrdersWeakestFirst() {

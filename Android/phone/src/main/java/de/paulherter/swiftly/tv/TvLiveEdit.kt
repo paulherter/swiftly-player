@@ -60,7 +60,7 @@ fun TvLiveEditPage(app: SwiftlyApplication, back: () -> Unit) {
             Text(hint.replace("Apple TV", "Android TV"), style = TvTheme.small, color = Theme.fontQuiet)
             when (shows) {
             LiveEditShows.Loading -> SwiftlySkeletonRows(SwiftlySkeletonRowKind.Plain, 6, translated("Wird aktualisiert"), Modifier.focusRequester(first).focusable(),
-                rowHeight = TvTheme.chipHeight.value, gap = rowGap.value, corner = TvSpec.corner.value, fill = Theme.area)
+                rowHeight = TvTheme.chipHeight.value, gap = rowGap.value, corner = TvTheme.cornerGrey.value, fill = Theme.area)
             is LiveEditShows.Empty -> TvEmpty(shows.notice.title, shows.notice.text, Glyph.Tv, shows.notice.actionLabel to { live.refreshGuide() }, Modifier.focusRequester(first))
             is LiveEditShows.Failed -> TvDisruption(app, shows.cause, buttonModifier = Modifier.focusRequester(first)) { live.refreshGuide() }
             LiveEditShows.Channels -> LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(rowGap), contentPadding = PaddingValues(vertical = rowGap)) {

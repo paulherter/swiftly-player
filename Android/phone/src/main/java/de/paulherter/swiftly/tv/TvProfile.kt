@@ -8,6 +8,7 @@ import de.paulherter.swiftly.design.SwiftlyFold
 import de.paulherter.swiftly.design.SwiftlyMotion
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.motion
+import de.paulherter.swiftly.design.parts.SwiftlyTvLook
 import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.support.SupporterAvatarHeart
 import de.paulherter.swiftly.shared.Glyph
@@ -79,6 +80,8 @@ internal object SettingsLook {
     val valueGap = 6.dp
     /** Inside a group, left and right; the focus surface reaches over it by the same amount (26 pt). */
     val groupInset = 13.dp  // tv-spec: unrelated
+    /** Between a group's edge and its rows, all around. */
+    val groupEdge = tvDp(SwiftlyTvLook.groupEdge)
     /** Between a group title and its box (20 pt). */
     val groupTitleGap = 10.dp
     val hairlineMargin = 14.dp  // tv-spec: unrelated
@@ -116,15 +119,15 @@ private fun SettingsHeading(text: String, modifier: Modifier = Modifier) {
     Text(text, style = SettingsLook.groupTitle, color = Theme.fontText, modifier = modifier)
 }
 
-/** One box with its title above on the bare background (`TVGroup`): title on the background, group `groupsArea`, r36 pt (`cornerGroup`),
- *  26 pt inside on both sides and none above or below (the rows are 84 pt high). */
+/** One box with its title above on the bare background (`TVGroup`): title on the background, group `groupsArea`. The rows stand
+ *  10 pt in from the box on every side, so their round focus surface follows the box's corner. */
 @Composable
 internal fun TvGroup(title: String?, footer: String? = null, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(SettingsLook.groupTitleGap)) {
         if (title != null) SettingsHeading(title)
         Column(verticalArrangement = Arrangement.spacedBy(tvDp(8f))) {
-            Column(Modifier.clip(smoothRoundedShape(TvTheme.cornerGroup)).background(TvTheme.groupsArea)
-                       .padding(horizontal = SettingsLook.groupInset), content = content)
+            Column(Modifier.clip(smoothRoundedShape(TvTheme.cornerBox)).background(TvTheme.groupsArea)
+                       .padding(horizontal = SettingsLook.groupInset + SettingsLook.groupEdge, vertical = SettingsLook.groupEdge), content = content)
             if (footer != null) Text(footer, style = TvTheme.small, color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = SettingsLook.groupInset))
         }
     }
@@ -277,13 +280,18 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                       modifier = if (compartment == Compartment.Account) Modifier.focusRequester(left) else Modifier,
                                       focusChanged = { if (it) compartment = Compartment.Account }) { runCatching { right.requestFocus() } }
                     }
-                    if (app.support.available || app.support.isSupporter) TvGroup(null) { TvSupportCard(app) }
+                    if (app.support.available || app.support.isSupporter) TvGroup(null) {
+                        TvSupportCard(app)
+                        // The devices that share a support stand under its look: both belong to being a supporter.
+                        if (app.support.isSupporter) de.paulherter.swiftly.share.Share.TvDevicesRow(app, returning("geraete")) { openedRow = "geraete"; open(it) }
+                    }
                     val rows = profile?.sections.orEmpty().flatMap { it.rows }.filter { it.showsOn.tv }
                     // "Funktionen": the switches that turn an area on. No dead switch: a server without Live TV has no row.
                     val liveRow = rows.firstOrNull { it.key == "liveAktiv" }?.takeIf { it.enabled }
                     val requestsOffered = rows.any { (it.control as? de.paulherter.swiftly.rustcore.SettingsRowControl.Link)?.page == de.paulherter.swiftly.rustcore.PageId.SEERR }
-                    if (liveRow != null || requestsOffered) {
-                        TvGroup(profile?.sections?.firstOrNull { s -> s.rows.any { it.key == "liveAktiv" } }?.title ?: translated("Funktionen")) {
+                    val connectRow = rows.firstOrNull { it.key == "swiftlyConnect" }
+                    if (liveRow != null || connectRow != null || requestsOffered) {
+                        TvGroup(profile?.sections?.firstOrNull { s -> s.rows.any { it.key == "liveAktiv" || it.key == "swiftlyConnect" } }?.title ?: translated("Funktionen")) {
                             liveRow?.let { row ->
                                 val on = (row.control as? de.paulherter.swiftly.rustcore.SettingsRowControl.Switch)?.on == true
                                 TvToggleRow(row.title, on, Glyph.Tv) {
@@ -294,8 +302,12 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                     profileTick++
                                 }
                             }
-                            if (requestsOffered) {
+                            connectRow?.let { row ->
                                 if (liveRow != null) SeparatorLine()
+                                TvToggleRow(row.title, app.settings.swiftlyConnect, Glyph.Laptop) { app.connectSet(!app.settings.swiftlyConnect) }
+                            }
+                            if (requestsOffered) {
+                                if (liveRow != null || connectRow != null) SeparatorLine()
                                 TvToggleRow(translated("Anfragen (Bereich)"), requestsArea, Glyph.SparkleSearch) {
                                     requestsArea = !requestsArea; app.store.remember("anfragenAn", if (requestsArea) "1" else "0")
                                 }
@@ -424,7 +436,7 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                 TvSupportEntryRow(app, first)
                                 SeparatorLine()
                             }
-                            de.paulherter.swiftly.share.Share.TvDevicesRow(app, returning("geraete")) { openedRow = "geraete"; open(it) }
+                            de.paulherter.swiftly.share.Share.TvReceiveRow(app)
                             TvAction(translated("Swiftly bewerten"), Glyph.Star, navigation = true, modifier = if (supportShown) Modifier else first) {
                                 app.addressOpen(context, app.communityAddress("play"))
                             }
@@ -1059,13 +1071,13 @@ private fun TvAreaRow(title: String, glyph: Glyph, value: String?, selected: Boo
     }
 }
 
-/** The surface of the open area (tvOS `.background(surfaceSelected)`): the whole row from edge to edge of the card, whose corners cut it. */
+/** The surface of the open area, in the shape of the row's focus surface. */
 @Composable
 private fun SelectedRow(selected: Boolean, modifier: Modifier, row: @Composable () -> Unit) {
     Box(modifier.semantics { this.selected = selected }) {
         if (selected) Box(Modifier.matchParentSize()
             .layout { m, c -> val p = m.measure(c.copy(minWidth = c.maxWidth + (TvSpec.rowInset * 2).roundToPx(), maxWidth = c.maxWidth + (TvSpec.rowInset * 2).roundToPx())); layout(c.maxWidth, p.height) { p.place(-TvSpec.rowInset.roundToPx(), 0) } }
-            .background(SwiftlyTokens.Colors.surfaceSelected.color))
+            .clip(smoothRoundedShape(TvTheme.cornerRow)).background(Color.White.copy(alpha = SwiftlyTvLook.coverGlass)))
         row()
     }
 }

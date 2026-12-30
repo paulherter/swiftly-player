@@ -6,15 +6,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.SeerrBadgeMark
 import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.LocalSwiftlyOverVideo
 import de.paulherter.swiftly.design.parts.SwiftlyTileBadgePlate
 import de.paulherter.swiftly.design.parts.SwiftlyTileBadgeWord
 import de.paulherter.swiftly.design.parts.SwiftlyTileCaptionRules
 import de.paulherter.swiftly.design.parts.SwiftlyTileTheme
+import de.paulherter.swiftly.design.parts.SwiftlyTvLook
 import de.paulherter.swiftly.design.parts.TileCheckmark
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.rustcore.SeerrBadge
 import de.paulherter.swiftly.rustcore.SeerrTileCard
 import de.paulherter.swiftly.shared.Strength
@@ -60,9 +65,19 @@ private const val BADGE_FACTOR = 1.7f * 0.5f
 @Composable
 fun TvCoverBadge(mark: TvCoverMark, modifier: Modifier = Modifier) {
     val factor = BADGE_FACTOR
+    // Over a film the episodes keep the package's own mark. Everywhere else it stands further in, so the rounder corner does not cut it.
+    val film = LocalSwiftlyOverVideo.current
+    if (mark == TvCoverMark.Tick && !film) {
+        Box(modifier.padding(tvDp(SwiftlyTvLook.markInset)).size(tvDp(SwiftlyTvLook.markWidth), tvDp(SwiftlyTvLook.markHeight))
+                .background(SwiftlyTokens.Colors.badgeTileSurface.color, smoothRoundedShape(tvDp(SwiftlyTvLook.markCorner)))
+                .clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
+            TileCheckmark(SwiftlyTokens.TypeScale.captionStrong.size, SwiftlyTokens.Colors.textPrimary.color)
+        }
+        return
+    }
     val token = SwiftlyTileCaptionRules.scaled(SwiftlyTokens.TypeScale.captionStrong, factor)
     val ink = SwiftlyTokens.Colors.textPrimary.color
-    SwiftlyTileBadgePlate(factor, modifier.padding((SwiftlyTileTheme.badgeInset * 0.5f).dp)) {
+    SwiftlyTileBadgePlate(factor, modifier.padding(if (film) (SwiftlyTileTheme.badgeInset * 0.5f).dp else tvDp(SwiftlyTvLook.markInset))) {
         when (mark) {
             // The package's bold drawn check, as tvOS `SwiftlyTileBadgeView` (SF checkmark, bold): the icon set's outline check read thin.
             TvCoverMark.Tick -> TileCheckmark(token.size, ink)

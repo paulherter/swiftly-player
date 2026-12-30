@@ -127,7 +127,7 @@ class TvActivity : ComponentActivity() {
                 app.debugSheet = intent?.getStringExtra("testSheet") == "1"
                 while (app.accountId().isEmpty() || (spec.startsWith("Seerrtitel") && !app.seerrConnected.value)) delay(500)
                 delay(4000)
-                app.debugOpen.value = de.paulherter.swiftly.Destination(spec.substringAfter(':'), "", spec.substringBefore(':'))
+                app.debugOpen.value = de.paulherter.swiftly.Destination(spec.substringAfter(':'), intent?.getStringExtra("testName").orEmpty(), spec.substringBefore(':'))
             }
             // Debug builds only: start playback of one item by launch extra (`testPlay` = item id), no taps, as in `MainActivity`.
             LaunchedEffect(Unit) {
@@ -184,7 +184,7 @@ class TvActivity : ComponentActivity() {
                 pickerNotice?.let { text ->
                     Box(Modifier.fillMaxWidth().padding(top = 40.dp), contentAlignment = Alignment.TopCenter) {
                         Text(text, style = TvTheme.small, color = Theme.fontText,
-                             modifier = Modifier.background(Theme.area, smoothRoundedShape(TvTheme.corner)).padding(horizontal = 14.dp, vertical = 8.dp))
+                             modifier = Modifier.background(Theme.area, smoothRoundedShape(TvTheme.cornerGrey)).padding(horizontal = 14.dp, vertical = 8.dp))
                     }
                 }
                 // The account switch: still frame, flying profile image, ring, above everything.

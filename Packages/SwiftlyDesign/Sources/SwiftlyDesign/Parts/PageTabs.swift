@@ -61,7 +61,7 @@ public struct SwiftlyPageTabs: View {
             tabs(gap: Self.gaps[2])
             // Last stage: even the tightest gap does not fit (a capped long season name plus "Extras" in a 1/3 window):
             // the row scrolls sideways, no word is cut or pushed out of reach.
-            ScrollView(.horizontal, showsIndicators: false) { tabs(gap: Self.gaps[2]) }
+            ScrollView(.horizontal) { tabs(gap: Self.gaps[2]) }.swiftlyNoScrollBars()
                 .fixedSize(horizontal: false, vertical: true)
         }
         .overlay(alignment: .bottom) {

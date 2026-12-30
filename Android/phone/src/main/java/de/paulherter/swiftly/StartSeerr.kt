@@ -150,6 +150,8 @@ sealed interface HomeRowItem {
     data class SeerrRow(val part: SeerrHomePart) : HomeRowItem
     /** "Läuft gerade" (Live TV), a row of the same list like any other (`OrderedRow.live` in iOS `HomeView`). */
     data object LiveRow : HomeRowItem
+    /** The rare support hint, laid in by the page under "Weiterschauen"; never part of the core's order. */
+    data object Hint : HomeRowItem
 }
 
 /**
@@ -525,7 +527,8 @@ private fun ArrivalCard(a: SeerrArrival, pending: Boolean, tv: Boolean, live: Bo
                 modifier = fills.alpha(content), caption = translated("Deine Anfrage"), badge = badge,
                 picture = if (poster == null) null else { { FadingPicture(tmdbImage(poster, 185), contentDescription = null, modifier = Modifier.fillMaxSize().background(Theme.raised)) } },
                 actionGlyph = AppLogin.glyph(Glyph.Play, 11f))
-            Box(Modifier.matchParentSize().stackEdge(depth, shape))
+            val cover by animateFloatAsState(if (depth > 0) 1f else 0f, motion(SwiftlyMotion.Role.Emphasized), label = "arrival-cover")
+            Box(Modifier.matchParentSize().stackEdge(depth, cover, shape))
         } else Row(Modifier.fillMaxSize().alpha(content).padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FadingPicture(tmdbImage(a.poster, 185), contentDescription = a.title,
@@ -550,10 +553,13 @@ private fun ArrivalCard(a: SeerrArrival, pending: Boolean, tv: Boolean, live: Bo
     }
 }
 
-/** A card behind the front one: darker by a step for each place, with a light hairline so its edge reads on a dark page. */
-private fun Modifier.stackEdge(depth: Int, shape: androidx.compose.ui.graphics.Shape): Modifier = if (depth == 0) this else
-    background(SwiftlyTokens.Colors.baseBlack.color.copy(alpha = SwiftlyTokens.State.stackStepDim * depth), shape)
-        .border(1.dp, SwiftlyTokens.Colors.borderHairline.color, shape)
+/**
+ * A card behind the front one shows its edge only, its poster would reach down into it as a coloured strip ([cover] 1 = hidden); darker by
+ * a step for each place, with a light hairline so its edge reads on a dark page.
+ */
+private fun Modifier.stackEdge(depth: Int, cover: Float, shape: androidx.compose.ui.graphics.Shape): Modifier =
+    background(Theme.reason.copy(alpha = cover), shape).background(Theme.groupsArea.copy(alpha = Theme.groupsArea.alpha * cover), shape).then(if (depth == 0) Modifier else Modifier.background(SwiftlyTokens.Colors.baseBlack.color.copy(alpha = SwiftlyTokens.State.stackStepDim * depth), shape)
+        .border(1.dp, SwiftlyTokens.Colors.borderHairline.color, shape))
 
 @Composable
 private fun CardAction(text: String, perform: () -> Unit, modifier: Modifier = Modifier) {

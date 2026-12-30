@@ -40,8 +40,8 @@ pub(crate) fn config_dir_is_chosen() -> bool {
         || std::env::var_os("SWIFTLY_CONFIG_DIR").is_some()
 }
 
-/// The directory with the settings: the one a test or `SWIFTLY_CONFIG_DIR` chose, else the profile of the person. A test or a
-/// check run that chose none is stopped here (see [`crate::own_dir`]).
+/// The directory with the settings: the one a test, `SWIFTLY_CONFIG_DIR` or [`crate::own_dir::choose_for_a_person`] chose,
+/// else the profile of the person. A test or a check run that chose none is stopped here (see [`crate::own_dir`]).
 pub fn config_dir() -> PathBuf {
     let chosen = CONFIG_DIR_OVERRIDE
         .lock()
@@ -53,22 +53,36 @@ pub fn config_dir() -> PathBuf {
 
 /// The profile of the person at this computer.
 fn profile_dir() -> PathBuf {
+    profile_place(if cfg!(any(target_os = "macos", windows)) {
+        "Swiftly"
+    } else {
+        "swiftly"
+    })
+}
+
+/// The folder of the app somebody built and started without choosing one: beside the profile, never inside it.
+pub fn developer_dir() -> PathBuf {
+    profile_place("swiftly-dev")
+}
+
+/// The folder `name` where this system keeps the settings of a person's apps.
+fn profile_place(name: &str) -> PathBuf {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_default();
     if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/Swiftly")
+        home.join("Library/Application Support").join(name)
     } else if cfg!(windows) {
         std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or(home)
-            .join("Swiftly")
+            .join(name)
     } else {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config"))
-            .join("swiftly")
+            .join(name)
     }
 }
 

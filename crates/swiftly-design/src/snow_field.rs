@@ -1,4 +1,4 @@
-//! The Winter snow field (Rust-Pool/abn9-schnee-belege/REZEPT.md): where every flake stands at a moment. Nothing is
+//! The Winter snow field: where every flake stands at a moment. Nothing is
 //! stepped or stored: a flake's place is a formula of the snow's own clock and a seeded hash, so a pause, a slow frame
 //! or a new width never makes it jump, stand still or start anew, and the same moment always draws the same picture.
 //! The same steps as `Werkzeuge/gen-snow-recipe.py` (its probe values are this module's test), `SnowFall.swift` and

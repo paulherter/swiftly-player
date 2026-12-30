@@ -67,6 +67,14 @@ fn shortcut_held(mods: ModifiersState) -> bool {
     }
 }
 
+/// The keyboard's or headset's key for playing and pausing.
+pub fn is_play_key(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(NamedKey::MediaPlayPause | NamedKey::MediaPlay | NamedKey::MediaPause)
+    )
+}
+
 /// Maps a pressed key to an action, or `None` to let the normal key handling go on.
 pub fn resolve(key: &Key, mods: ModifiersState, repeat: bool, ctx: Ctx) -> Option<Action> {
     let plain = !(mods.control_key() || mods.alt_key() || mods.super_key());
@@ -108,9 +116,7 @@ pub fn resolve(key: &Key, mods: ModifiersState, repeat: bool, ctx: Ctx) -> Optio
             return Some(Action::LeaveFullscreen);
         }
         // Keyboard and headset media keys (global ones arrive through the system media controls).
-        Key::Named(NamedKey::MediaPlayPause | NamedKey::MediaPlay | NamedKey::MediaPause)
-            if ctx.player_open && !repeat =>
-        {
+        key if is_play_key(key) && ctx.player_open && !repeat => {
             return Some(Action::Player(PlayerKey::Space));
         }
         // One rule with the system's media keys (`PlaybackHub`): next is the next episode, previous does nothing.

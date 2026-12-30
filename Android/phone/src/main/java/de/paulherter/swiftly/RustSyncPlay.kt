@@ -235,7 +235,9 @@ internal class RustSyncPlay(
     // ---- The control channel -----------------------------------------------------------------------------------
 
     /** `Kern.remoteControlStart`: report the capabilities, listen, feed the group. */
-    fun controlStart() {
+    fun controlStart(connected: Boolean) {
+        // Before the first report: a device with Swiftly Connect off never shows up on the others, not even for a moment.
+        core.setSwiftlyConnect(connected)
         if (channel != null) return
         val made = core.remoteChannel(account, AndroidWebSocketLink(::ownHeadersFields), LambdaRemoteListener({ event -> events.execute { runCatching { arrived(event) } } }, {
             scope.launch { runCatching { core.reportCapabilities(account) }.onFailure { log("Fähigkeiten nicht gemeldet: ${it.message}") } }
@@ -243,6 +245,11 @@ internal class RustSyncPlay(
         synchronized(lock) { if (channel != null) { made.stop(); return }; channel = made }
         made.start()
         model.rightFetch()
+    }
+
+    suspend fun connectReport(on: Boolean) {
+        core.setSwiftlyConnect(on)
+        core.reportCapabilitiesNow(account)
     }
 
     /** `Kern.remoteControlEnd`: sign-out and account switch. */

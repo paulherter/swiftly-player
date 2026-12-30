@@ -212,6 +212,8 @@ pub enum Paint {
     },
     /// Upright lines with round ends whose lengths a clock of the app changes from picture to picture, without a new tree.
     Lines(Rc<crate::lines::Lines>),
+    /// The ticket of the thank-you page, turned in depth by its own clock ([`crate::support_ticket::Stage`]).
+    Ticket(Rc<crate::support_ticket::Stage>),
     /// Draws nothing: notes how many quads lie under this place, so that the app can put quads of its own between two layers.
     Here(Rc<std::cell::Cell<Option<usize>>>),
     /// An analytic shadow of the node's rounded rectangle.
@@ -471,6 +473,8 @@ pub struct Node {
     /// The appear animation is skipped when the tree is built for the first time (content that is there from the start does
     /// not fade in; only content that replaces something later does).
     pub appear_skip_first: bool,
+    /// While it leaves it is drawn at its old place among its siblings, not over them ([`Node::exit_beneath`]).
+    pub exit_beneath: bool,
     /// Translation (points) the node rests at; changes animate with `motion` like scale and opacity.
     pub offset: (f32, f32),
     /// Translation a node starts from when it first appears (`.move(edge:)` insertion).
@@ -527,6 +531,7 @@ impl Node {
             exit: None,
             exit_motion: None,
             appear_skip_first: false,
+            exit_beneath: false,
             offset: (0.0, 0.0),
             appear_offset: None,
             exit_offset: None,
@@ -934,6 +939,14 @@ impl Node {
         self
     }
 
+    /// While the node leaves it is drawn where it stood, below what took its place. Menus and boxes leave over the page; a
+    /// placeholder over its content dims the content by its own shape (bright gaps between the grey tiles).
+    #[must_use]
+    pub fn exit_beneath(mut self) -> Node {
+        self.exit_beneath = true;
+        self
+    }
+
     /// Runs the exit (`exit_to`, `exit_offset`) with `motion` instead of the node's own motion.
     #[must_use]
     pub fn exit_with(mut self, motion: Motion) -> Node {
@@ -949,6 +962,7 @@ impl Node {
         self.appear_skip_first = true;
         self.appear_from(1.0, 0.0)
             .exit_to(1.0, 0.0)
+            .exit_beneath()
             .opacity(1.0, crate::feel::reveal())
             .key(key)
     }
@@ -1131,6 +1145,14 @@ impl Node {
     pub fn on_hover_rest(mut self, action: impl Into<Action>) -> Node {
         self.interact.rest_action = Some(action.into());
         self
+    }
+    /// Makes a tapped node a text field, as every PC app has them: it stands still under a click, the pointer is a text cursor,
+    /// and its tap comes when the mouse goes down. [`crate::Ui::text_hit`] finds it.
+    #[must_use]
+    pub fn text_box(mut self) -> Node {
+        self.interact.text_box = true;
+        self.cursor(crate::interact::Cursor::Text)
+            .press_style(crate::interact::PressStyle::None)
     }
     /// The cursor while the pointer is over the node.
     #[must_use]

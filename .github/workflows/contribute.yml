@@ -1,0 +1,27 @@
+# The same check a contributor runs with ./dev check
+# Design rules, texts, component list and the contributor guide. Reads files only: no build, no secrets, no network.
+
+name: Design and guide
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: contribute-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: check
+        run: python3 scripts/contribute/check.py

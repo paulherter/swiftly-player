@@ -122,7 +122,8 @@ impl<K: Copy + PartialEq> FieldBook<K> {
         }
     }
 
-    /// Sends an event to the field with the keyboard. Returns what changed (`None`: no field has it).
+    /// Sends an event to the field with the keyboard. Returns what changed (`None`: no field has it). A caret comes from the
+    /// pointer and counts the letters as they are shown: bullets in a password field.
     pub fn apply(&mut self, ev: &TextInputEvent, now: f64) -> Option<swiftly_text::Outcome> {
         let key = self.focus?;
         let f = self
@@ -130,6 +131,11 @@ impl<K: Copy + PartialEq> FieldBook<K> {
             .iter_mut()
             .find(|(k, _)| *k == key)
             .map(|(_, f)| f)?;
+        if let TextInputEvent::SetCaret { index, extend } = *ev {
+            let index = committed_index(f.editor.text(), f.editor.is_password(), index);
+            let ev = TextInputEvent::SetCaret { index, extend };
+            return Some(f.apply(&ev, self.clip.as_mut(), now));
+        }
         Some(f.apply(ev, self.clip.as_mut(), now))
     }
 }

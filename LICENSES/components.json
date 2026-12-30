@@ -378,6 +378,23 @@
    "notiz": "Name and logo belong to Emby LLC and stand for an Emby server only. Swiftly Player is independent and not affiliated with or endorsed by Emby."
   },
   {
+   "id": "noto-emoji",
+   "name": "Noto Emoji (one symbol: heart hands)",
+   "version": "emoji_u1faf6.svg from commit 3f09871afd5d, only its paths, drawn by Swiftly itself",
+   "spdx": "Apache-2.0",
+   "urheber": "Google, Inc.",
+   "quelle": "https://github.com/googlefonts/noto-emoji",
+   "plattformen": [
+    "linux",
+    "windows"
+   ],
+   "texte": [
+    "Apache-2.0.txt"
+   ],
+   "gruppe": "app",
+   "notiz": "Copyright 2013 Google, Inc. The picture on the sticker of the thank-you page. The Noto Emoji font itself is not included."
+  },
+  {
    "id": "figma-squircle",
    "name": "figma-squircle (corner smoothing, ported to Kotlin)",
    "version": "the corner maths of figma-squircle, ported to Compose (SmoothCornerShape)",

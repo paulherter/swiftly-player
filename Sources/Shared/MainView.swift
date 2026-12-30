@@ -201,7 +201,7 @@ struct MainView: View {
                                     section: section, depth: paths[section.rawValue].count)
         // Grows out of the bookmark's cover in the sidebar and shrinks back into it. The stand-in must stand before the push
         // starts: in the same frame (or on the next run loop) Apple's zoom finds no source and grows out of the middle; 20 ms
-        // and more worked in the test app (scratchpad zoomtest, variant a2), 50 leaves room.
+        // and more worked in a test app, 50 leaves room.
         let open = section.rawValue
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(50))
@@ -1427,7 +1427,7 @@ struct LibraryView: View {
             // Only for long lists: on a short one iOS draws a huge bar that cannot be grabbed.
             .scrollIndicators(phoneIndicator && shownAlphabet == nil
                               && (state.alphabet?.count ?? state.items.count) >= coreAlphabetRailMinimumTitles
-                              ? .visible : .hidden)
+                              ? .visible : .swiftlyNone)
             .animation(Theme.reveal, value: state.items.isEmpty)
             // On account switch like the home page: old content disappears at once,
             // the new one fades in staggered.

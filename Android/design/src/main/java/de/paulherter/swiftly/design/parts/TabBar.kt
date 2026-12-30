@@ -70,6 +70,7 @@ import de.paulherter.swiftly.design.Zero
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.TypeToken
 import de.paulherter.swiftly.design.TypeWeight
@@ -434,7 +435,7 @@ private fun <ID> ListBar(
         if (target != null) {
             val fill = if (sidebar) look.sidebarSelected else look.accent.copy(alpha = SwiftlyTabTheme.selectedFill)
             val gliding by animateRectAsState(target, motion(SwiftlyMotion.Role.Select), label = "tabSelection")
-            val radius = SwiftlyTokens.Radius.small
+            val radius = SwiftlyCorner.sideRow
             Box(Modifier.matchParentSize().drawBehind {
                 val r = (if (sidebar) target else gliding).translate(-origin)
                 drawRoundRect(fill, r.topLeft, r.size, CornerRadius(radius.dp.toPx()))
@@ -481,7 +482,7 @@ private fun <ID> TabRow(
     // Sidebar: the chosen row's name is white, only its glyph carries the accent.
     val foreground = if (active) (if (sidebar) look.listHover else look.accent) else if (hovers) look.listHover else look.listIdle
     val glyphSize = (if (sidebar) SwiftlyTabTheme.sidebarGlyph else SwiftlyTabTheme.listGlyph).dp
-    val shape = smoothRoundedShape(SwiftlyTokens.Radius.small.dp)
+    val shape = smoothRoundedShape(SwiftlyCorner.sideRow.dp)
     Row(
         Modifier.fillMaxWidth().height(height).clip(shape)
             .onGloballyPositioned { onBounds(it.boundsInRoot()) }

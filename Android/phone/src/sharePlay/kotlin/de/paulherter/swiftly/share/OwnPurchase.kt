@@ -9,3 +9,6 @@ internal fun webPurchase(app: SwiftlyApplication): SharePurchase? = null
 
 /** Google Play names the purchases some time after the start. */
 internal const val ASKS_STORE = true
+
+/** The page with the plans stands there instead. */
+internal const val CODE_LINE = ""

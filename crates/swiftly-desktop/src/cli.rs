@@ -2,6 +2,10 @@
 
 use std::path::PathBuf;
 
+/// The first window of the real app, in points: what the Mac app opens with (`SwiftlyApp`: a narrower window is raised to
+/// it once), and Swiftly Music too. A demo keeps its own size.
+pub const FIRST_WINDOW: (u32, u32) = (1280, 800);
+
 /// The text printed by `--help`.
 pub const USAGE: &str = "swiftly-desktop [--app] [--smoke ADDRESS USER PASSWORD] [--demo g1|home|app [--form touch|desktop|tv] [--state ready|loading|offline|empty]] [--stats] [--offscreen] [--autoplay] [--quit-after SECONDS]
                 [--size WxH] [--scale S] [--frames N --png OUT.png [--open-detail]] [--gpu-bench] [--latency] [--single-instance]
@@ -24,7 +28,7 @@ pub const USAGE: &str = "swiftly-desktop [--app] [--smoke ADDRESS USER PASSWORD]
   --stats             print frame time p50/p99/max and dropped frames to stderr every 5 s
   --autoplay          scripted wheel flings, a tile click and back, without any OS input (for --stats runs)
   --quit-after N      close the window after N seconds
-  --size WxH          window size in points (default 1440x900)
+  --size WxH          window size in points (default 1280x800, a demo 1440x900)
   --frames N          headless: render N frames at 60 Hz with the software renderer, no window
   --png OUT.png       headless: write the last frame
   --open-detail       headless: start with the first detail page pushed
@@ -134,9 +138,26 @@ impl Default for Options {
 }
 
 impl Options {
+    /// Whether a demo, a measurement or a headless run was asked for instead of the app.
+    pub fn asks_for_a_demo(&self) -> bool {
+        self.app
+            || self.player
+            || self.home.is_some()
+            || self.gpu_bench
+            || self.frames.is_some()
+            || self.autoplay
+            || self.smoke_play.is_some()
+    }
+
     /// Whether this is a run of ours and not a person using the app: a script, a picture, a measurement, a demo or a smoke
     /// run. Such a run needs a folder of its own ([`crate::own_dir`]).
     pub fn is_check_run(&self) -> bool {
+        self.is_automatic() || self.app || self.home.is_some()
+    }
+
+    /// A check run nobody sits in front of: every one but the plain window of a demo, which people open by hand to look at the
+    /// app without a server.
+    pub fn is_automatic(&self) -> bool {
         self.smoke.is_some()
             || self.smoke_play.is_some()
             || self.script.is_some()
@@ -150,8 +171,6 @@ impl Options {
             || self.autoplay
             || self.offscreen
             || self.player
-            || self.app
-            || self.home.is_some()
     }
 }
 
@@ -304,6 +323,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Option<Options>,
         };
     }
     o.home = home.map(|h| state.unwrap_or(h));
+    if !size_given && (o.live || !o.asks_for_a_demo()) && o.form == swiftly_ui::Idiom::Desktop {
+        o.size = FIRST_WINDOW;
+    }
     if o.app {
         o.app_state = state;
     }
@@ -319,6 +341,17 @@ mod tests {
 
     fn p(s: &str) -> Result<Option<Options>, String> {
         parse(s.split_whitespace().map(str::to_owned))
+    }
+
+    /// The app opens as large as on the Mac and as Swiftly Music, however it is started; a size that was asked for stays.
+    #[test]
+    fn the_first_window_is_the_macs() {
+        let size = |s: &str| p(s).ok().flatten().map(|o| o.size);
+        for app in ["", "--app", "--app --single-instance", "swiftly://item/1"] {
+            assert_eq!(size(app), Some((1280, 800)), "{app}");
+        }
+        assert_eq!(size("--app --size 1440x900"), Some((1440, 900)));
+        assert_eq!(size("--demo app"), Some((1440, 900)));
     }
 
     /// A script, a picture or a smoke run needs a folder of its own; a person who starts the app, opens a link with it or
@@ -347,6 +380,39 @@ mod tests {
             "--gpu-bench",
         ] {
             assert!(check(ours), "{ours}");
+        }
+    }
+
+    /// A demo opened by hand gets the folder for people who build the app; the same demo with a script, a picture, a
+    /// measurement or an end of its own does not.
+    #[test]
+    fn a_demo_window_is_told_from_a_demo_that_runs_by_itself() {
+        let automatic = |s: &str| p(s).ok().flatten().unwrap_or_default().is_automatic();
+        for by_hand in [
+            "",
+            "--app",
+            "--demo app",
+            "--demo home --state empty",
+            "--demo app --form tv --size 900x600 --stats",
+        ] {
+            assert!(!automatic(by_hand), "{by_hand}");
+        }
+        for alone in [
+            "--demo app --script steps.txt",
+            "--demo app --touch-script 1:d:1:1",
+            "--demo app --frames 2",
+            "--demo app --frames 2 --png a.png",
+            "--demo app --dump-frame a.png",
+            "--demo app --quit-after 5",
+            "--demo app --offscreen",
+            "--demo app --autoplay",
+            "--demo app --latency",
+            "--demo app --gpu-bench",
+            "--demo player --video film.mkv",
+            "--smoke http://127.0.0.1:1 a b",
+            "--smoke-play http://127.0.0.1:1 a b",
+        ] {
+            assert!(automatic(alone), "{alone}");
         }
     }
 

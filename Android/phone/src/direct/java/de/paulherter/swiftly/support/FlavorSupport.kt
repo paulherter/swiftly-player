@@ -62,7 +62,7 @@ object FlavorSupport {
             private val main = android.os.Handler(android.os.Looper.getMainLooper())
             override fun grant(license: SupporterKeyCheck.License, fresh: Boolean) {
                 val status = legacySupportKeyStatus(license.issuedAtMs)
-                main.post { support.becameSupporter(status, fresh = fresh, plan = license.plan) }
+                main.post { support.becameSupporter(status, fresh = fresh, plan = license.plan, end = license.expiresAtMs?.let { it / 1000 }) }
             }
             override fun withdraw() { main.post { if (!de.paulherter.swiftly.share.Share.holds(app)) support.keyStatusGone() } }
             override fun mayTouchStatus(): Boolean = support.source.value.let { it.isEmpty() || it == "key" }
@@ -83,9 +83,12 @@ object FlavorSupport {
         return true
     }
 
-    /** The key field in a plain sheet; the sheet's heading is the entry's title. */
+    /** "Swiftly unterstützen": the code for the phone with the purchase, and small under it the key field. Without the codes the field alone, under its own heading. */
     @Composable
-    fun PhoneSheetBody(app: SwiftlyApplication, close: () -> Unit) {
+    fun PhoneSheetBody(app: SwiftlyApplication, close: () -> Unit) = de.paulherter.swiftly.share.Share.CodeBody(app, close) { KeyField(app, close) }
+
+    @Composable
+    private fun KeyField(app: SwiftlyApplication, close: () -> Unit) {
         var key by remember { mutableStateOf("") }
         var refused by remember { mutableStateOf(false) }
         var checking by remember { mutableStateOf(false) }
@@ -99,9 +102,9 @@ object FlavorSupport {
         }
         var go by remember { mutableStateOf(0) }
         LaunchedEffect(go) { if (go > 0) check() }
-        de.paulherter.swiftly.share.Share.ReceiveRow(app, close)
         Column(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = 12.dp),
                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (app.support.byCode) Text(translated("Unterstützer-Schlüssel"), style = Theme.body, color = Theme.fontQuiet)
             InputField(key, { key = it; refused = false }, Glyph.Keys, "SS2-…", completion = { go += 1 })
             if (refused) Text(translated("Dieser Schlüssel passt nicht. Prüf ihn auf Tippfehler und versuch es noch einmal."),
                               style = Theme.small, color = Theme.error)
@@ -116,10 +119,11 @@ object FlavorSupport {
 
     /** The key field on TV, typed with the remote's keyboard. */
     @Composable
-    fun TvAskBody(app: SwiftlyApplication, close: () -> Unit, first: FocusRequester) {
+    fun TvAskBody(app: SwiftlyApplication, close: () -> Unit, first: FocusRequester, extra: @Composable () -> Unit) {
         var key by remember { mutableStateOf("") }
         var refused by remember { mutableStateOf(false) }
         val submit = { if (key.isNotBlank()) { if (activate(app, key)) close() else refused = true } }
+        de.paulherter.swiftly.tv.TvSupportColumn {
         Column(Modifier.width(de.paulherter.swiftly.tv.GrowColumn).padding(top = 18.dp, start = 10.dp, end = 10.dp)) {
             Text(translated("Unterstützer-Schlüssel"), style = TvTheme.titleLarge, color = Theme.font)
             TvField(key, { key = it; refused = false }, "SS2-…", Modifier.padding(top = 24.dp).widthIn(max = 620.dp).focusRequester(first),
@@ -132,6 +136,8 @@ object FlavorSupport {
             }
             Text("${translated("Schlüssel verloren? Schreib uns an")} $CONTACT", style = TvTheme.small, color = Theme.fontVeryQuiet,
                  modifier = Modifier.padding(top = 20.dp))
+        }
+        extra()
         }
     }
 }

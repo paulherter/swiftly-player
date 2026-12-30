@@ -22,6 +22,7 @@
 
 mod atlas;
 mod edit;
+mod fit;
 mod fonts;
 mod input;
 mod layout;

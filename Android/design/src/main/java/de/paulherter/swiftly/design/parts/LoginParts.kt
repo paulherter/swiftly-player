@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.LocalReduceMotion
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.TypeToken
 import de.paulherter.swiftly.design.TypeWeight
@@ -155,7 +156,7 @@ fun SwiftlyServerCard(
     LoginTypeface(look) {
         Column(
             modifier.fillMaxWidth()
-                .background(look.card, smoothRoundedShape(SwiftlyTokens.Radius.card.dp))
+                .background(look.card, smoothRoundedShape(SwiftlyCorner.card.dp))
                 .padding(
                     start = (SwiftlyTokens.Size.serverCardPadX * k).dp, end = (SwiftlyTokens.Size.serverCardPadX * k).dp,
                     top = (SwiftlyTokens.Size.serverCardPadX * k).dp, bottom = (SwiftlyTokens.Size.serverCardPadY * k).dp,
@@ -407,7 +408,7 @@ fun SwiftlyKindGrid(
 private fun KindTile(c: SwiftlyKindChoice, look: SwiftlyLoginLook) {
     Column(
         Modifier.fillMaxWidth()
-            .clip(smoothRoundedShape(SwiftlyTokens.Radius.group.dp))
+            .clip(smoothRoundedShape(SwiftlyCorner.group.dp))
             .background(look.card)
             .semantics { contentDescription = c.label; testTag = c.identifier }
             .swiftlyWashPress(onClick = c.onClick)
@@ -487,7 +488,7 @@ fun SwiftlyAskDialog(
         ) {
             Column(
                 Modifier.padding(horizontal = SwiftlyTokens.Spacing.xl.dp).widthIn(max = SwiftlyTokens.Size.httpDialog.dp)
-                    .background(look.card, smoothRoundedShape(SwiftlyTokens.Radius.card.dp))
+                    .background(look.card, smoothRoundedShape(SwiftlyCorner.card.dp))
                     .padding(LoginTheme.dialogPad.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp),
             ) {

@@ -6,10 +6,12 @@
 # repeated verbatim in several target blocks, and a find-and-replace that only
 # covered one half.
 #
-# **Two jobs, separated on purpose.** The package check runs on Linux in about
-# a minute and catches most problems; the Apple builds need a macOS machine
-# and take long. Whoever only touched logic sees the result without waiting
-# for Xcode.
+# **Separate jobs on purpose.** The package check takes a few minutes and
+# catches most problems; the Apple project check takes longer. Whoever only
+# touched logic sees the result without waiting for it.
+#
+# Every job has a time limit a little above its slowest normal run, so a test
+# that hangs turns red instead of holding the machine for hours.
 
 name: Prüfen
 
@@ -28,8 +30,10 @@ concurrency:
 jobs:
   paket:
     name: JellyfinKit — Tests
-    runs-on: ubuntu-24.04
-    container: swift:6.0
+    # On a Mac, because only the Apple apps use this package: the apps for Android, Windows and Linux are built on the
+    # Rust core in `crates/`. All of its tests run here, also those that need CoreGraphics or Apple's network stack.
+    runs-on: macos-15
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
 
@@ -44,12 +48,17 @@ jobs:
 
       - name: Tests
         working-directory: Packages/JellyfinKit
-        # Shared runners are slow at random; a real bug fails twice.
-        run: swift test --enable-code-coverage || swift test
+        # Shared runners are slow at random; a real bug fails twice. (`QuickConnectWaitTests` measure real time and fail
+        # on a starved machine.) The last line fails when the Top Shelf tests did not run.
+        run: |
+          set -euo pipefail
+          { swift test || swift test; } 2>&1 | tee "$RUNNER_TEMP/tests.txt"
+          grep -q 'Suite "Top Shelf" passed' "$RUNNER_TEMP/tests.txt"
 
   apple:
     name: iOS, tvOS, macOS — Bau
     runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -67,14 +76,6 @@ jobs:
         env:
           SWIFTLY_SLICES: macos
         run: cargo run --locked -p xtask -- apple
-
-      # The job on Linux leaves these out: they draw with CoreGraphics. The second line fails when none of them ran.
-      - name: Top Shelf — Tests
-        working-directory: Packages/JellyfinKit
-        run: |
-          set -euo pipefail
-          swift test --filter 'JellyfinKitTests\.ShelfTests' 2>&1 | tee "$RUNNER_TEMP/shelf.txt"
-          grep -q 'Suite "Top Shelf" passed' "$RUNNER_TEMP/shelf.txt"
 
       # **The .xcodeproj is not checked in** and is generated from
       # `project.yml`. Without this step there is no target to build.
@@ -141,6 +142,7 @@ jobs:
   texte:
     name: Übersetzungen
     runs-on: ubuntu-24.04
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
         with:

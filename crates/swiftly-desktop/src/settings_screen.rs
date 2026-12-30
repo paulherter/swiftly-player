@@ -1613,6 +1613,8 @@ struct Give {
     link: Box<dyn crate::share_give::GiveLink>,
     seen: crate::share_give::GiveNow,
     page: Option<crate::share_give::GivePage>,
+    /// The list was opened from "Konto": back leads there and not to the support page.
+    from_profile: bool,
     /// This device has a purchase of its own.
     gives: bool,
     code: String,
@@ -2600,7 +2602,13 @@ impl SettingsScreen {
         }
         match self.give.page {
             Some(GivePage::Code) => self.open_devices(),
-            Some(GivePage::List) => self.give.page = None,
+            Some(GivePage::List) => {
+                self.give.page = None;
+                if std::mem::take(&mut self.give.from_profile) {
+                    self.page = Page::Profile;
+                    self.returning = true;
+                }
+            }
             None => return false,
         }
         true
@@ -2880,6 +2888,7 @@ impl SettingsScreen {
                 link: Box::new(crate::share_give::ScriptedGive::default()),
                 seen: Default::default(),
                 page: None,
+                from_profile: false,
                 gives: false,
                 code: String::new(),
                 leaves: None,
@@ -3224,12 +3233,41 @@ impl SettingsScreen {
             15.0
         }
     }
+    /// What of a text field lies at `(x, y)`, on the embedded page too.
+    pub(crate) fn text_hit(&self, x: f32, y: f32) -> swiftly_ui::field::TextHit {
+        if self.on_list(x, y) {
+            return swiftly_ui::field::TextHit::Outside;
+        }
+        if self.on_verw(x, y)
+            && let Some(v) = &self.verw
+        {
+            let at = self.column_rect().0;
+            return v.text_hit(x - at.x, y - at.y);
+        }
+        self.ui.text_hit(x, y)
+    }
+
+    /// A click beside the field with the keyboard ends the typing. The message to a viewer is a question of its own: its
+    /// field keeps the keyboard until the question is answered.
+    pub(crate) fn unfocus(&mut self) {
+        if self.focus.is_some_and(|f| f != Focus::Message) {
+            self.focus = None;
+            self.book.blur(0.0);
+            self.sync();
+        }
+        if let Some(v) = self.verw.as_mut().filter(|v| v.wants_text()) {
+            v.unfocus();
+        }
+    }
+
     /// The text area of the field with the keyboard (`[x, y, w, h]`), for the pointer; the embedded page's own first.
     pub(crate) fn field_area(&self) -> Option<[f32; 4]> {
         if self.focus.is_none()
             && let Some(v) = self.verw.as_ref().filter(|v| v.wants_text())
         {
-            return v.field_area();
+            let at = self.column_rect().0;
+            let [x, y, w, h] = v.field_area()?;
+            return Some([x + at.x, y + at.y, w, h]);
         }
         self.ui.frame_of(swiftly_ui::field::CONTENT_KEY)
     }
@@ -3323,6 +3361,7 @@ impl SettingsScreen {
         #[cfg(feature = "share")]
         {
             self.give.page = None;
+            self.give.from_profile = false;
             self.give.ask = None;
             self.find_own_key();
         }
@@ -3573,6 +3612,11 @@ impl SettingsScreen {
                 .get(&swiftly_settings::keys::DOWNLOADS_AN)
         {
             self.page = Page::Downloads;
+        }
+        // The profile offers the devices; the key may have come in another window.
+        #[cfg(feature = "share")]
+        if self.page == Page::Profile {
+            self.find_own_key();
         }
         let left_at = self.turn_page();
         let pictures = if self.desktop {
@@ -4330,6 +4374,12 @@ impl SettingsScreen {
                 look = before;
             }
             self.set_look(look);
+        }
+        #[cfg(feature = "share")]
+        if self.page == Page::Profile && is("go:devices") {
+            self.open_support();
+            self.open_devices();
+            self.give.from_profile = true;
         }
         if self.page == Page::Support {
             if is("key.field") {
@@ -6113,6 +6163,85 @@ mod tests {
         assert!(s.frame_of("go:support").is_none() && s.frame_of("look:open").is_none());
     }
 
+    /// The Mac's row: five look icons beside the words, pressed as a whole; no button at its end. The picture is kept when
+    /// `SWIFTLY_PROOF_DIR` names a folder.
+    #[cfg(feature = "share")]
+    #[test]
+    fn the_way_to_support_shows_the_fan_of_icons_and_opens_the_page() {
+        let (mut s, _) = admin_screen(false);
+        let row = s.frame_of("look:open").expect("the row");
+        assert!(row[3] >= 76.0, "as high as on the Mac: {row:?}");
+        for i in 0..5 {
+            let icon = s.frame_of(&format!("fan.{i}")).expect("an icon");
+            assert!(icon[0] >= row[0] && icon[0] + icon[2] <= row[0] + row[2]);
+        }
+        if let Some(dir) = std::env::var_os("SWIFTLY_PROOF_DIR") {
+            let (list, _) = s.frame(2000.0);
+            s.render_software(&list)
+                .write_png(&std::path::Path::new(&dir).join("desktop-konto.png"))
+                .expect("png");
+        }
+        let named = |n: &&swiftly_ui::a11y::A11yNode| n.label == crate::share_fan::title();
+        let nodes = s.a11y_nodes();
+        assert_eq!(nodes.iter().filter(named).count(), 1, "said once");
+        tap(&mut s, "look:open");
+        assert_eq!(s.dest, Some(Dest::Support));
+    }
+
+    /// A supporter with a key of their own has the look and the devices in one card, the look on top. Nobody else has the
+    /// second row.
+    #[cfg(feature = "share")]
+    #[test]
+    fn the_look_and_the_devices_of_a_supporter_stand_in_one_card() {
+        let mut free = screen_over(Mem(Arc::new(MemoryStore::new())));
+        let _ = free.frame(0.0);
+        assert!(free.frame_of("look:open").is_some() && free.frame_of("go:devices").is_none());
+        // The support came from another device: a look, nothing to pass on.
+        let store = Mem(Arc::new(MemoryStore::new()));
+        SupportStore::new(store.clone())
+            .set_status(swiftly_support::support::SupportStatus::Supporter {
+                source: swiftly_support::support::Source::Key,
+                since: None,
+            })
+            .unwrap();
+        let mut received = screen_over(store);
+        let _ = received.frame(0.0);
+        assert!(
+            received.frame_of("look:open").is_some() && received.frame_of("go:devices").is_none()
+        );
+
+        let store = Mem(Arc::new(MemoryStore::new()));
+        crate::support_key::activate(&store, OWN_KEY, 1_792_281_600_000).expect("the test key");
+        let mut s = screen_over(store);
+        s.sync();
+        let (list, _) = s.frame(2000.0);
+        let (look, devices) = (
+            s.frame_of("look:open").expect("the look"),
+            s.frame_of("go:devices").expect("the devices"),
+        );
+        if let Some(dir) = std::env::var_os("SWIFTLY_PROOF_DIR") {
+            s.render_software(&list)
+                .write_png(&std::path::Path::new(&dir).join("desktop-look-geraete.png"))
+                .expect("png");
+        }
+        // The look's own press is its "Ändern" at the end of the row; the devices are pressed as a whole row.
+        assert!(
+            look[0] > devices[0] && look[0] + look[2] <= devices[0] + devices[2],
+            "over the same row: {look:?} {devices:?}"
+        );
+        let gap = devices[1] - (look[1] + look[3]);
+        assert!(
+            (0.0..swiftly_ui::window_rows::metric::GROUP_TOP).contains(&gap),
+            "one card, no room of a second one between: {gap}"
+        );
+        tap(&mut s, "go:devices");
+        assert_eq!(s.give.page, Some(crate::share_give::GivePage::List));
+        assert!(s.frame_of("give.new").is_some());
+        assert!(s.go_back());
+        assert_eq!((s.give.page, s.page), (None, Page::Profile));
+        assert!(!s.go_back(), "then the window closes");
+    }
+
     #[test]
     fn a_page_next_to_the_window_arrows_draws_no_back_chevron_of_its_own() {
         let has_back = |env: Env| {
@@ -6329,12 +6458,16 @@ mod tests {
     fn bring_to(s: &mut SettingsScreen, key: &str, now: f64, (at_share, room): (f32, f32)) {
         let page = swiftly_ui::window_rows::page_rect(s.ui.env().size);
         let (x, middle) = (page.x + page.w / 2.0, page.y + page.h * at_share);
+        let mut before = f32::NAN;
         for step in 0..12 {
             let [_, y, _, h] = s.frame_of(key).unwrap_or_else(|| panic!("{key} is shown"));
             let off = y + h / 2.0 - middle;
-            if off.abs() < page.h * room {
+            // At the end of the page more turns move nothing. They would only take the clock past the times the tests go on
+            // with, and a clock that runs backwards brings back the bounce the ends have on a Mac: it takes the next click.
+            if off.abs() < page.h * room || (y - before).abs() < 1.0 {
                 break;
             }
+            before = y;
             let at = now + f64::from(step) * 400.0;
             let _ = s.wheel_scroll(x, middle, 0.0, off, at);
             for frame in 1..=24 {
@@ -7835,7 +7968,6 @@ mod tests {
                     "trow:liveAktiv",
                     "trow:swiftlyConnect",
                     "feat:anfragen",
-                    "trow:discordAnzeigen",
                     "trow:verbindungPruefen",
                     "trow:seerr",
                     "trow:einstellungenSync",
@@ -7875,6 +8007,12 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "not in the window: {missing:?}");
+        // The Discord row follows the system: on Windows and Linux it has to be there, on a Mac it must not (`discord_link`).
+        assert_eq!(
+            s.frame_of("trow:discordAnzeigen").is_some(),
+            crate::discord_link::AVAILABLE,
+            "the Discord row"
+        );
     }
 
     /// The slider stores the step it is let go at, once, and the arrow keys move it by one.

@@ -365,7 +365,7 @@ struct SwiftlySheetLayoutView: View {
                                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeights[column.id] = $0 }
                             }
                             .scrollBounceBehavior(.basedOnSize)
-                            .scrollIndicators(.hidden)
+                            .swiftlyNoScrollBars()
                             .scrollTargetBehavior(.viewAligned)
                             .contentMargins(.bottom, column.fixedRows.isEmpty ? bottomInset : 0, for: .scrollContent)
                             // The list is as tall as its rows, or - when they do not fit - as many WHOLE rows as fit; the
@@ -430,7 +430,7 @@ struct SwiftlySheetLayoutView: View {
                 .frame(maxWidth: .infinity, minHeight: centred ? max(0, height - bottomInset) : nil, alignment: centred ? .center : .top)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .contentMargins(.bottom, bottomInset, for: .scrollContent)
             .frame(height: height, alignment: .top)
             // The width the lines may use is the scroll view's, not the stack's own (which is as wide as its lines).
@@ -495,7 +495,7 @@ struct SwiftlySheetLayoutView: View {
             }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
         .contentMargins(.bottom, bottomInset, for: .scrollContent)
         .frame(height: height, alignment: .top)
     }

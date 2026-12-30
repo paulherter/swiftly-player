@@ -96,7 +96,7 @@ struct SeriesPageFrame<Proof: View, Action: View, Description: View, Tabs: View,
                 .environment(\.imageColorSource, picture)
                 .padding(.bottom, SwiftlyPartSpacing.Series.headerBottom)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             #if DEBUG
             .modifier(LiveScrollHook())
             #endif

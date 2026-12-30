@@ -151,8 +151,13 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
         Node::rect(color(color::SURFACE_CONTROL), 22.0),
         Alignment::CENTER,
     )
+    .overlay(
+        crate::forms::focus_line(22.0, fv.focused),
+        Alignment::CENTER,
+    )
     .key("rp:field")
     .on_tap(Action::from("rp:field"))
+    .text_box()
     .a11y(swiftly_ui::a11y::A11yNode::new(
         "report-message",
         swiftly_ui::a11y::Role::TextField,
@@ -388,6 +393,11 @@ impl ReportSheet {
     /// The text area of the field with the keyboard (`[x, y, w, h]`), for the pointer.
     pub(crate) fn field_area(&self) -> Option<[f32; 4]> {
         self.ui.frame_of(swiftly_ui::field::CONTENT_KEY)
+    }
+
+    /// What of a text field lies at `(x, y)`.
+    pub(crate) fn text_hit(&self, x: f32, y: f32) -> swiftly_ui::field::TextHit {
+        self.ui.text_hit(x, y)
     }
 
     /// A press.

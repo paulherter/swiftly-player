@@ -48,6 +48,25 @@ object SwiftlyMotion {
      */
     const val ScaleThreshold = 0.0002f
 
+    /** **The support page and its hint** (twin of `SwiftlyMotion.Support`). Springs carry the SwiftUI response and damping. */
+    object Support {
+        /** The look wheel settling on an icon, also from a throw (stiffness 190, damping 25). */
+        val wheel = MotionToken(0.456f, 0.907f)
+        /** The wheel's icons spreading from one pile when the page opens. */
+        val spread = MotionToken(0.56f, 1f)
+        /** The hint's five icons rising out of the card's edge. */
+        fun <T> deal(): FiniteAnimationSpec<T> = easeOut(0.42f)
+        /** Words and buttons of the thank-you page rising under the ticket (the ticket itself runs on `SwiftlyTicketTime`). */
+        fun <T> ticketWords(): FiniteAnimationSpec<T> = tween(600, easing = CubicBezierEasing(0.165f, 0.84f, 0.44f, 1f))
+        /** The page's light taking the ticket's next colour. */
+        fun <T> ticketGlow(wait: Int): FiniteAnimationSpec<T> = tween(300, wait, CubicBezierEasing(0.42f, 0f, 0.58f, 1f))
+        /** The offer making room for the thank-you page. */
+        fun <T> turn(): FiniteAnimationSpec<T> = easeOut(0.24f)
+        /** How long the pile stands before it opens (a card has to be seen first), and the wheel's under an arriving sheet. */
+        const val dealWait = 240L
+        const val spreadWait = 160L
+    }
+
     enum class Role {
         Instant, Quick, Toggle, Press, Select, Leap, Standard, Section, Emphasized, EmphasizedLand, Sheet, Pop, Menu, PressPop,
         /** TV: focus moving (lift, scale, focus white). Seen tens of times a minute, so short and without overshoot (`motion.tv-focus`). */

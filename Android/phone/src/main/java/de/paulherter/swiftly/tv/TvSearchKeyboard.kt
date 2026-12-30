@@ -135,13 +135,13 @@ internal object SearchTiles {
 @Composable
 internal fun TvSearchKeyboard(term: String, change: ((String) -> String) -> Unit, focus: SearchFocus,
                               speaking: Boolean, speak: (() -> Unit)?, below: () -> FocusRequester? = { null }, modifier: Modifier = Modifier,
-                              placeholder: String = translated("Titel, Serie, Person")) {
+                              placeholder: String = translated("Filme, Serien und Folgen")) {
     val rows = remember(speak != null) { searchKeyRows(speech = speak != null) }
     Column(modifier
             .width(SearchLayout.keyboardWidth)
-            // tvOS: the keyboard card is the app's menu glass (`swiftlyGlass(.menue)`), its corner concentric with the field's capsule
-            // inside it (`SearchLayout.cardRadius`); the field lies on it without a second glass.
-            .tvGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Menue, smoothRoundedShape(SearchLayout.cardRadius))
+            // The keyboard card is the glass of the bar above it, its corner concentric with the field's capsule inside it: the capsule's
+            // radius plus the inset. The field lies on it without a second glass.
+            .tvGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Knopf, smoothRoundedShape(tvDp(de.paulherter.swiftly.design.parts.SwiftlyTvLook.keyboard)))
             .padding(SearchLayout.keyboardInset)
             // A hardware keyboard on the TV (or a Bluetooth one) types into the field as well. Read after
             // the focused key had its turn, so Enter and the D-pad still press the key.
@@ -179,8 +179,6 @@ internal object SearchLayout {
     val keysWidth = keyboardWidth - keyboardInset * 2
     /** The field and the bottom row are 72 pt high. */
     val fieldHeight = 36.dp  // tv-spec: unrelated
-    /** The card's corner runs concentric with the field's capsule inside it: the capsule's radius plus the inset (26 dp = tvOS 52). */
-    val cardRadius = fieldHeight / 2 + keyboardInset
     /** Left edge of the right column ("Zuletzt gesucht") and its width: 620 / 760 pt. */
     val historyLeft = 310.dp
     /** The Apple TV draws the results column 20 pt (10 dp) right of the design's 620 (measured on the simulator, 1080p: headings and tiles at 640-643). */
@@ -208,16 +206,19 @@ private fun Field(term: String, label: String) {
         // the head is cut, never the caret.
         Box(Modifier.weight(1f).clipToBounds()) {
             Row(Modifier.layout { measurable, constraints ->
-                val placeable = measurable.measure(Constraints(minWidth = 0, maxWidth = Constraints.Infinity,
+                val placeable = measurable.measure(Constraints(minWidth = 0, maxWidth = if (term.isEmpty()) constraints.maxWidth else Constraints.Infinity,
                                                                minHeight = 0, maxHeight = constraints.maxHeight))
                 layout(minOf(placeable.width, constraints.maxWidth), placeable.height) {
-                    placeable.place(minOf(0, constraints.maxWidth - placeable.width), 0)
+                    // The prompt keeps its head and the caret before it; a typed text keeps its end and the caret behind it.
+                    placeable.place(if (term.isEmpty()) 0 else minOf(0, constraints.maxWidth - placeable.width), 0)
                 }
             }, verticalAlignment = Alignment.CenterVertically) {
                 if (term.isEmpty()) {
                     Caret()
-                    Text(label, style = TvTheme.body.copy(fontSize = 14.sp), color = de.paulherter.swiftly.design.SwiftlyTokens.Colors.textSecondary.color, maxLines = 1, softWrap = false,
-                         modifier = Modifier.padding(start = 4.dp))
+                    // "Filme, Serien und Folgen" is a little wider than the field at full size (tvOS `minimumScaleFactor(0.75)`).
+                    Box(Modifier.padding(start = 4.dp)) {
+                        ShrinkingText(label, TvTheme.body.copy(fontSize = 14.sp), de.paulherter.swiftly.design.SwiftlyTokens.Colors.textSecondary.color, minScale = 0.75f)
+                    }
                 } else {
                     // A trailing space is not always measured; a no-break space is, so the caret moves when the
                     // space key is pressed.
@@ -253,7 +254,7 @@ private fun KeyButton(key: SearchKey, term: String, change: ((String) -> String)
                     .then(if (tall) Modifier.focusProperties { below()?.let { down = it } } else Modifier)
                     .focusRequester(focus.key(key.id))
                     .semantics(mergeDescendants = true) { contentDescription = description },
-        magnifier = TvTheme.focusPillMagnifier, lift = true, liftCorner = TvTheme.cornerSmall, press = true,
+        magnifier = TvTheme.focusPillMagnifier, press = true,
         focusChanged = { if (it) focus.lastKey = key.id },
         // Hold OK on "delete" for half a second: everything goes. No fourth key "clear all".
         lengthy = if (key.kind == "delete") ({ change { "" } }) else null,
@@ -268,8 +269,8 @@ private fun KeyButton(key: SearchKey, term: String, change: ((String) -> String)
         // A muted key in focus gets only the calm surface, not white, and keeps a readable character.
         val surface = if (!focused) Color.Transparent else if (muted) TvTheme.focusArea else TvTheme.focusWhite
         val character = if (focused) (if (muted) Theme.fontQuiet else Theme.reason)
-                        else (if (muted) Theme.fontVeryQuiet else Theme.fontQuiet)
-        Box(Modifier.fillMaxSize().clip(smoothRoundedShape(TvTheme.cornerSmall)).background(surface),
+                        else (if (muted) Theme.fontVeryQuiet else de.paulherter.swiftly.design.SwiftlyTokens.Colors.textOnGlass.color)
+        Box(Modifier.fillMaxSize().clip(smoothRoundedShape(TvTheme.cornerKey)).background(surface),
             contentAlignment = Alignment.Center) {
             when (key.kind) {
                 "letter" -> Text(key.character, style = TvTheme.button.copy(fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = character, maxLines = 1)

@@ -71,8 +71,6 @@ fun ProfilePage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -
     // If the page opens in the middle of an account switch, it finishes immediately: new account
     // active, profile picture in place (`AccountSwitchTransition.complete`).
     LaunchedEffect(Unit) { AccountSwitchTransition.complete() }
-    // "Swiftly ist kostenlos." once over the profile (iOS `.supportProfileIntro()`).
-    de.paulherter.swiftly.support.SupportProfileIntro(app)
     val (lookEntry, looksRow) = if (app.isTv) "none" to false else app.looks.profileEntry()
     Box(Modifier.fillMaxSize()) {
     // The look's glow behind the page, as on the iPhone (its profile is a `TabPage`); not in the wide window's split profile.
@@ -117,22 +115,26 @@ fun ProfilePage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -
             val supporter = app.support.isSupporter
             Spacer(Modifier.height(Theme.cardGap))
             CardView {
-                    // iOS `newLook` without support: the stack of three look icons, the words, one chevron (`SwiftlyLookStack`).
+                    // Without support the row every app shows: the fan of icons, two lines, the way on (`SwiftlySupportRow`).
+                    if (app.support.keyEntry == null && !supporter) de.paulherter.swiftly.design.parts.SwiftlySupportRow(
+                        translated("Swiftly unterstützen"), de.paulherter.swiftly.share.Share.ended(app).takeIf { app.support.byCode } ?: translated("Looks als Dankeschön"),
+                        remember { de.paulherter.swiftly.support.SupportLooks.fan(app.looks) }, de.paulherter.swiftly.support.AppLook.glyph(Glyph.AngleRight, Strength.Semibold), 13f,
+                        Modifier.pressRow { de.paulherter.swiftly.support.supportSheetShow(app) })
+                    else {
                     // The phone's margin in every window (iOS `margin(wide: false)`), and iOS's `ViewThatFits` order: the looks beside
                     // one line per word; without the looks when they leave too little room; only then the words wrap.
-                    val asks = app.support.keyEntry == null
                     val look = app.looks.info(app.looks.palette.value.look)
                     // Where nothing is sold, a chosen look (the gift) is named like a supporter's; the offer is for the original only.
-                    val worn = supporter || (!asks && look.id != "original")
-                    val title = translated(if (worn) "Dein Look" else if (asks) "Swiftly unterstützen" else "Wähl deinen Look")
-                    val note = if (worn) look.name else if (asks) translated("Looks als Dankeschön") else null
+                    val worn = supporter || look.id != "original"
+                    val title = translated(if (worn) "Dein Look" else "Wähl deinen Look")
+                    val note = if (worn) look.name else null
                     // A supporter's row names the look (17 semibold) under the small "Dein Look"; without one the offer is the big line.
                     val titleStyle = if (worn) Theme.footnote else Theme.categoryLarge
                     val noteStyle = if (worn) Theme.categoryLarge else Theme.footnote
                     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
                     val md = de.paulherter.swiftly.design.SwiftlyTokens.Spacing.md.dp
                     BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).pressRow {
-                                if (asks && !supporter) de.paulherter.swiftly.support.supportSheetShow(app) else de.paulherter.swiftly.support.openLooksOnHome(app)
+                                de.paulherter.swiftly.support.openLooksOnHome(app)
                             }
                             .padding(horizontal = Theme.edgeNarrow, vertical = Theme.rowPadV), contentAlignment = Alignment.CenterStart) {
                         val density = androidx.compose.ui.platform.LocalDensity.current
@@ -157,12 +159,15 @@ fun ProfilePage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -
                             Symbol(Glyph.AngleRight, 13.dp, color = Theme.font, strength = Strength.Semibold)
                         }
                     }
+                    }
+                    // The devices that share a support stand under its look, in the same card: both belong to being a supporter.
+                    if (supporter) de.paulherter.swiftly.share.Share.DevicesRow(app, open)
             }
         }
-        de.paulherter.swiftly.share.Share.DevicesRow(app, open)
+        de.paulherter.swiftly.share.Share.ReceiveCard(app, open)
         // **Funktionen:** where an area is switched on or off (the core's group, `features_section`).
         SettingGroup(translated("Funktionen")) {
-            // The order is the core's `FEATURES_ORDER`: Downloads, Live TV, then the requests.
+            // The order is the core's `FEATURES_ORDER`: Downloads, Live TV, Swiftly Connect, then the requests.
             if (!app.isTv) {
                 val downloads = app.downloads
                 ChoiceRow(Glyph.LoadCircle, translated("Downloads"), null, e.downloadsAn) { an ->
@@ -181,6 +186,8 @@ fun ProfilePage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -
             // No dead switch: a server without Live TV has no row.
             // iOS ProfileGroups.swift:50 `symbol: "tv"` -> IconMap.swift:162 "icon.television" (TV with antenna) = Glyph.Tv.
             if (liveHere) ChoiceRow(Glyph.Tv, translated("Live TV (Beta)"), null, e.liveActive) { on -> e.liveActive = on; liveStore?.setEnabled(on) }
+            // Swiftly Connect belongs to the server, and only one that knows the other devices offers it.
+            if (app.connectOffered) ChoiceRow(Glyph.Laptop, "Swiftly Connect", null, e.swiftlyConnect) { on -> app.connectSet(on) }
             if (!app.isTv) {
                 // iOS `ProfileGroups.features`: the Requests area switch, there when the server offers requests (key `anfragenAn`, on by default).
                 if (app.requestsOffered()) {

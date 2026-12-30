@@ -164,6 +164,25 @@ pub(crate) struct Api {
     _lib: Library,
 }
 
+/// What to do without libmpv, for the terminal.
+const HOW_TO_GET_IT: &str = if cfg!(windows) {
+    "Put libmpv-2.dll next to the .exe, or set SWIFTLY_LIBMPV to its path"
+} else if cfg!(target_os = "macos") {
+    "Install it with `brew install mpv`, or set SWIFTLY_LIBMPV to its path"
+} else {
+    "Install the package mpv-libs on Fedora, libmpv2 on Ubuntu and Debian, mpv on Arch, or set SWIFTLY_LIBMPV to its path"
+};
+
+/// Whether libmpv is on this computer and complete.
+///
+/// # Errors
+/// What is missing and how to get it, in one line.
+pub fn is_installed() -> Result<(), String> {
+    // Stays loaded: the player needs it next, and taking a library down while the app starts gains nothing.
+    std::mem::forget(Api::load()?);
+    Ok(())
+}
+
 impl Api {
     fn load() -> Result<Api, String> {
         let names: Vec<String> = match std::env::var("SWIFTLY_LIBMPV") {
@@ -191,7 +210,7 @@ impl Api {
                     None
                 }
             })
-            .ok_or_else(|| format!("libmpv not found ({last}); set SWIFTLY_LIBMPV to its path"))?;
+            .ok_or_else(|| format!("libmpv not found ({last}). {HOW_TO_GET_IT}"))?;
         macro_rules! sym {
             ($name:literal) => {
                 *unsafe { lib.get($name) }

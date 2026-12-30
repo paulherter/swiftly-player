@@ -287,7 +287,7 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
                             quota?.let { Text(it, style = TvTheme.small, color = if (i.primary.kind == PrimaryKind.LOCKED) Theme.warning else Theme.fontVeryQuiet) }
                         }
                         PrimaryKind.BUSY, PrimaryKind.REQUESTED -> Text(i.primary.text, style = TvTheme.body, color = Theme.fontQuiet,
-                            modifier = Modifier.width(tvDp(900f)).clip(smoothRoundedShape(TvTheme.corner)).background(Theme.area)
+                            modifier = Modifier.width(tvDp(900f)).clip(smoothRoundedShape(TvTheme.cornerGrey)).background(Theme.area)
                                 .padding(horizontal = tvDp(TV.md), vertical = tvDp(TV.sm)))
                         PrimaryKind.HIDDEN -> {}
                     }
@@ -396,12 +396,11 @@ private fun ColumnScope.TvSeerrSheetContent(screen: SeerrTitleScreen, first: See
     val list = rememberScrollState()
     if (sheet.rows.isNotEmpty()) {
         // Four rows high, the rest scrolls; the request row stays in view.
-        Column(Modifier.heightIn(max = TvTheme.rowsHeight * 4).verticalScroll(list)) {
+        Column(Modifier.heightIn(max = TvTheme.menuRowHeight * 4).verticalScroll(list)) {
             sheet.rows.forEachIndexed { n, r ->
-                TvRow(r.title, if (!r.selectable) Glyph.CheckmarkCircle else if (r.selected) Glyph.CheckboxFilled else Glyph.Checkbox,
+                TvMenuRow(r.title, symbol = if (!r.selectable) Glyph.CheckmarkCircle else if (r.selected) Glyph.CheckboxFilled else Glyph.Checkbox,
                       right = seerrSeasonRight(r.episodes, r.selectable, r.badge.word, r.badge.line),
-                      symbolColor = if (r.selected) Theme.accent else Theme.fontQuiet,
-                      textColor = if (r.selected) Theme.accent else if (r.selectable) Theme.fontText else Theme.fontQuiet,
+                      quiet = !r.selectable,
                       modifier = if (n == firstOpen) Modifier.focusRequester(start) else Modifier) { if (r.selectable) sheet = screen.toggle(r.number) }
             }
             // 4K, quality and folder are the administrator's choices: they stay out on the TV (tvOS `requestPanel`).
@@ -409,10 +408,9 @@ private fun ColumnScope.TvSeerrSheetContent(screen: SeerrTitleScreen, first: See
         Box(Modifier.fillMaxWidth().height(0.5.dp).background(Theme.margin))
     }
     sheet.error?.let { Text(it, style = TvTheme.small, color = Theme.error, modifier = Modifier.padding(horizontal = tvDp(TV.md), vertical = tvDp(TV.xs))) }
-    val ink = if (sheet.primary.enabled && !sending) Theme.font else Theme.fontVeryQuiet
-    TvRow(if (sending) translated("Wird angefragt…") else sheet.primary.text, Glyph.Plus, symbolColor = ink, textColor = ink,
+    TvMenuRow(if (sending) translated("Wird angefragt…") else sheet.primary.text, symbol = Glyph.Plus, quiet = !sheet.primary.enabled || sending,
           modifier = if (firstOpen < 0) Modifier.focusRequester(start) else Modifier) {
-        if (!sheet.primary.enabled || sending) return@TvRow
+        if (!sheet.primary.enabled || sending) return@TvMenuRow
         sending = true
         run.launch {
             val result = withContext(Dispatchers.IO) { try { screen.confirm() } catch (e: CancellationException) { throw e } catch (_: Exception) { SeerrRequestResult.NotSent } }

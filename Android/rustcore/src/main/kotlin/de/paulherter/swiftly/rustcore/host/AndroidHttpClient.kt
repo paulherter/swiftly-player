@@ -32,7 +32,7 @@ import javax.net.ssl.SSLException
  * core leads the way itself, one address at a time (`swiftly_net::follow`).
  *
  * Failures use the `NSURLError` codes the core's rules know (-1001 timeout, -1003 no host, -1004 no connection,
- * -1005 lost, -1200 range for TLS).
+ * -1005 lost, -1017 an answer over the ceiling of [BodyReader], -1200 range for TLS).
  *
  * @param prepare runs on every request before it goes out (the user's own gateway headers for their server).
  */
@@ -85,7 +85,7 @@ class AndroidHttpClient(
                     c.doOutput = true
                     c.outputStream.use { it.write(body) }
                 }
-                return respond(c, c.responseCode, target)
+                return respond(c, c.responseCode, target, limit(request))
             } finally {
                 c.disconnect()
                 live[0] = null
@@ -112,21 +112,25 @@ class AndroidHttpClient(
         onCall(call)
         call.execute().use { resp ->
             val out = resp.headers.map { NetHeader(it.first, it.second) }
-            return NetResponse(resp.code.toUShort(), out, resp.body?.bytes() ?: ByteArray(0), target)
+            return NetResponse(resp.code.toUShort(), out, resp.body?.let { BodyReader.read(it.byteStream(), it.contentLength(), limit(request)) } ?: ByteArray(0), target)
         }
     }
 
-    private fun respond(c: HttpURLConnection, status: Int, target: String): NetResponse {
+    private fun respond(c: HttpURLConnection, status: Int, target: String, limit: Long): NetResponse {
         val out = c.headerFields.flatMap { (name, values) ->
             if (name == null) emptyList() else values.map { NetHeader(name, it) }
         }
         val stream = if (status >= 400) c.errorStream else c.inputStream
-        val data = stream?.use { it.readBytes() } ?: ByteArray(0)
+        // `contentLengthLong` is -1 where the system unpacked the answer itself. HEAD is not among the methods.
+        val data = stream?.use { BodyReader.read(it, c.contentLengthLong, limit) } ?: ByteArray(0)
         return NetResponse(status.toUShort(), out, data, target)
     }
 
     companion object {
         const val DEFAULT_TIMEOUT_MS = 15_000
+
+        private fun limit(request: NetRequest) =
+            BodyReader.limit(request.headers.firstOrNull { it.name.equals("Range", true) }?.value)
 
         private fun verb(m: NetMethod) = when (m) {
             NetMethod.GET -> "GET"
@@ -162,6 +166,8 @@ class AndroidHttpClient(
                 return HttpFailure.Certificate(code, text)
             }
             return when (e) {
+                // The core's own transport names it the same (`read_capped`).
+                is BodyReader.TooLarge -> HttpFailure.Network(-1017)
                 is SocketTimeoutException -> HttpFailure.Network(-1001)
                 is UnknownHostException -> HttpFailure.Network(-1003)
                 is ConnectException, is NoRouteToHostException -> HttpFailure.Network(-1004)

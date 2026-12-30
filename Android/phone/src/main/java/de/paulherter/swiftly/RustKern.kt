@@ -805,8 +805,12 @@ class RustKern(private val app: SwiftlyApplication) {
     fun syncPlayPleaseTitle(title: String) { sp()?.pleaseTitle(title) }
     fun syncPlayPleaseJump(seconds: Double) { sp()?.pleaseJump(seconds) }
 
+    /** Swiftly Connect was switched: the server hears it at once, not with the next report. */
+    fun connectReport(on: Boolean): CompletableFuture<Void?> =
+        sp()?.let { s -> scope.future<Void?> { s.connectReport(on); null } } ?: CompletableFuture.completedFuture(null)
+
     fun remoteControlStart(): CompletableFuture<Void?> =
-        sp()?.let { s -> scope.future<Void?> { s.controlStart(); null } } ?: CompletableFuture.completedFuture(null)
+        sp()?.let { s -> scope.future<Void?> { s.controlStart(app.settings.swiftlyConnect); null } } ?: CompletableFuture.completedFuture(null)
     fun remoteControlEnd(): CompletableFuture<Void?> {
         val s = rust?.syncPlay
         if (s != null) s.controlEnd()

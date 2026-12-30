@@ -976,7 +976,18 @@ internal fun DetailHeader(title: String, strength: () -> Float, back: () -> Unit
                         /** A button on the right, e.g. Edit or share; without it an empty 44 field keeps the title centred. */
                         right: (@Composable () -> Unit)? = null) {
     val bar = SwiftlyTokens.Size.controlHeight.dp
-    Box(Modifier.fillMaxWidth()) {
+    val pushedTop = LocalPushedTop.current
+    // Wide: the window's one row (way back, search, share, profile). The search field takes the middle, so no small title comes there.
+    if (pushedTop != null) Box(Modifier.fillMaxWidth()) {
+        SwiftlyHeaderGlass(strength = strength(), modifier = Modifier.matchParentSize())
+        val veil = androidx.compose.runtime.remember(strength) { de.paulherter.swiftly.design.parts.SwiftlyGlassVeil(strength) }
+        androidx.compose.runtime.CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyGlassVeil provides veil) {
+            Box(Modifier.statusBarsPadding().padding(horizontal = Theme.edgeSpacing).padding(top = PadTopRowGap, bottom = SwiftlyTokens.Spacing.xs.dp)) {
+                PageTop(pushedTop, back, right)
+            }
+        }
+    }
+    else Box(Modifier.fillMaxWidth()) {
         // Strength follows the title, read in the draw phase of the part (a lambda would recompose; the value is read here).
         SwiftlyHeaderGlass(strength = strength(), modifier = Modifier.matchParentSize())
         Box(Modifier.fillMaxWidth().statusBarsPadding().padding(bottom = SwiftlyTokens.Spacing.xs.dp)) {

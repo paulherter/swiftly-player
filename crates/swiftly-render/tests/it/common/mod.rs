@@ -265,7 +265,34 @@ pub fn all_scenes() -> Vec<Scene> {
         card_shadow(),
         gradient_bar(),
         glyphs_and_clip(),
+        turned_plane(),
     ]
+}
+
+/// The poster in a plane turned in depth, with the band of light over it, and the same one lying flat.
+pub fn turned_plane() -> Scene {
+    let (w, h) = (touch::TILE_WIDTH, touch::TILE_HEIGHT);
+    let mut images = PixelPage::new(256, 256, AtlasFormat::Rgba8);
+    images.put(4, 4, w as u32, h as u32, &poster_pixels());
+    let uv = images.uv(4, 4, w as u32, h as u32);
+    let mut list = DrawList::new(300.0, 200.0, 1.0);
+    let flat = [[w, 0.0, 10.0], [0.0, h, 13.0], [0.0, 0.0, 1.0]];
+    list.plane(uv, flat, Color::WHITE, None);
+    // Its right side is further away, a small turn in its own plane.
+    let turned = [[180.0, -12.0, 160.0], [40.0, 170.0, 10.0], [0.4, 0.0, 1.0]];
+    list.plane(
+        uv,
+        turned,
+        Color::new(0.5, 0.9, 0.9, 0.8),
+        Some([4.0, 1.0, -2.5]),
+    );
+    Scene {
+        name: "turned_plane",
+        list,
+        glyphs: None,
+        images: Some(images),
+        clear: c(colour::REASON),
+    }
 }
 
 /// `n` quads of mixed kinds on a 1280x720 canvas at 1x (deterministic), for timing.

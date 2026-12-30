@@ -2,6 +2,7 @@ package de.paulherter.swiftly
 
 import de.paulherter.swiftly.rustcore.PlayerSection
 import de.paulherter.swiftly.rustcore.PlayerSectionKind
+import de.paulherter.swiftly.rustcore.host.BodyReader
 import de.paulherter.swiftly.rustcore.host.DownloadHooks
 import de.paulherter.swiftly.rustcore.host.RedirectWay
 import de.paulherter.swiftly.shared.Texts
@@ -84,7 +85,7 @@ class AppDownloadHooks(private val app: SwiftlyApplication) : DownloadHooks {
         val real = HeldPicture.real(address)
         val c = RedirectWay.open(real, emptyMap(), own = headers(real)) { it.connectTimeout = 15000; it.readTimeout = 30000 }
         return try {
-            if (c.responseCode != 200) null else c.inputStream.use { it.readBytes() }.takeIf { it.isNotEmpty() }
+            if (c.responseCode != 200) null else c.inputStream.use { BodyReader.read(it, c.contentLengthLong, BodyReader.ceiling()) }.takeIf { it.isNotEmpty() }
         } finally { c.disconnect() }
     }
 

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.LocalReduceMotion
 import de.paulherter.swiftly.design.SwiftlyMotion
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.TypeToken
 import de.paulherter.swiftly.design.motion
@@ -293,7 +294,7 @@ private class StatusContext(
 
     @Composable
     fun Card(modifier: Modifier) {
-        val shape = smoothRoundedShape(SwiftlyTokens.Radius.card.dp)
+        val shape = smoothRoundedShape(SwiftlyCorner.card.dp)
         Column(
             modifier.fillMaxWidth().background(look.card, shape).padding(SwiftlyTokens.Spacing.lg.dp)
                 .semantics(mergeDescendants = true) { },

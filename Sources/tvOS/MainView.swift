@@ -1160,6 +1160,6 @@ private struct TVTimedVeil: ViewModifier, Animatable {
         get { strength }
         set { strength = newValue }
     }
-    // top-veil: allow lint debt after beta 3, TV veil moves into the page frames (Design-Arbeit NACH-REDESIGN.md)
+    // top-veil: allow lint debt after beta 3, TV veil moves into the page frames
     func body(content: Content) -> some View { SwiftlyTopVeil(strength: strength, together: true) }
 }

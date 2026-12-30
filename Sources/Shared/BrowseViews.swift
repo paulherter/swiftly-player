@@ -666,7 +666,7 @@ struct RailSection<ContentBody: View>: View {
             .padding(.bottom, SwiftlyTokens.TV.Spacing.sm)
             #endif
 
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal) {
                 content()
                     #if os(iOS)
                     // **The pull from the left edge belongs to the page.** Without this the
@@ -678,6 +678,7 @@ struct RailSection<ContentBody: View>: View {
                     }
                     #endif
             }
+            .swiftlyNoScrollBars()
             // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
             .swiftlyRailHoverRoom()
             .railPaging(paging)

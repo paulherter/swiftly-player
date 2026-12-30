@@ -121,7 +121,7 @@ fun TvLicenses(app: SwiftlyApplication, close: () -> Unit) {
                         FocusArea((if (i == 0) Modifier.focusRequester(text) else Modifier).fillMaxWidth(), magnifier = 1f, perform = {}) { focus ->
                             Text(block.text, style = if (block.title) TvTheme.rail else TvTheme.body.copy(lineHeight = 20.5.sp),
                                  color = if (block.title || focus) Theme.fontText else Theme.fontQuiet,
-                                 modifier = Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(if (focus) TvTheme.focusArea else Color.Transparent)
+                                 modifier = Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerRow)).background(if (focus) TvTheme.focusArea else Color.Transparent)
                                      .padding(horizontal = tvDp(space.md), vertical = tvDp(space.sm)))
                         }
                     }

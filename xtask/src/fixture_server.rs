@@ -798,6 +798,38 @@ fn detailed_picture(seed: u32, w: u32, h: u32) -> Vec<u8> {
     encode_rgb(w, h, &data)
 }
 
+/// The title logo of `SWIFTLY_FIXTURE_LOGO`: `wide`, `tall`, `square`, `margin` (a wide clear border) or `dark`; anything else is the
+/// plain picture. A line runs along its edges, so a cut one shows, and the rest is clear.
+fn logo_picture(shape: &str) -> Option<Vec<u8>> {
+    let (w, h, border, ink) = match shape {
+        "wide" => (800_u32, 90_u32, 0_u32, [255_u8, 214, 90]),
+        "tall" => (260, 700, 0, [255, 214, 90]),
+        "square" => (600, 600, 0, [255, 214, 90]),
+        "margin" => (520, 200, 140, [255, 214, 90]),
+        "dark" => (700, 220, 20, [24, 30, 84]),
+        _ => return None,
+    };
+    let (pw, ph) = (w + 2 * border, h + 2 * border);
+    let mut data = Vec::with_capacity((pw * ph * 4) as usize);
+    for y in 0..ph {
+        for x in 0..pw {
+            let (x, y) = (x.wrapping_sub(border), y.wrapping_sub(border));
+            let inside = x < w && y < h;
+            let edge = x < 8 || y < 8 || x + 8 >= w || y + 8 >= h;
+            let letter =
+                (x / 40).is_multiple_of(2) && y > h / 4 && y < h - h / 4 && x > 24 && x + 24 < w;
+            let a = if inside && (edge || letter) { 255 } else { 0 };
+            data.extend([ink[0], ink[1], ink[2], a]);
+        }
+    }
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, pw, ph);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().ok()?.write_image_data(&data).ok()?;
+    Some(out)
+}
+
 /// The original size of the picture `kind` ("Primary", "Backdrop", "Thumb", "Logo") of item `id`, as a real library holds
 /// it: posters 2000 x 3000, backdrops 4K, an episode's still and a thumb Full HD, a logo 800 wide.
 fn original_size(id: &str, kind: &str) -> (u32, u32) {
@@ -865,6 +897,12 @@ fn jellyfin_picture(path: &str, query: &str) -> Reply {
                 .filter(|v| *v > 0)
         })
     };
+    if kind == "Logo"
+        && let Ok(shape) = std::env::var("SWIFTLY_FIXTURE_LOGO")
+        && let Some(logo) = logo_picture(&shape)
+    {
+        return Reply(200, "image/png", logo);
+    }
     let (w, h) = resized(
         original_size(id, kind),
         (ask("maxWidth"), ask("maxHeight")),
@@ -1752,6 +1790,12 @@ fn real_movie(id: &str, base: usize, name: &str, tmdb: Option<usize>) -> String 
     let provider = tmdb.map_or(String::new(), |t| {
         format!(r#""ProviderIds":{{"Tmdb":"{t}"}},"#)
     });
+    // `SWIFTLY_FIXTURE_LOGO`: the films have their title as a picture too.
+    let logo = if std::env::var_os("SWIFTLY_FIXTURE_LOGO").is_some() {
+        r#""ImageTags":{"Logo":"lrm1","#
+    } else {
+        r#""ImageTags":{"#
+    };
     let core = movie_core(base);
     // `SWIFTLY_FIXTURE_TVFIX`: "Stilles Wasser" is watched, so a tile shows the tick.
     let core = if tvfix() && base == 3 {
@@ -1776,6 +1820,7 @@ fn real_movie(id: &str, base: usize, name: &str, tmdb: Option<usize>) -> String 
             &format!(r#""Type":"Movie","LocationType":"FileSystem",{provider}"#),
             1,
         )
+        .replacen(r#""ImageTags":{"#, logo, 1)
 }
 
 /// **How many versions a library film has** (the plain fixture film has two, "Test" and "Test klein"): the film with

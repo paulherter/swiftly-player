@@ -440,9 +440,9 @@ internal fun PlayerTracksSheet(page: PlayerMenuTracksPage, press: (PlayerMenuAct
             Row(Modifier.fillMaxWidth().then(tall).padding(horizontal = SheetLook.columnGap),
                 horizontalArrangement = Arrangement.spacedBy(SheetLook.columnGap, Alignment.CenterHorizontally)) {
                 Box(Modifier.weight(1f, fill = false).widthIn(max = SheetLook.listWidth).then(tall)) {
-                    TrackColumn(page.audio, press, centred, Modifier.fillMaxWidth(), if (startList === page.audio) chosenTarget else null) }
+                    TrackColumn(page.audio, press, centred, Modifier.fillMaxWidth(), session?.pictureShown, if (startList === page.audio) chosenTarget else null) }
                 Box(Modifier.weight(1f, fill = false).widthIn(max = SheetLook.listWidth).then(tall)) {
-                    TrackColumn(page.subtitles, press, centred, Modifier.fillMaxWidth(), if (startList === page.subtitles) chosenTarget else null) }
+                    TrackColumn(page.subtitles, press, centred, Modifier.fillMaxWidth(), session?.pictureShown, if (startList === page.subtitles) chosenTarget else null) }
             }
         }
         Spacer(Modifier.height(SheetLook.cardGap - 6.dp))
@@ -469,17 +469,24 @@ internal fun PlayerTracksSheet(page: PlayerMenuTracksPage, press: (PlayerMenuAct
 /** One list: its caption, the tracks as rows with a check mark; a long list scrolls under the caption. */
 @Composable
 private fun TrackColumn(tab: PlayerMenuTrackTabPage, press: (PlayerMenuAction) -> Unit, centred: Boolean, modifier: Modifier = Modifier,
-                        chosen: androidx.compose.ui.focus.FocusRequester? = null) {
+                        pictureShown: (() -> Boolean)? = null, chosen: androidx.compose.ui.focus.FocusRequester? = null) {
     fun label(row: PlayerMenuTrackChoice) = if (row.labelIsKey) PlayerMenuWords.Key(row.label).text() else row.label
     Column(if (centred) modifier else modifier.fillMaxHeight()) {
         BasicText(tab.title.text().uppercase(), Modifier.fillMaxWidth().height(SheetLook.captionHeight).padding(horizontal = SheetLook.rowPad),
             style = partFont(SwiftlyPending.playerSheetLabel).copy(color = SwiftlyPending.playerSheetCaption.color), maxLines = 1)
         Spacer(Modifier.height(SheetLook.captionGap))
         if (tab.rows.isEmpty()) {
+            var silent by remember { mutableStateOf(false) }
+            // The tracks come with the picture; two seconds more are room for a slow answer.
+            if (pictureShown != null) androidx.compose.runtime.LaunchedEffect(Unit) {
+                while (!pictureShown()) kotlinx.coroutines.delay(500)
+                kotlinx.coroutines.delay(2000)
+                silent = true
+            }
             Row(Modifier.fillMaxWidth().height(SheetLook.row).padding(horizontal = SheetLook.rowPad), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
-                Box(Modifier.width(SheetLook.check), contentAlignment = Alignment.Center) { Loader(size = 16.dp, strength = 2.dp) }
-                BasicText(translated("Spuren werden geladen …"), style = partFont(SwiftlyPending.playerSheetRowText).copy(color = SwiftlyPending.playerSheetDim.color))
+                Box(Modifier.width(SheetLook.check), contentAlignment = Alignment.Center) { if (!silent) Loader(size = 16.dp, strength = 2.dp) }
+                BasicText(translated(if (silent) "Kein Ton" else "Spuren werden geladen …"), style = partFont(SwiftlyPending.playerSheetRowText).copy(color = SwiftlyPending.playerSheetDim.color))
             }
         } else Column((if (centred) Modifier.heightIn(max = SheetLook.row * tab.rows.size) else Modifier.weight(1f)).verticalScroll(rememberScrollState(), flingBehavior = de.paulherter.swiftly.design.parts.rememberSwiftlyFling())) {
             tab.rows.forEach { row ->

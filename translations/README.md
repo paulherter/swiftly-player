@@ -2,7 +2,7 @@
 
 The public source of all texts in the apps. You can fix or add a language by pull
 request without knowing the code. The full rules are in
-[CONTRIBUTING.md](../CONTRIBUTING.md#translations).
+[Translations](../Documentation/Translations.md).
 
 ## Files
 

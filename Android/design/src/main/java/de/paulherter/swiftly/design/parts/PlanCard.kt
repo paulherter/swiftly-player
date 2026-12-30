@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.SwiftlyMotion
 import de.paulherter.swiftly.design.SwiftlyLook
 import de.paulherter.swiftly.design.SwiftlyPending
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.motion
 import kotlin.math.abs
@@ -79,7 +80,7 @@ object SwiftlyPlanMetric {
     // Plan tile.
     const val tilePadding = 14f
     const val tileMinHeight = 64f
-    val tileRadius = SwiftlyTokens.Radius.control
+    val tileRadius: Float get() = SwiftlyCorner.control
     const val ringWidth = 2f
     const val indicator = 20f
     const val indicatorLine = 1.5f
@@ -322,7 +323,7 @@ object SwiftlyPlanCard {
     @Composable
     fun Status(title: String, detail: String, glyph: SwiftlyGlyphSlot, colors: SwiftlyLookColors, modifier: Modifier = Modifier) {
         SwiftlyTextScales(true) {
-            val shape = smoothRoundedShape(SwiftlyTokens.Radius.area.dp)
+            val shape = smoothRoundedShape(SwiftlyCorner.area.dp)
             Row(
                 modifier.fillMaxWidth().clip(shape).background(colors.surface)
                     .drawBehind {
@@ -351,7 +352,7 @@ object SwiftlyPlanCard {
     fun Ask(colors: SwiftlyLookColors, texts: @Composable ColumnScope.() -> Unit, buttons: @Composable RowScope.() -> Unit, modifier: Modifier = Modifier) {
         SwiftlyTextScales(true) {
             Column(
-                modifier.fillMaxWidth().background(colors.surface, smoothRoundedShape(SwiftlyTokens.Radius.card.dp)).padding(SwiftlyPlanMetric.askPad.dp),
+                modifier.fillMaxWidth().background(colors.surface, smoothRoundedShape(SwiftlyCorner.card.dp)).padding(SwiftlyPlanMetric.askPad.dp),
             ) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(SwiftlyPlanMetric.askLineGap.dp), content = texts)
                 Row(

@@ -1604,6 +1604,10 @@ impl SearchScreen {
             area,
         }
     }
+    /// What of a text field lies at `(x, y)`.
+    pub(crate) fn text_hit(&self, x: f32, y: f32) -> swiftly_ui::field::TextHit {
+        self.ui.text_hit(x, y)
+    }
     /// Gives the keyboard to the field (`SearchView`: `onAppear { inField = true }` and Cmd+F).
     pub fn focus(&mut self) {
         self.field.set_focused(true, self.now);

@@ -36,6 +36,8 @@ pub struct ImageStore {
     stills: Option<StillShelf>,
     /// The kept shelf for the pictures a page reads from its own files (see [`ImageStore::keep_covers`]).
     covers: Option<StillShelf>,
+    /// First of the rows kept for the ticket of the thank-you page (see [`ImageStore::keep_ticket`]).
+    ticket_y: Option<u32>,
 }
 
 /// A bump shelf of its own for the episode stills of the player's layer: it is emptied as a whole when the layer takes
@@ -60,6 +62,10 @@ pub const STILL_ROWS: u32 = 640;
 /// Rows the page keeps for the covers of the downloads (about two rows of 28 posters and one of stills at 2x).
 pub const COVER_ROWS: u32 = 640;
 
+/// Rows the page keeps for the ticket of the thank-you page, as large as it is ever drawn (see
+/// [`crate::support_ticket`]).
+pub const TICKET_ROWS: u32 = 1100;
+
 impl ImageStore {
     /// An empty `size x size` page.
     pub fn new(size: u32) -> ImageStore {
@@ -78,6 +84,7 @@ impl ImageStore {
             kept_rows: 0,
             stills: None,
             covers: None,
+            ticket_y: None,
         }
     }
 
@@ -230,6 +237,42 @@ impl ImageStore {
             y: 0,
             row_h: 0,
         });
+    }
+
+    /// Keeps [`TICKET_ROWS`] of room for the ticket of the thank-you page, once, while the page is still empty enough. It is
+    /// higher than the rows left for the icons, so on the shared shelf the ticket found no room and stayed away.
+    pub fn keep_ticket(&mut self) {
+        let (_, ph) = self.page.size();
+        if self.ticket_y.is_some() || ph < TICKET_ROWS + self.kept_rows + self.y + self.row_h {
+            return;
+        }
+        self.kept_rows += TICKET_ROWS;
+        self.ticket_y = Some(ph - self.kept_rows);
+    }
+
+    /// Whether there is room kept for the ticket.
+    pub(crate) fn has_ticket_room(&self) -> bool {
+        self.ticket_y.is_some()
+    }
+
+    /// Puts a picture of the ticket at `(x, y)` of the rows kept for it, over the one that was there.
+    pub(crate) fn put_ticket(
+        &mut self,
+        (x, y): (u32, u32),
+        (w, h): (u32, u32),
+        rgba: &[u8],
+    ) -> Option<ImageId> {
+        let top = self.ticket_y? + y;
+        let (fw, fh) = (w + 2, h + 2);
+        let fits = x + fw <= self.page.size().0 && y + fh <= TICKET_ROWS;
+        if !fits || rgba.len() < w as usize * h as usize * 4 {
+            return None;
+        }
+        self.page
+            .put(x, top, fw, fh, &framed(w, h, 1, rgba))
+            .then(|| ImageId {
+                uv: self.page.uv(x + 1, top + 1, w, h),
+            })
     }
 
     /// Like [`ImageStore::add`] on the shelf kept for covers; `None` when there is none or it is full.

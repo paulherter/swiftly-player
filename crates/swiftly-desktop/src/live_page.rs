@@ -989,6 +989,16 @@ impl LivePage {
     pub fn set_env(&mut self, env: Env) {
         self.ui.set_env(env);
     }
+    /// What of a text field lies at `(x, y)`.
+    pub(crate) fn text_hit(&self, x: f32, y: f32) -> swiftly_ui::field::TextHit {
+        self.ui.text_hit(x, y)
+    }
+
+    /// Takes the keyboard from the search field.
+    pub(crate) fn unfocus(&mut self) {
+        self.field.set_focused(false, self.now);
+    }
+
     /// The text area of the field with the keyboard (`[x, y, w, h]`), for the pointer.
     pub(crate) fn field_area(&self) -> Option<[f32; 4]> {
         self.ui.frame_of(swiftly_ui::field::CONTENT_KEY)
@@ -1992,7 +2002,9 @@ fn grid(
             if b <= a {
                 continue;
             }
-            // A long stretch is drawn as several round cells, never one strip whose rounded ends are far off screen.
+            // A long stretch is drawn as several round cells, never one strip whose rounded ends are far off screen. All of
+            // them take the press, but it is one programme: a screen reader hears the first cell in sight, or the last one.
+            let mut heard = false;
             let mut from = a;
             while from < b {
                 let to = (from + SEGMENT_MIN).min(b);
@@ -2002,7 +2014,15 @@ fn grid(
                     cells.push(Node::fixed(x - at, 1.0));
                 }
                 let w = ((to - from) as f32 * PER_MIN - GAP).max(1.0);
-                let n = guide_tile(cx, f, c, ri, ci, x, w, first, now_x, scroll_x);
+                let mut n = guide_tile(cx, f, c, ri, ci, x, w, first, now_x, scroll_x);
+                if !first {
+                    n = n.key(format!("cell:{ri}:{ci}:{from}").as_str());
+                }
+                if heard || (to < b && x + w <= scroll_x) {
+                    n = n.a11y_hidden();
+                } else {
+                    heard = true;
+                }
                 cells.push(n);
                 cells.push(Node::fixed(GAP, 1.0));
                 at = to as f32 * PER_MIN;
@@ -3067,6 +3087,82 @@ mod state_tests {
             0.5,
         );
         assert!(ui.frame_of("prog:1").is_none(), "a gap is no programme");
+    }
+
+    /// A programme of more than two hours is several cells: each with an identity of its own (two with the same one ended the
+    /// app under a screen reader), all of them take the press, and a screen reader hears the programme once, where it is seen.
+    #[test]
+    fn a_long_programme_is_heard_once_and_every_part_of_it_can_be_pressed() {
+        let long = |scroll_x| {
+            let rows = PageState::Rows(swiftly_vm::live_page::RowsPage {
+                count: 1,
+                sections: Vec::new(),
+                status: None,
+                rail: Vec::new(),
+            });
+            drawn_with(Some(rows), None, |p| {
+                p.scroll_x = scroll_x;
+                let s = Arc::make_mut(&mut p.snap);
+                s.window_min = 720;
+                s.grid_total = 1;
+                s.grid = vec![GRow {
+                    id: "c1".into(),
+                    number: "101".into(),
+                    name: "Kanal c1".into(),
+                    initials: "K".into(),
+                    logo: None,
+                    cells: vec![Cell {
+                        start: 0,
+                        end: 400,
+                        title: "Lange Nacht".into(),
+                        airing: false,
+                        gap: false,
+                        label: "Lange Nacht, 20:15".into(),
+                        meta: String::new(),
+                        detail: None,
+                    }],
+                }];
+            })
+        };
+        fn flat<'a>(
+            nodes: &'a [swiftly_ui::a11y::A11yNode],
+            out: &mut Vec<&'a swiftly_ui::a11y::A11yNode>,
+        ) {
+            for n in nodes {
+                out.push(n);
+                flat(&n.children, out);
+            }
+        }
+        let mut ui = long(0);
+        let parts = ["cell:0:0", "cell:0:0:120", "cell:0:0:240", "cell:0:0:360"]
+            .map(|key| ui.frame_of(key).unwrap_or_else(|| panic!("no {key}")));
+        for scroll_x in [0, 700, 5_000] {
+            let nodes = long(scroll_x).a11y_nodes();
+            let built = crate::a11y_bridge::build("", &nodes, 1.0);
+            assert!(built.doubled.is_empty(), "{:?}", built.doubled);
+            let mut all = Vec::new();
+            flat(&nodes, &mut all);
+            let heard: Vec<_> = all
+                .iter()
+                .filter(|n| n.label.starts_with("Lange Nacht"))
+                .collect();
+            assert_eq!(heard.len(), 1, "once, scrolled by {scroll_x}");
+            let part = [0, 700, 5_000].iter().position(|s| *s == scroll_x);
+            let want = parts[[0, 1, 3][part.unwrap()]];
+            assert!((heard[0].bounds.unwrap()[2] - want[2]).abs() < 0.5);
+        }
+        for (i, [x, y, _, h]) in parts.into_iter().enumerate().take(2) {
+            let at = (x + 20.0, y + h / 2.0);
+            let now = 2_000.0 + 1_000.0 * i as f64;
+            ui.touch_down(at.0, at.1, now);
+            ui.touch_up(at.0, at.1, now + 50.0);
+            assert!(
+                ui.take_events()
+                    .iter()
+                    .any(|e| matches!(e, UiEvent::Tap(a) if *a == Action::from("cell:0:0"))),
+                "part {i}"
+            );
+        }
     }
 
     /// F-222: opened from the profile before Live TV was ever open, the page has no channel yet, or never gets one.

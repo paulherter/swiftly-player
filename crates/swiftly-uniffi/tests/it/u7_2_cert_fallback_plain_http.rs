@@ -11,7 +11,6 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -112,8 +111,12 @@ fn tunnel(client: TcpStream, tls_port: u16) {
 /// One port: TLS (first byte 0x16, a handshake record) goes to `openssl s_server` with a fresh
 /// self-signed certificate for [`HOST`]; everything else is plain http and is logged.
 fn fixture() -> Fixture {
-    let dir =
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("u7-2-{}", std::process::id()));
+    // Not `CARGO_TARGET_TMPDIR`: that folder is on the computer that built the test, which may be another one.
+    let dir = std::env::temp_dir().join(format!(
+        "swiftly-u7-2-{}-{}",
+        std::process::id(),
+        free_port()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let (key, cert) = (dir.join("key.pem"), dir.join("cert.pem"));
     let made = Command::new("openssl")

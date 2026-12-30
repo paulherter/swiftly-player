@@ -1,111 +1,151 @@
 # Contributing to Swiftly Player
 
-Thanks for helping. Swiftly is a Jellyfin client for iPhone, iPad, Apple TV, Mac,
-Android, Android TV, Linux and Windows. The goal is simple: **never transcode**.
-Every file plays as Direct Play or Direct Stream. A change that makes the server
-transcode will not be merged.
+Thanks for helping. Swiftly Player plays films, series and live TV from your own server on iPhone, iPad, Apple TV, Mac, Android, Android TV, Windows and Linux.
 
-Code, comments, file names and documentation are English. The user interface is
-translated; all texts live in `translations/` (see "Translations" below).
+You do not have to be a programmer, and you need only one of these devices. This page leads you from nothing to your first pull request. One command does the work, on every system: `./dev`. Without anything after it, it lists what it can do.
 
-## Your first contribution
+**You work with an AI tool?** Welcome, see [AI tools](#ai-tools).
 
-A wrong text needs no build: see [Translations](#translations). For code:
+**You only want to fix a text, add a language or report a bug?** That needs no build: [Translations](#translations), [Reporting bugs](#reporting-bugs).
 
-1. **Fork the repository and make a branch from `main`.**
+## From zero to your first pull request
 
-   ```bash
-   git clone https://github.com/<your-name>/swiftly-player.git
-   cd swiftly-player
-   git switch -c fix-short-name
-   ```
+### 1. Get the code
 
-2. **Build the app you want to change.** You only need the tools of that one system;
-   [Building](Documentation/Building.md) lists them.
+Open a terminal; on Windows that is PowerShell. Install the two programs that everything starts with:
 
-   | System | Build |
-   |---|---|
-   | Windows, Linux | `cargo build -p swiftly-desktop --features mpv` |
-   | iPhone, iPad, Apple TV, Mac (on a Mac) | `Werkzeuge/rust-kern.sh`, then open `Swiftly.xcodeproj` and run the scheme of your device |
-   | Android, Android TV | `Werkzeuge/rust-kern-android.sh`, then `cd Android && ./gradlew :phone:assembleDirectDebug` |
-
-   No media server at hand? `cargo xtask fixture-server --port 8096 --real-shapes`
-   starts a small one (user `demo`, password `demo`).
-
-3. **Make one change and run the tests that cover it.**
-
-   | You changed | Run |
-   |---|---|
-   | `crates/`, `xtask/` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` |
-   | `Packages/JellyfinKit` | `cd Packages/JellyfinKit && swift test` |
-   | `translations/` | the `l10n` command under [Translations](#translations) |
-   | screens in `Sources/` or `Android/` | build the app and try the change on a device, simulator or emulator |
-
-4. **Open a pull request against `main`** and fill in the form: what, why, and where you
-   tested it. "I could not test it on X" is a fine answer.
-
-After that, GitHub runs the same checks on your branch; for a first pull request a
-maintainer has to start them. If one is red and you do not see why, just ask in the
-pull request. We review it, merge it under your name, and it ships with the next
-beta: [How pull requests are merged](#how-pull-requests-are-merged) has the details.
-
-## Layout
-
-| Path | What lives there |
+| System | Copy this line |
 |---|---|
-| `crates/` | The shared Rust core (Jellyfin, Plex and Emby access, playback rules, view models, settings, downloads) and the Rust UI crates. |
-| `crates/swiftly-desktop` | The Windows and Linux app: its own Rust UI in a winit window, video through libmpv. |
-| `xtask/` | Cargo helpers: the Apple framework, desktop packaging, the fixture server. |
-| `Packages/SwiftlyCore` | Swift wrapper around the Rust core, used by the Apple apps. |
-| `Packages/JellyfinKit` | Swift logic and tests used by the Apple apps; parts of it are being replaced by the Rust core. |
-| `Sources/Shared` | SwiftUI code shared by iOS, iPadOS, tvOS and macOS. |
-| `Sources/iOS`, `tvOS`, `macOS`, `TopShelf` | Views and entry points per platform. |
-| `Android/` | Kotlin app (`phone`, which also contains the Android TV screens, and `shared`) plus the bindings to the Rust core (`rustcore`). |
-| `Werkzeuge/` | Build, check and release scripts. |
+| Fedora | `sudo dnf install -y git python3` |
+| Ubuntu, Debian, Mint | `sudo apt update && sudo apt install -y git python3` |
+| Arch | `sudo pacman -S --needed git python` |
+| Mac | `xcode-select --install` |
+| Windows | `winget install --id Git.Git -e; winget install --id Python.Python.3.13 -e`, then open a new PowerShell |
 
-**One rule above all:** logic is shared, screens are per platform. If the same
-logic exists twice, move it into the shared core (`crates/`) instead of copying it. Behaviour
-that differs between platforms needs a reason from input method, distance or
-window size.
-
-## Building
-
-The full steps are in [Documentation/Building.md](Documentation/Building.md). In short:
+Then get the code and go into its folder. All commands on this page run there.
 
 ```bash
-cargo test --workspace                                      # Rust core and desktop UI
-cargo build -p swiftly-desktop --release --features mpv     # Windows and Linux app, needs libmpv to play
-cargo xtask fixture-server --port 8096 --real-shapes        # a fake Jellyfin server for development
+git clone --filter=blob:none --single-branch https://github.com/paulherter/swiftly-player.git
+cd swiftly-player
 ```
 
-Apple platforms (Xcode 26 or newer): `Werkzeuge/rust-kern.sh` builds the core
-framework and runs `xcodegen`; then open `Swiftly.xcodeproj` and build the scheme
-for your platform. The build commands for the terminal are in
-`Documentation/Building.md`.
+On Windows clone with `git clone -c core.autocrlf=false --filter=blob:none --single-branch https://github.com/paulherter/swiftly-player.git`. Otherwise Git changes the line ends of every file, and some tests turn red.
 
-Android: `Werkzeuge/rust-kern-android.sh`, then
-`cd Android && ./gradlew :phone:assembleDirectDebug` (JDK, Android SDK and NDK;
-`Werkzeuge/android-environment.sh` prepares the environment).
+`--filter=blob:none --single-branch` leaves out old versions of the files, which are over 2 GB; Git gets one by itself when you look at it.
 
-Desktop packages: `Werkzeuge/package-desktop.sh`.
+### 2. See what is missing
 
-## Rules for changes
+```bash
+./dev doctor
+```
 
-- **One change per pull request,** with a short description of the problem and how
-  you tested it. Screenshots help for visual changes.
-- **Persisted data stays compatible.** Do not rename UserDefaults keys, Keychain
-  accounts, JSON fields, file names in the app container or messages between
-  devices (remote control, hand-over, SyncPlay). Rename the Swift or Kotlin name
-  and keep the string.
-- **Comments explain why,** not what. No history ("used to be", dates), no names.
-- **Standard controls and the accent colour** come from the shared style
-  (`Sources/Shared/Style.swift` on Apple, `crates/swiftly-design` in the Rust
-  UI); do not hard-code colours or sizes.
-- **No new dependency without its licence.** Add it to `LICENSES/components.json`
-  and `THIRD-PARTY-NOTICES.md`. Swiftly is MPL-2.0; GPL-only code cannot go in.
-  FFmpeg builds must be LGPL (no `--enable-gpl`, no `--enable-nonfree`).
-- **Tests:** logic comes with a test. `cargo test --workspace` and, for Swift
-  changes, `swift test` in `Packages/JellyfinKit` must stay green.
+It looks at your computer and installs nothing. For each missing program it shows the line that installs it, for your system. Copy those lines, then run it again until it says "Everything is there". "Everything **else** is there" is fine too: then only films do not play yet, and the app starts.
+
+### 3. Start the app
+
+```bash
+./dev demo
+```
+
+A window opens with the whole app and invented films. You need no server for it. **The first start takes long,** from a few minutes to half an hour, because every library is built once. Later starts take seconds. Close the window to come back to the terminal.
+
+The real app, with the page to sign in to your own server:
+
+```bash
+./dev run
+```
+
+It keeps its own settings, apart from a Swiftly Player you have installed. The finished program is `target/debug/swiftly-desktop`. Leave it in that folder: a copy somewhere else uses the settings of the installed app.
+
+This is the app for Windows and Linux; it also runs on a Mac. For the others: `./dev android`, and on a Mac `./dev iphone`, `./dev ipad`, `./dev appletv` and `./dev mac`. What they need says `./dev doctor android` and `./dev doctor apple`.
+
+### 4. Change something and see it
+
+Make the posters bigger. First a branch, a place for your change:
+
+```bash
+git switch -c bigger-posters
+```
+
+Open the file `crates/swiftly-desktop/src/home.rs` in any text editor and search for `POSTER_W`. You find these two lines:
+
+```rust
+pub const POSTER_W: f32 = 172.0;
+pub const POSTER_H: f32 = 258.0;
+```
+
+Change `172.0` to `240.0` and `258.0` to `360.0`, save the file and start the app again:
+
+```bash
+./dev demo
+```
+
+The posters on the start page are bigger. That is all there is to it: change a file, look at it, change it again. This one was only for practice, so put it back:
+
+```bash
+git restore .
+```
+
+Now do the same with a change you want to keep. [What is where](#what-is-where) helps you find the file, and [Pick a task](#pick-a-task) has ideas.
+
+### 5. Check it
+
+```bash
+./dev check
+./dev test
+```
+
+`check` takes seconds and looks at design, texts and the layout of the code. For everything it finds it says what to do. `test` runs only the tests that belong to your change; the first time it builds them, which takes from a few minutes to a quarter of an hour.
+
+### 6. Open the pull request
+
+Save your change with one line that says what it does:
+
+```bash
+git add -A
+git commit -m "Start page: bigger posters"
+```
+
+Then send it. The easiest way is the program [GitHub CLI](https://cli.github.com): `gh auth login` once, then
+
+```bash
+gh pr create --web
+```
+
+It makes your own copy of the project on GitHub ("fork"), uploads your branch and opens the form in the browser. Without it: press **Fork** on GitHub, upload your branch to your fork and open the pull request there.
+
+Fill in the form. A picture before and after helps most; `./dev picture before.png` saves one in the folder `build`. "I could not test it on Apple TV" is a good answer. GitHub runs the same checks; for a first pull request a maintainer has to start them.
+
+## What is where
+
+| You want to change | Look here |
+|---|---|
+| a text | `translations/` |
+| a page on Windows and Linux | `crates/swiftly-desktop/src/`, for example `home.rs`, `library_screen.rs`, `settings_pages.rs` |
+| a page on iPhone, iPad and Mac | `Sources/Shared/` |
+| a page on Apple TV | `Sources/tvOS/` |
+| a page on Android and Android TV | `Android/phone/src/main/java/de/paulherter/swiftly/`, the TV pages in its folder `tv` |
+| what happens on every device: order, rules, settings | `crates/swiftly-vm/src/` |
+| buttons, rows, colors that all pages share | [COMPONENTS.md](COMPONENTS.md) lists them, [DESIGN.md](DESIGN.md) says how to use them |
+
+The same page on every system, file by file: [every device](.agents/skills/every-device/SKILL.md).
+
+## Pick a task
+
+- **No idea yet?** [Small tasks for the start](https://github.com/paulherter/swiftly-player/issues?q=is%3Aopen+label%3A%22good+first+issue%22), each with its file, its goal and how to see that it works. Are there none left, take something that annoys you in the app, or ask on [Discord](https://discord.gg/MeGwfv3UwN).
+- **Fix a bug:** [the bug guide](.agents/skills/fix-a-bug/SKILL.md).
+- **Build something new:** for a new page or a new behavior open an issue first and wait for an answer; a small addition needs none. Then [the feature guide](.agents/skills/add-a-feature/SKILL.md). When it is finished, let someone else go through [the review list](.agents/skills/review-a-feature/SKILL.md).
+- **Make something faster:** [the speed guide](.agents/skills/make-it-faster/SKILL.md).
+
+A few rules cannot be seen in the code. They are in [the start page](docs/contributing/START.md#rules-the-code-does-not-show), one screen long.
+
+## AI tools
+
+AI tools are welcome here, and so is work done entirely by hand; both use the same commands and get the same review. Whoever sends a change has run and tested it and can explain what it does. Give your tool [docs/contributing/START.md](docs/contributing/START.md) first: it leads to the guides in [.agents/skills](.agents/skills) and to the design rules in [DESIGN.md](DESIGN.md).
+
+## When something does not work
+
+`./dev doctor` finds most of it. The messages you may see, word by word, with what to do: [If it does not start](Documentation/Building.md#if-it-does-not-start). Still stuck? Ask in an [issue](https://github.com/paulherter/swiftly-player/issues/new/choose) or on [Discord](https://discord.gg/MeGwfv3UwN), with the last twenty lines of the terminal and the name of your system.
 
 ## How pull requests are merged
 
@@ -129,81 +169,7 @@ example internal tooling), we say so in the review and ask you to leave it out.
 
 ## Translations
 
-All user-visible texts live in `translations/`, one folder per language. You do
-not need to know the code to fix or add a language.
-
-```
-translations/en/app.json      texts of all apps (English, the source)
-translations/en/direct.json   texts that only exist in the direct-download builds
-translations/en/share.json    texts for connecting devices to one's support
-translations/en/share-receive.json   the same on the device that is connected
-translations/en/system.json   texts the system shows (permission prompts, app name)
-translations/de/ ru/ ...      the same files per language
-translations/notes.json       hints for translators (key -> note)
-```
-
-**Format.** Flat JSON, one line per entry, sorted by key, so a pull request shows
-exactly the lines that changed. A text is a string. A text with a number is an
-object with one value per plural category of the language (CLDR: `zero`, `one`,
-`two`, `few`, `many`, `other`). Placeholders (`%@`, `%lld`, `%1$@`, `%2$lld`)
-must stay exactly as in the English text; their order may change only when you
-use the numbered form (`%1$@`).
-
-**Keys.** The key is a stable ID, not a text to show. Today it is the German
-wording of the text. Do not change keys; translate the value from `en/`.
-`translations/notes.json` explains keys whose meaning is not clear from the
-English text alone.
-
-**Language.** The apps follow the language of the operating system and never
-force one. A text that is missing in a language is shown in English.
-
-**Fix a wrong text.** Edit the value in `translations/<lang>/app.json` (or
-`direct.json`, `share.json`, `system.json`) and open a pull request. Change only values.
-
-**Add a text (code contributors).** Add the key to `translations/en/app.json` and
-`translations/de/app.json`, use it in the code, then run `generate` (below). The
-maintainers fill in the other languages afterwards.
-
-**Add a language.** Copy `translations/en/` to `translations/<code>/` (a BCP 47
-code such as `fr` or `pt-BR`), translate the values in all files, give
-plural texts the forms your language needs, and open a pull request. The
-maintainer decides whether a new language is added.
-
-**The tool.** One command does everything; run it from the repository root:
-
-```
-cargo run -q -p swiftly-l10n --features supporter-key --bin l10n -- check --strict
-```
-
-Replace `check --strict` with another command:
-
-- `check` reports problems (`--strict` also fails on texts in code that bypass
-  translation). Exit code 1 means the gate fails.
-- `generate` rewrites the generated files from `translations/`.
-- `sync` imports keys that Xcode added to the Apple catalogues into `translations/`.
-- `fill` translates missing and stale entries for the maintainers; `--dry-run`
-  lists the work.
-- `export` is a one-time move of the old Apple sources into `translations/`.
-
-`check` reports: `missing` (a key of `en/` is absent), `extra` (a key `en/` does
-not have), `placeholders` (differ from English), `plural` (a form your language
-needs is missing), `german-in-foreign` (a German text in another language),
-`stale` (the English text changed after the translation), `generated` (a
-generated file is out of date), `code-key` (code uses a text `en/` does not
-have) and `untranslated-literal` (a visible string in code that bypasses
-translation). The last two only fail with `--strict`.
-
-**Generated files.** Never edit these by hand; `generate` writes them:
-`Sources/Shared/*.xcstrings`, the `.lproj` folders of `Packages/JellyfinKit`,
-`Android/shared/src/main/assets/texts/*.json`,
-`Android/phone/src/direct/assets/texts/*.json` and
-`crates/swiftly-l10n/src/catalog_data.rs`. Commit them together with the change
-to `translations/`. A pull request that only touches `translations/` is also
-fine; the maintainers regenerate the rest.
-
-The CI check (`.github/workflows/check.yml`)
-runs `check --strict` on every pull request that touches `translations/` or
-`crates/swiftly-l10n/`.
+All texts are in `translations/`, one folder per language, and need no build. **Fix a text:** change the value in `translations/<language>/app.json`, never the key before it, and open a pull request; on github.com the pencil above the file is enough. **Add a language:** copy `translations/en/` to a new folder and translate the values. Placeholders, plurals and the rest are in [Translations](Documentation/Translations.md).
 
 Please also read the [Code of Conduct](CODE_OF_CONDUCT.md). Security problems go to
 [SECURITY.md](SECURITY.md), not to a public issue.
@@ -214,10 +180,21 @@ Open an issue (the form asks for the platform, app version and server type) with
 playback problems, the shared log (Profile, then Share log) is the most useful
 attachment.
 
-## Licence
+## License
 
 By contributing you agree that your contribution is licensed under the
 Mozilla Public License 2.0, like the rest of the project, and you grant Paul
 Herter a permanent, worldwide, free right to use, change and license your
 contribution under other terms as well (for example a future license of the
 project). You keep the copyright of your contribution.
+
+### Design files
+
+The Swiftly design files are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): you may use, change and share them, also commercially, if you credit "Swiftly" with a link to https://swiftlyplayer.com and say what you changed. This covers `DESIGN.md`, its pictures and the design files published with the project.
+
+**Not included** are the Swiftly name, the logo, the app icons and the looks; they stay protected ([TRADEMARKS.md](TRADEMARKS.md)). The code, including the components and tokens, stays under the Mozilla Public License 2.0. The typeface and the icons keep their own licenses.
+
+By contributing to the design files you agree that your contribution is
+licensed under CC BY 4.0 too. The Swiftly name, the logo, the app icons and
+the looks are not part of that license and stay protected, also where a
+contribution shows or changes them.

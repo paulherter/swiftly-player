@@ -318,7 +318,12 @@ pub struct CardStill {
     /// The picture in its slot; it is written again when the card got another cell.
     image: Option<ImageId>,
     arrived: Option<f64>,
+    /// It was asked for on screen before it had come: then it fades in. One that is there already stands at once.
+    waited: bool,
 }
+
+/// The arrival of a picture that was there before anybody looked: its fade is long over.
+const LONG_AGO: f64 = -1.0e6;
 
 /// The room for the pictures of the episode strip: a cell per card in view, passed on when a card leaves the view. With a
 /// region per episode a season filled the page, and whoever came last stayed empty: the running episode (F-336), the
@@ -387,6 +392,7 @@ impl CardStill {
             slot: None,
             image: None,
             arrived: None,
+            waited: false,
         }
     }
 
@@ -411,25 +417,38 @@ impl CardStill {
         cx.images.borrow_mut().reserve_still(w, h)
     }
 
+    /// Starts the fetch, once; the picture is then there when the card comes into view.
+    pub fn fetch(&self) {
+        let mut f = self.fetch.lock().unwrap_or_else(PoisonError::into_inner);
+        if !matches!(*f, Fetch::Idle) {
+            return;
+        }
+        *f = Fetch::Loading;
+        let (state, source, fit) = (Arc::clone(&self.fetch), Arc::clone(&self.source), self.fit);
+        std::thread::spawn(move || {
+            let done = source()
+                .and_then(|b| swiftly_images::decode::decode(&b, 0).ok())
+                .map(|d| match fit {
+                    Some((tw, th)) => crate::hub::fit_fill(&d, tw, th),
+                    None => d,
+                })
+                .map_or(Fetch::Failed, |d| Fetch::Ready(d.width, d.height, d.rgba));
+            *state.lock().unwrap_or_else(PoisonError::into_inner) = done;
+        });
+    }
+
+    /// The shelf was emptied: the picture takes a new place on it and stands there at once, it is not fetched again.
+    pub fn moved(mut self) -> CardStill {
+        self.slot = None;
+        self.image = None;
+        self
+    }
+
     /// The image and its opacity at `now` (seconds), once it has arrived.
     pub fn poll(&mut self, cx: &Cx, now: f64, reduce: bool) -> Option<(ImageId, f32)> {
+        self.fetch();
         {
-            let mut f = self.fetch.lock().unwrap_or_else(PoisonError::into_inner);
-            if matches!(*f, Fetch::Idle) {
-                *f = Fetch::Loading;
-                let (state, source, fit) =
-                    (Arc::clone(&self.fetch), Arc::clone(&self.source), self.fit);
-                std::thread::spawn(move || {
-                    let done = source()
-                        .and_then(|b| swiftly_images::decode::decode(&b, 0).ok())
-                        .map(|d| match fit {
-                            Some((tw, th)) => crate::hub::fit_fill(&d, tw, th),
-                            None => d,
-                        })
-                        .map_or(Fetch::Failed, |d| Fetch::Ready(d.width, d.height, d.rgba));
-                    *state.lock().unwrap_or_else(PoisonError::into_inner) = done;
-                });
-            }
+            let f = self.fetch.lock().unwrap_or_else(PoisonError::into_inner);
             if self.image.is_none()
                 && let Fetch::Ready(w, h, px) = &*f
             {
@@ -448,9 +467,11 @@ impl CardStill {
                 self.image = self.slot.and_then(|s| images.fill(&s, *w, *h, px));
                 if self.image.is_some() {
                     // Back in view it stands there at once; it fades in only the first time.
-                    self.arrived.get_or_insert(now);
+                    self.arrived
+                        .get_or_insert(if self.waited { now } else { LONG_AGO });
                 }
             }
+            self.waited = true;
         }
         let at = self.arrived?;
         let k = tween(Id::Picture, now - at, reduce);

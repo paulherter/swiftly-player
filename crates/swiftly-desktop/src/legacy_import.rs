@@ -204,8 +204,12 @@ fn old_home() -> std::path::PathBuf {
 }
 
 /// Where Swift's Foundation kept the old app's tracks picked per series: beside the folder of the settings on Linux, in
-/// `%LOCALAPPDATA%` on Windows. A chosen folder is looked at the same way everywhere, beside it.
+/// `%LOCALAPPDATA%` on Windows. A chosen folder is looked at the same way everywhere, beside it. The folder for people who
+/// build the app lies beside the profile, where the file would be the person's own: there only its inside counts.
 fn old_tracks() -> std::path::PathBuf {
+    if crate::own_dir::is_developer() {
+        return config_dir().join(crate::old_app_tracks::FILE);
+    }
     let local = std::env::var_os("LOCALAPPDATA")
         .filter(|_| cfg!(windows) && !crate::store::config_dir_is_chosen());
     let folder = match local {

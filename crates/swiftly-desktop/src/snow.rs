@@ -1,4 +1,4 @@
-//! Winter on the desktop pages (Sources/Shared/SnowFall.swift, Rust-Pool/abn9-schnee-belege/REZEPT.md). Insert the
+//! Winter on the desktop pages (Sources/Shared/SnowFall.swift). Insert the
 //! field between the page ground and the content so pictures, text, menus and the profile cover always win.
 //!
 //! One field for the window. Nothing is stepped: every flake's place is a formula of the snow's own clock

@@ -47,7 +47,7 @@ struct AdminQueueView: View {
                 content
                     .arrives(flow.settled)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .fadingUnderSubpageHeader(title: String(localized: "Verwaltung")) { back() }
             .swiftlyRefreshable { await flow.load(model) }
 
@@ -93,7 +93,7 @@ struct AdminQueueView: View {
                        quiet: ("Erneut versuchen", { Task { await flow.load(model) } }))
                 .frame(minHeight: 420)
         } else if let info = flow.queue {
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal) {
                 HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     ForEach(info.pills, id: \.pill) { pill in
                         AppParts.chip("\(pill.title) \(pill.count)", selected: pill.selected) {
@@ -104,6 +104,7 @@ struct AdminQueueView: View {
                 }
                 .padding(.horizontal, Theme.margin(wide: wide))
             }
+            .swiftlyNoScrollBars()
             .padding(.vertical, SwiftlyTokens.Spacing.md)
             if info.rows.isEmpty {
                 SwiftlyStatusPage(symbol: "checkmark.circle", title: "Nichts zu entscheiden",

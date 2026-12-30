@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.LocalReduceMotion
 import de.paulherter.swiftly.design.SwiftlyMotion
 import de.paulherter.swiftly.design.SwiftlyPending
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.TypeToken
 import de.paulherter.swiftly.design.TypeWeight
@@ -524,7 +525,7 @@ fun SwiftlyPlayerPreviewBox(device: SwiftlyDevice, share: Double, content: Swift
         content = {
             Column(Modifier.widthIn(max = width.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(gap.dp)) {
                 if (content.image != null) {
-                    val still = smoothRoundedShape(SwiftlyTokens.Radius.control.dp)
+                    val still = smoothRoundedShape(SwiftlyCorner.control.dp)
                     Image(
                         content.image, contentDescription = null, contentScale = ContentScale.Crop,
                         modifier = Modifier.size(width.dp, height.dp).clip(still).border(SwiftlyTokens.Size.edgeLine.dp, SwiftlyTokens.Colors.glassEdge.color, still),

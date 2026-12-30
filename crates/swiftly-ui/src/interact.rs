@@ -165,6 +165,10 @@ pub struct Interact {
     pub explains: bool,
     /// Reported on a secondary (right) click.
     pub secondary: Option<Action>,
+    /// A text field: it never shrinks under a click and takes the keyboard when the mouse goes down ([`Node::text_box`]).
+    ///
+    /// [`Node::text_box`]: crate::Node::text_box
+    pub text_box: bool,
     /// Greyed out: dimmed, takes no gestures and no focus.
     pub disabled: bool,
     /// The selected look: the surface stays on (animated with the toggle curve).

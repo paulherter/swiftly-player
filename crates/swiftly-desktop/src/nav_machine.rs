@@ -73,7 +73,7 @@ pub enum Motion {
     PanelOut,
     /// A title page comes in over the page behind (`TitleFade`).
     Push,
-    /// The title page fades out over the page behind.
+    /// The title page is gone at once and the page behind fades in.
     Pop,
 }
 

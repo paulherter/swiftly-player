@@ -172,6 +172,10 @@ impl crate::player_host::EpisodeSource for DemoEpisodes {
     }
 }
 
+/// How many episodes before and after the running one have their pictures fetched before the strip opens.
+const STILLS_BEFORE: usize = 3;
+const STILLS_AFTER: usize = 9;
+
 /// The seasons on their way: the rows and the index to open on.
 type SeasonsWait = crate::login_screen::Pending<Option<(Vec<SeasonRow>, usize)>>;
 
@@ -275,7 +279,12 @@ struct Sim {
     changed: Option<bool>,
     sought: bool,
     calls: Vec<String>,
+    /// It takes orders and confirms none, as a real engine does while it jumps or fetches data.
+    silent: bool,
 }
+
+/// How long a press on Play or Pause counts before the engine confirms it: while it jumps or fetches data it says nothing.
+const ASKED_SECONDS: f64 = 15.0;
 
 /// What the engine was told last, whoever asked for it: a key, another device, the group, the sleep timer.
 #[derive(Debug, Default)]
@@ -1987,15 +1996,8 @@ fn time_slider(c: &Ctx<'_>, bar_w: f32) -> Node {
     };
     // `playerTrack`: white 30 %.
     let track_alpha = if desk { PLAYER_TRACK } else { 0.25 };
-    let segmented = desk && !p.chapters.is_empty();
-    let mut kids = if segmented {
+    let mut kids = if desk {
         chapter_track(c, bar_w, share)
-    } else if desk {
-        vec![
-            track_bar(bar_w, thick, Color::new(1.0, 1.0, 1.0, track_alpha)),
-            // The Mac's capsule is exactly `width * share` wide (`PS:1996`), also at zero.
-            track_bar(bar_w * share, thick, white()),
-        ]
     } else {
         vec![
             Node::rect(Color::new(1.0, 1.0, 1.0, track_alpha), thick / 2.0).frame(
@@ -2012,39 +2014,21 @@ fn time_slider(c: &Ctx<'_>, bar_w: f32) -> Node {
     };
     let tick = |at: f64, a: f32, key: String| {
         let x = (at / dur) as f32 * bar_w - 1.0;
-        let (col, tall) = if desk {
-            (color(color::SURFACE_BASE), thick)
-        } else {
-            (Color::new(0.04, 0.04, 0.05, a), thick + 4.0)
-        };
-        let notch = Node::rect(col, 0.0);
-        let notch = if desk {
-            notch
-                .frame(Some(2.0), None, Alignment::CENTER)
-                .animated_frame(
-                    None,
-                    Some(tall),
-                    Alignment::CENTER,
-                    swiftly_ui::feel::toggle(),
-                )
-        } else {
-            notch.frame(Some(2.0), Some(tall), Alignment::CENTER)
-        };
-        notch
+        Node::rect(Color::new(0.04, 0.04, 0.05, a), 0.0)
+            .frame(Some(2.0), Some(thick + 4.0), Alignment::CENTER)
             .padding(ins(0.0, x.max(0.0), 0.0, 0.0))
             .key(key.as_str())
     };
-    // Notches only strictly inside the track (above 1 %, below 99 %) on the Mac.
-    let inside = |at: f64| !desk || (at / dur > 0.01 && at / dur < 0.99);
+    // The desktop's track has gaps there instead of notches (`chapter_track`).
     for (i, (from, _)) in p
         .chapters
         .iter()
         .enumerate()
-        .filter(|(_, (f, _))| !segmented && *f > 1.0 && inside(*f))
+        .filter(|(_, (f, _))| !desk && *f > 1.0)
     {
         kids.push(tick(*from, 0.85, format!("chapter:{i}")));
     }
-    for (i, at) in p.marks.iter().enumerate().filter(|(_, a)| inside(**a)) {
+    for (i, at) in p.marks.iter().enumerate().filter(|_| !desk) {
         kids.push(tick(*at, 0.55, format!("mark:{i}")));
     }
     // No handle on Catalyst (touch mode: the bar itself grows under the pointer).
@@ -2103,7 +2087,8 @@ pub(crate) fn track_bar(w: f32, high: f32, ink: Color) -> Node {
 }
 
 /// The track cut into one segment per chapter (`ChapterMask.swift:16`): gap 2, 4 high; only the
-/// segment under the handle rises to 8 while it is dragged.
+/// segment under the handle rises to 8 while it is dragged. Where a section starts or ends (intro, credits) the segment has a
+/// gap as wide, with straight ends: nothing is drawn there, so the film shows through.
 fn chapter_track(c: &Ctx<'_>, bar_w: f32, share: f32) -> Vec<Node> {
     let p = c.p;
     let dur = p.t.duration.max(1.0);
@@ -2122,15 +2107,57 @@ fn chapter_track(c: &Ctx<'_>, bar_w: f32, share: f32) -> Vec<Node> {
         let under = p.c.scrubbing && handle >= from && (handle < until || i == last);
         let h = if under { TRACK_HELD } else { TRACK };
         let done = (handle - x0).clamp(0.0, w);
-        // `playerTrack`: white 30 % (Catalyst's slider track).
-        let seg = track_bar(w, h, Color::new(1.0, 1.0, 1.0, PLAYER_TRACK))
-            .background(track_bar(done, h, white()), Alignment::LEADING);
-        kids.push(
-            fill_frame(seg.padding(ins(0.0, x0, 0.0, 0.0)), Alignment::LEADING)
-                .key(format!("segment:{i}").as_str()),
-        );
+        let runs = runs_between(&p.marks, dur, bar_w, (x0, x1));
+        let whole = runs == [(x0, x1)];
+        for (j, (a, b)) in runs.into_iter().enumerate() {
+            // `playerTrack`: white 30 % (Catalyst's slider track).
+            let seg = track_bar(w, h, Color::new(1.0, 1.0, 1.0, PLAYER_TRACK))
+                .background(track_bar(done, h, white()), Alignment::LEADING);
+            // The same segment in every run of it, seen through a window from `a` to `b`: its round ends stay where they are.
+            let (at, seg) = if whole {
+                (x0, seg)
+            } else {
+                let seen = Node::zstack(
+                    Alignment::LEADING,
+                    vec![seg.offset(x0 - a, 0.0, Motion::Instant)],
+                )
+                .frame(Some(b - a), Some(c.m.bar_h), Alignment::LEADING)
+                .clipped();
+                (a, seen)
+            };
+            kids.push(
+                fill_frame(seg.padding(ins(0.0, at, 0.0, 0.0)), Alignment::LEADING)
+                    .key(format!("segment:{i}:{j}").as_str()),
+            );
+        }
     }
     kids
+}
+
+/// What stays of the bar from `x0` to `x1` when a gap as wide as the one between chapters is cut at every section mark. Marks at
+/// the very ends of the film cut nothing (`TimeRowMemo.notches`: above 1 %, below 99 %).
+fn runs_between(marks: &[f64], dur: f64, bar_w: f32, (x0, x1): (f32, f32)) -> Vec<(f32, f32)> {
+    let mut cuts: Vec<f32> = marks
+        .iter()
+        .map(|at| at / dur)
+        .filter(|share| *share > 0.01 && *share < 0.99)
+        .map(|share| share as f32 * bar_w)
+        .collect();
+    cuts.sort_by(f32::total_cmp);
+    let (mut runs, mut from) = (Vec::new(), x0);
+    for cut in cuts {
+        if cut + 1.0 <= from || cut - 1.0 >= x1 {
+            continue;
+        }
+        if cut - 1.0 > from {
+            runs.push((from, cut - 1.0));
+        }
+        from = cut + 1.0;
+    }
+    if from < x1 {
+        runs.push((from, x1));
+    }
+    runs
 }
 
 /// `glassEdge`: the 1 pt edge of the still over the scrubber.
@@ -6290,6 +6317,8 @@ pub struct PlayerScreen {
     told: Arc<Told>,
     /// The engine said "ended" in the middle of the title: how many loads it had got by then. A new load is the way out.
     cut: Option<u64>,
+    /// When Play or Pause was last pressed (seconds): the engine may need a while to say that it did it ([`ASKED_SECONDS`]).
+    asked_at: Option<f64>,
     /// The title's item id (for the stream that takes over).
     item_id: String,
     /// The downloaded file did not open: the position the stream takes over at (read once by the host).
@@ -6734,6 +6763,7 @@ impl PlayerScreen {
             come_back: crate::come_back::ComeBack::default(),
             told,
             cut: None,
+            asked_at: None,
             item_id: String::new(),
             stream_fallback: None,
             next_code: None,
@@ -7113,7 +7143,7 @@ impl PlayerScreen {
         if self.closed {
             return None;
         }
-        let t = self.vm.transport();
+        let t = self.transport();
         let live = self.vm.spec().playback.live();
         let playing = crate::media_keys::playing_in(t.phase)?;
         Some(crate::media_keys::NowPlaying {
@@ -7262,9 +7292,10 @@ impl PlayerScreen {
     }
 
     fn pump(&mut self, s: f64) {
-        let (mut change, mut sought, pos) = self
-            .engine
-            .with(|e| (e.changed.take(), std::mem::take(&mut e.sought), e.position));
+        let (mut change, mut sought, pos) = self.engine.with(|e| {
+            let change = e.changed.take().filter(|_| !e.silent);
+            (change, std::mem::take(&mut e.sought), e.position)
+        });
         // Behind a real title the made-up engine says nothing: its "plays" from the demo start would end the loading
         // screen of a file that is still opening.
         if self.live.is_some() {
@@ -7617,8 +7648,44 @@ impl PlayerScreen {
             && t.position >= t.duration - 1.0
     }
 
+    /// The player's transport with the last press on Play or Pause in it (the Mac's `runWish`: the button flips with the
+    /// press). An engine that jumps or waits for data reports a pause only when it is there again.
+    fn transport(&self) -> swiftly_vm::TransportPart {
+        let mut t = self.vm.transport();
+        let fresh = self
+            .asked_at
+            .is_some_and(|at| self.cur_s - at < ASKED_SECONDS);
+        if !fresh || self.in_group() {
+            return t;
+        }
+        match (t.phase, self.told.plays()) {
+            (Phase::Playing | Phase::Waiting(_), false) => {
+                t.phase = Phase::Paused;
+                t.running = false;
+            }
+            (Phase::Paused, true) => {
+                t.phase = Phase::Playing;
+                t.running = true;
+            }
+            (Phase::Waiting(_), true) => t.running = true,
+            _ => {}
+        }
+        t
+    }
+
+    /// What a press on Play or Pause asks for. The view model turns round what the engine last reported; while a press is still
+    /// on its way that would ask for the same thing again, and the press would be lost.
+    fn toggled(&self) -> PlayerIntent {
+        match (self.vm.transport().running, self.transport().running) {
+            (true, false) => PlayerIntent::EnginePlay,
+            (false, true) => PlayerIntent::EnginePause,
+            _ => PlayerIntent::TogglePlay,
+        }
+    }
+
     fn send(&mut self, intent: PlayerIntent, now: f64) {
         let s = now / 1000.0;
+        let pressed = matches!(intent, PlayerIntent::TogglePlay);
         match intent {
             PlayerIntent::Back => self.bounce_at.0 = s,
             PlayerIntent::Forward => self.bounce_at.1 = s,
@@ -7632,9 +7699,14 @@ impl PlayerScreen {
         }
         let intent = if matches!(intent, PlayerIntent::TogglePlay) && self.asks_to_go_on() {
             PlayerIntent::NextEpisode
+        } else if pressed {
+            self.toggled()
         } else {
             intent
         };
+        if pressed {
+            self.asked_at = Some(s);
+        }
         // The view model takes every touch as somebody being there and would start the next episode for a pointer on its way to
         // the close button: on the question only what plays or moves a title is an answer.
         let held = (self.asks_to_go_on()
@@ -7656,7 +7728,13 @@ impl PlayerScreen {
             ))
         .then(|| self.vm.autoplay_run());
         crate::script::trace(&format!("intent {intent:?}"));
+        let turned =
+            pressed && !matches!(intent, PlayerIntent::TogglePlay | PlayerIntent::NextEpisode);
         self.vm.send(intent, s);
+        if turned {
+            // The engine's own Play and Pause do not show the controls, a press does.
+            self.vm.send(PlayerIntent::WakeControls, s);
+        }
         if let Some(run) = held {
             self.vm.set_autoplay_run(run);
         }
@@ -7821,6 +7899,7 @@ impl PlayerScreen {
             ),
         );
         let mut p = p;
+        p.t = self.transport();
         self.pm_follow_layer();
         p.pm = self.pm_page();
         crate::script::trace_flag("shown playing", matches!(p.t.phase, Phase::Playing));
@@ -8216,15 +8295,37 @@ impl PlayerScreen {
                         };
                         let running = self.vm.spec().item_id.clone();
                         let scale = self.env.scale.max(0.5);
+                        // The list is read again each time it opens. The same pictures stay where they are: fetched anew
+                        // they all went dark for a moment over the open list.
+                        let same = self.ep_stills.len() == cards.len()
+                            && (self.ep_cards.iter().zip(&cards))
+                                .all(|(a, b)| a.id == b.id && a.image == b.image);
+                        if same {
+                            self.ep_cards = cards;
+                            return;
+                        }
                         // The old stills' regions are free again before the new ones take theirs.
                         self.cx.images.borrow_mut().reset_stills();
                         self.ep_cells.clear();
                         if let Some(t) = &mut self.trick {
                             t.reset_chapters();
                         }
+                        let mut had: Vec<_> = (self.ep_cards.drain(..))
+                            .zip(self.ep_stills.drain(..))
+                            .collect();
                         self.ep_stills = cards
                             .iter()
                             .map(|c| {
+                                // One that was there already keeps its picture.
+                                if let Some(at) = had
+                                    .iter()
+                                    .position(|(o, _)| o.id == c.id && o.image == c.image)
+                                {
+                                    return had
+                                        .swap_remove(at)
+                                        .1
+                                        .map(player_card::CardStill::moved);
+                                }
                                 // The card's device pixels (the running one is larger): the picture is asked for, and cut
                                 // down to, exactly that, so it is drawn 1:1.
                                 let k = if c.id == running { larger } else { 1.0 };
@@ -8244,10 +8345,23 @@ impl PlayerScreen {
                             })
                             .collect();
                         self.ep_cards = cards;
+                        self.fetch_first_stills();
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.ep_wait_cards = None,
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    /// The pictures of the running episode and its neighbours are fetched as soon as the list is known, so they stand there
+    /// when the strip opens.
+    fn fetch_first_stills(&self) {
+        let at = self.current_card().unwrap_or(0);
+        let near = at.saturating_sub(STILLS_BEFORE)..at + STILLS_AFTER;
+        for (_, still) in (self.ep_stills.iter().enumerate()).filter(|(i, _)| near.contains(i)) {
+            if let Some(still) = still {
+                still.fetch();
             }
         }
     }
@@ -8541,7 +8655,7 @@ impl PlayerScreen {
     /// still runs (`PlayerPointerRest`: controls away, `running`, nothing open), so the pointer stays away then too; it is
     /// there in a pause, at the end and on the failure page.
     pub fn cursor_hidden(&self) -> bool {
-        let (c, t) = (self.vm.controls(), self.vm.transport());
+        let (c, t) = (self.vm.controls(), self.transport());
         self.desk()
             && !c.visible
             && !self.list_open()
@@ -11708,6 +11822,53 @@ mod live_channel_tests {
             message: "gone".into(),
             kind: None,
         }
+    }
+
+    /// Every press on Play or Pause counts, also while the engine jumps and says nothing about a pause.
+    #[test]
+    fn a_press_counts_before_the_engine_confirms_the_one_before() {
+        let (mut p, mut now) = running_film();
+        let press = |p: &mut PlayerScreen, now: &mut f64| {
+            *now += 200.0;
+            assert!(p.key(PlayerKey::Space, *now));
+            let _ = p.frame(*now);
+            (p.told.plays(), p.transport().running)
+        };
+        p.engine.with(|e| e.silent = true);
+        says(&mut p, EngineState::Seeking, now);
+        assert!(p.vm.transport().running);
+        assert_eq!(
+            press(&mut p, &mut now),
+            (false, false),
+            "pause, and it shows"
+        );
+        assert!(p.vm.transport().running, "the engine has said nothing yet");
+        assert_eq!(press(&mut p, &mut now), (true, true), "play again");
+        assert_eq!(press(&mut p, &mut now), (false, false), "pause again");
+        assert!(!p.now_playing().expect("a card").playing);
+        says(&mut p, EngineState::Paused, now);
+        assert!(!p.transport().running);
+        // On again: until the engine says so, one more press is a pause.
+        assert_eq!(press(&mut p, &mut now), (true, true));
+        assert!(!p.vm.transport().running);
+        assert_eq!(press(&mut p, &mut now), (false, false));
+    }
+
+    #[test]
+    fn a_section_mark_leaves_a_gap_and_draws_nothing() {
+        let runs = |marks: &[f64], piece| runs_between(marks, 1000.0, 500.0, piece);
+        assert_eq!(runs(&[], (0.0, 500.0)), [(0.0, 500.0)]);
+        assert_eq!(
+            runs(&[900.0, 40.0, 100.0], (0.0, 500.0)),
+            [(0.0, 19.0), (21.0, 49.0), (51.0, 449.0), (451.0, 500.0)]
+        );
+        // At the ends of the film nothing is cut, and a mark on a chapter's gap makes it no second one.
+        assert_eq!(
+            runs(&[0.0, 5.0, 995.0, 1000.0], (0.0, 500.0)),
+            [(0.0, 500.0)]
+        );
+        assert_eq!(runs(&[100.0], (0.0, 49.0)), [(0.0, 49.0)]);
+        assert_eq!(runs(&[100.0], (51.0, 500.0)), [(51.0, 500.0)]);
     }
 
     /// F-651: with its server there a film goes on where it was, without a press on "Erneut versuchen".

@@ -159,6 +159,7 @@ static ENTRIES: &[Entry] = &[
     Entry { key: "Abmelden von %@", origin: Origin::App, langs: &[("de", Text::Simple("Abmelden von %@")), ("en", Text::Simple("Sign out of %@")), ("ru", Text::Simple("Выйти из %@"))] },
     Entry { key: "Abo monatlich kündbar im Apple Account", origin: Origin::App, langs: &[("de", Text::Simple("Abo monatlich kündbar im Apple Account")), ("en", Text::Simple("Cancel the subscription any month in your Apple Account")), ("ru", Text::Simple("Подписку можно отменить в Apple Account в любой месяц"))] },
     Entry { key: "Abos verlängern sich, bis du im Apple Account kündigst", origin: Origin::App, langs: &[("de", Text::Simple("Abos verlängern sich, bis du im Apple Account kündigst")), ("en", Text::Simple("Subscriptions renew until you cancel in your Apple Account")), ("ru", Text::Simple("Подписки продлеваются, пока вы не отмените их в Apple Account"))] },
+    Entry { key: "Abos verlängern sich, bis du sie bei Google Play kündigst", origin: Origin::App, langs: &[("de", Text::Simple("Abos verlängern sich, bis du sie bei Google Play kündigst")), ("en", Text::Simple("Subscriptions renew until you cancel them on Google Play")), ("ru", Text::Simple("Подписки продлеваются, пока вы не отмените их в Google Play"))] },
     Entry { key: "Abspann", origin: Origin::App, langs: &[("de", Text::Simple("Abspann")), ("en", Text::Simple("Credits")), ("ru", Text::Simple("Титры"))] },
     Entry { key: "Abspann behalten", origin: Origin::App, langs: &[("de", Text::Simple("Abspann behalten")), ("en", Text::Simple("Keep the credits")), ("ru", Text::Simple("Оставить титры"))] },
     Entry { key: "Abspann überspringen", origin: Origin::Package, langs: &[("de", Text::Simple("Abspann überspringen")), ("en", Text::Simple("Skip Credits")), ("ru", Text::Simple("Пропустить титры"))] },
@@ -977,6 +978,7 @@ static ENTRIES: &[Entry] = &[
     Entry { key: "Gleich bekommst du einen Code. Den gibst du am Handy oder Computer auf plex.tv/link ein.", origin: Origin::App, langs: &[("de", Text::Simple("Gleich bekommst du einen Code. Den gibst du am Handy oder Computer auf plex.tv/link ein.")), ("en", Text::Simple("You get a code in a moment. Enter it on your phone or computer at plex.tv/link.")), ("ru", Text::Simple("Сейчас вы получите код. Введите его на телефоне или компьютере на plex.tv/link."))] },
     Entry { key: "Glut", origin: Origin::App, langs: &[("de", Text::Simple("Glut")), ("en", Text::Simple("Ember")), ("ru", Text::Simple("Угли"))] },
     Entry { key: "Gold", origin: Origin::App, langs: &[("de", Text::Simple("Gold")), ("en", Text::Simple("Gold")), ("ru", Text::Simple("Золото"))] },
+    Entry { key: "Google Play antwortet nicht", origin: Origin::App, langs: &[("de", Text::Simple("Google Play antwortet nicht")), ("en", Text::Simple("Google Play isn't responding")), ("ru", Text::Simple("Google Play не отвечает"))] },
     Entry { key: "Google Play erneut fragen", origin: Origin::App, langs: &[("de", Text::Simple("Google Play erneut fragen")), ("en", Text::Simple("Ask Google Play again")), ("ru", Text::Simple("Спросить Google Play ещё раз"))] },
     Entry { key: "Google Play hat nicht geantwortet. Das passiert ohne Internet oder wenn Käufe auf deinem Konto eingeschränkt sind. Nichts geht verloren, und Swiftly läuft wie immer.", origin: Origin::App, langs: &[("de", Text::Simple("Google Play hat nicht geantwortet. Das passiert ohne Internet oder wenn Käufe auf deinem Konto eingeschränkt sind. Nichts geht verloren, und Swiftly läuft wie immer.")), ("en", Text::Simple("Google Play didn’t answer. This happens without internet or when purchases are restricted on your account. Nothing is lost, and Swiftly runs as usual.")), ("ru", Text::Simple("Google Play не ответил. Так бывает без интернета или если покупки на твоём аккаунте ограничены. Ничего не потеряно, Swiftly работает как обычно."))] },
     Entry { key: "Grafik", origin: Origin::App, langs: &[("de", Text::Simple("Grafik")), ("en", Text::Simple("Image")), ("ru", Text::Simple("Изображение"))] },
@@ -2236,9 +2238,9 @@ static INFO_PLIST: &[Entry] = &[
 ];
 
 static STATS: &[SourceStat] = &[
-    SourceStat { source: "Localizable.xcstrings", lang: "de", keys: 2090 },
-    SourceStat { source: "Localizable.xcstrings", lang: "en", keys: 2090 },
-    SourceStat { source: "Localizable.xcstrings", lang: "ru", keys: 2090 },
+    SourceStat { source: "Localizable.xcstrings", lang: "de", keys: 2092 },
+    SourceStat { source: "Localizable.xcstrings", lang: "en", keys: 2092 },
+    SourceStat { source: "Localizable.xcstrings", lang: "ru", keys: 2092 },
     SourceStat { source: "InfoPlist.xcstrings", lang: "de", keys: 3 },
     SourceStat { source: "InfoPlist.xcstrings", lang: "en", keys: 3 },
     SourceStat { source: "InfoPlist.xcstrings", lang: "ru", keys: 3 },

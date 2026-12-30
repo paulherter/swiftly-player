@@ -188,7 +188,7 @@ internal fun QrCode(address: String, size: androidx.compose.ui.unit.Dp = 176.dp,
         }.getOrNull()
     } ?: return
     // The description is generic on purpose: a log link holds a secret, so the address is never read out.
-    Box(Modifier.size(size + frame).clip(smoothRoundedShape(TvTheme.corner)).background(SwiftlyTokens.Colors.baseWhite.color)
+    Box(Modifier.size(size + frame).clip(smoothRoundedShape(TvTheme.cornerGrey)).background(SwiftlyTokens.Colors.baseWhite.color)
             .semantics { contentDescription = description; role = androidx.compose.ui.semantics.Role.Image },
         contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(size)) {

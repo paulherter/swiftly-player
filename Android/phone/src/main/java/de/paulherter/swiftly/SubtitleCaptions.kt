@@ -411,11 +411,13 @@ fun SubtitleClearanceEffect(owner: Any, controlsUp: Boolean, measured: ControlsT
 /**
  * The host of the captions in the player's Compose stack (r12-r8): placed after the controls' veil and before the control buttons, so the
  * captions stand above the scrim (full brightness) and below the buttons, as `SubtitleOverlay` does on Apple. It takes no touches.
+ * Not [shown] behind the start's loader: a film resumed with a subtitle has its line before its picture.
  */
 @androidx.compose.runtime.Composable
-fun CaptionHost(player: PlayerEngine, area: Array<android.widget.FrameLayout?>) {
+fun CaptionHost(player: PlayerEngine, area: Array<android.widget.FrameLayout?>, shown: Boolean) {
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx -> android.widget.FrameLayout(ctx).also { area[0] = it; player.attachCaptions(it) } },
+        update = { it.visibility = if (shown) android.view.View.VISIBLE else android.view.View.INVISIBLE },
         modifier = androidx.compose.ui.Modifier.fillMaxSize().testTag(CAPTION_HOST_TAG))
 }
 

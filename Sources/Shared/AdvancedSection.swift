@@ -153,7 +153,7 @@ struct OwnHeadersPage: View {
                     .frame(maxWidth: !settingsWindow ? Theme.formWidth : .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: wide ? .center : .leading)
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
                 .scrollDismissesKeyboard(.interactively)
             }
             .fadingUnderSubpageHeader(title: String(localized: "Eigene Header")) { back() }

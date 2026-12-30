@@ -1,5 +1,5 @@
 //! Every step of the sign-in flow carries the title and lines of the approved Login design
-//! (`Design-Arbeit/login/iphone-login.html`, screens LG-01..LG-11): the shell draws them and holds no text.
+//! (screens LG-01..LG-11): the shell draws them and holds no text.
 
 use swiftly_jellyfin::{LoginCode, ServerKind, Session};
 use swiftly_l10n::{Locale, Translator};

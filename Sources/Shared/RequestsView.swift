@@ -42,7 +42,7 @@ struct RequestsView: View {
                     SwiftlyStatusPage(.loading, title: Text("Wird geladen")).frame(minHeight: 420)
                 }
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .animation(Theme.reveal, value: flow.settled)
             .fadingUnderSubpageHeader(title: String(localized: "Meine Anfragen")) { back() }
             .swiftlyRefreshable { await flow.load(model) }
@@ -82,7 +82,7 @@ struct RequestsView: View {
     }
 
     private func pills(_ info: SwiftlyCore.SeerrRequestsInfo) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 // A chip with nothing behind it stays out (Funde-2 row 8), unless it is the chosen one.
                 ForEach(info.pills.filter { $0.count > 0 || $0.selected }, id: \.pill) { pill in
@@ -94,6 +94,7 @@ struct RequestsView: View {
             }
             .padding(.horizontal, Theme.margin(wide: wide))
         }
+        .swiftlyNoScrollBars()
         .padding(.vertical, SwiftlyTokens.Spacing.md)
     }
 

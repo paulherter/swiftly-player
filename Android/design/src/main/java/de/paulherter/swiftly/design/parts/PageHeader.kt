@@ -258,7 +258,10 @@ fun SwiftlyPageHeader(
     bottom: Dp = SwiftlyHeaderTheme.bottom.dp,
     rowBottom: Dp = Dp.Zero,
     underStatusBar: Boolean = true,
-    /** A row above the title line, inside the glass (the wide layout's search field and profile picture); tab mode only. */
+    /**
+     * A row above the title line, inside the glass (the wide layout's search field and profile picture). On a pushed page it brings the way
+     * back itself: the title stands under it with [trail] at its end and leaves with the finger, no small title follows.
+     */
     above: (@Composable () -> Unit)? = null,
     lead: @Composable () -> Unit = {},
     trail: @Composable () -> Unit = {},
@@ -276,7 +279,9 @@ fun SwiftlyPageHeader(
     val veil = remember { SwiftlyGlassVeil(strength = { SwiftlyBackdropMode.headerStrength(scrolledNow) }, edgePx = { headerTop[0] }) }
     Box(modifier.fillMaxWidth().onGloballyPositioned { headerTop[0] = it.boundsInRoot().top }) {
     androidx.compose.runtime.CompositionLocalProvider(LocalSwiftlyGlassVeil provides if (glass) veil else LocalSwiftlyGlassVeil.current) {
-        if (isStacked) {
+        if (above != null && mode == SwiftlyHeaderMode.Pushed) {
+            TopRowBody(device, scrolled, veilScrolled, glass, showsRow, leadingInset, trailingInset, inset, top, bottom, above, trail, below, title)
+        } else if (isStacked) {
             StackedBody(
                 mode, device, scrolled, veilScrolled, isPinned, glass, showsRow, compact, leadingInset, trailingInset, inset, top, bottom,
                 lead, trail, title,
@@ -325,6 +330,30 @@ private fun HeaderRow(mode: SwiftlyHeaderMode, lead: @Composable () -> Unit, tra
             SwiftlyFixedHeightType { trail() }
         }
     }
+}
+
+/** A pushed page of a wide window: the window's top row pinned, under it the big title and the page's own control on one line. */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.TopRowBody(
+    device: SwiftlyDevice, scrolled: Float, veilScrolled: Float, glass: Boolean, showsRow: Boolean,
+    leadingInset: Dp, trailingInset: Dp, inset: Dp, top: Dp, bottom: Dp,
+    row: @Composable () -> Unit, trail: @Composable () -> Unit, below: @Composable () -> Unit, title: @Composable () -> Unit,
+) {
+    val scrolledPx = with(LocalDensity.current) { scrolled.dp.toPx() }
+    val gone = SwiftlyTokens.Backdrop.headerCompactFrom
+    if (glass) SwiftlyHeaderGlass(veilScrolled, Modifier.matchParentSize(), device, SwiftlyPageHeaderRules.glassHistory)
+    Column(Modifier.fillMaxWidth().padding(start = leadingInset, end = trailingInset, top = inset + top, bottom = bottom)) {
+        Box(Modifier.height(SwiftlyTopRow.height))
+        if (showsRow) Row(
+            Modifier.fillMaxWidth().padding(top = SwiftlyTopRow.titleTop),
+            horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f).graphicsLayer { translationY = -scrolledPx; alpha = 1f - (scrolled / gone).coerceIn(0f, 1f) }) { title() }
+            SwiftlyFixedHeightType { trail() }
+        }
+        below()
+    }
+    Box(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(start = leadingInset, end = trailingInset, top = inset + top)) { row() }
 }
 
 /**
@@ -473,10 +502,11 @@ fun SwiftlyHeaderGlyph(
     glyph: SwiftlyGlyphSlot, modifier: Modifier = Modifier, surface: SwiftlyHeaderSurface = SwiftlyHeaderSurface.Bare,
     optical: Float = 0f, opticalY: Float = 0f,
 ) {
-    Box(modifier.size(SwiftlyTokens.Size.controlHeight.dp), contentAlignment = Alignment.Center) {
-        // The same 44 pt target; the glass circle is the player's 40 pt disc inside it.
+    // The same 44 pt target; the glass circle is the player's 40 pt disc inside it. In the wide window's top row the disc is the target.
+    val inTopRow = LocalSwiftlyTopDisc.current
+    Box(modifier.size(if (inTopRow) SwiftlyTopRow.height else SwiftlyTokens.Size.controlHeight.dp), contentAlignment = Alignment.Center) {
         if (surface == SwiftlyHeaderSurface.Glass) {
-            Box(Modifier.size(SwiftlyTokens.Size.playerGlass.dp).swiftlyGlass(SwiftlyGlass.Level.Knopf, CircleShape))
+            Box(Modifier.size(if (inTopRow) SwiftlyTopRow.height else SwiftlyTokens.Size.playerGlass.dp).swiftlyGlass(SwiftlyGlass.Level.Knopf, CircleShape))
         }
         Box(Modifier.offset(optical.dp, opticalY.dp)) { DrawGlyph(glyph, SwiftlyPartsTheme.iconGlyph.dp, (if (surface == SwiftlyHeaderSurface.Glass) SwiftlyTokens.Colors.textOnGlass else SwiftlyTokens.Colors.textPrimary).color) }
     }

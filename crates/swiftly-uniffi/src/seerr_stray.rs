@@ -63,7 +63,7 @@ pub(crate) fn keep_answers(
         let all = accounts().filter(|all| !all.any_unreadable())?;
         let mut stored = Vec::new();
         for name in names {
-            if !name.starts_with("seerr|") || name.ends_with("|passwort") {
+            if !name.starts_with("seerr|") || name.rsplit('|').next() == Some("passwort") {
                 continue;
             }
             match secrets.read(&name) {

@@ -863,6 +863,11 @@ public struct SwiftlyRow<Custom: View>: View {
     }
 }
 
+extension View {
+    /// Rows under something else in the same card (the look on the profile): they draw the hairline above them, as in a group.
+    public func swiftlyRowsBelow() -> some View { environment(\.swiftlyRowInGroup, true) }
+}
+
 extension SwiftlyRow {
     /// What this row carries in the Mac's settings window in place of its arrow; nothing changes elsewhere.
     public func inWindow(_ control: SwiftlyRowControl?) -> SwiftlyRow {

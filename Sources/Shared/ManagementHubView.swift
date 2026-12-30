@@ -53,7 +53,7 @@ struct ManagementHubView: View {
                 .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .fadingUnderSubpageHeader(title: route.title) { back() }
         }
         // Sheets of the sections rest at screen level (the page root, outside the scroll content): attached to

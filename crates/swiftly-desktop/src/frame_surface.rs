@@ -144,16 +144,22 @@ pub const APP_IMAGE_PAGE: u32 = 4096;
 /// still (360). With a square 4096 page the icons of the first screens found no room (the server marks, the wordmark and
 /// the player's centre buttons stayed empty). The region was cut to 2226 rows by the page's 4864 rows, so a 4K window (about
 /// 105 poster tiles built at once) found no room for the last 29: the page grew by the 1024 rows the region asks for. The covers of the downloads have 640
-/// more of their own (`COVER_ROWS`).
-pub const APP_IMAGE_ROWS: u32 = 5888 + swiftly_ui::cx::COVER_ROWS;
+/// more of their own (`COVER_ROWS`), the ticket of the thank-you page 1100 (`TICKET_ROWS`). A graphics card takes at least
+/// 8192 rows.
+pub const APP_IMAGE_ROWS: u32 = 5888 + swiftly_ui::cx::COVER_ROWS + swiftly_ui::cx::TICKET_ROWS;
 
 /// The shared services of the real app: the image page that posters, icons and video frames live on.
 pub fn app_cx() -> Cx {
     let cx = Cx::new().with_image_page_size(APP_IMAGE_PAGE, APP_IMAGE_ROWS);
+    // Sharp small letters on a monitor at 100 % (F-667).
+    let below = crate::desk::CRISP_TEXT_BELOW;
+    cx.text.borrow_mut().atlas.set_crisp_below(below);
     // Room for the trickplay still, kept from the start: a long session fills the rest of the page.
     cx.images.borrow_mut().keep_preview();
     // And for the covers of the downloads.
     cx.images.borrow_mut().keep_covers();
+    // And for the ticket of the thank-you page.
+    cx.images.borrow_mut().keep_ticket();
     // And for the sample picture of the subtitle page (it was added when the page opened, after the posters).
     crate::settings_pages::reserve_preview_room(&cx);
     // And for the box of the player's subtitles, beside it in the same shelf row: it costs no rows there. Taken at the first

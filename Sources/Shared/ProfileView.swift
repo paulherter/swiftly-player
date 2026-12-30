@@ -76,7 +76,7 @@ struct ProfileView: View {
                        alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .defaultScrollAnchor(scrollsToFoot ? .bottom : .top)
             // The frame's header brings 12 below its title row; together with these 6 the first card sits 18 under it.
             .contentMargins(.top, 6, for: .scrollContent)
@@ -168,9 +168,6 @@ struct ProfileView: View {
         AccountPane(model: model, compact: true, insert: {}, picking: $accountPick)
         ProfileDownloadsEntry(model: model)
         ProfileLookEntry()
-        #if SWIFTLY_SHARE
-        ProfileDevicesEntry()
-        #endif
         // Funktionen, Einstellungen, Verwaltung, Hilfe: the one list the iPad and the Mac share (`ProfileGroups`).
         ProfileGroups(model: model) { managementBlock }
         ProfileVersionLine()
@@ -236,23 +233,6 @@ struct ProfileDownloadsEntry: View {
     }
 }
 
-#if SWIFTLY_SHARE
-/// The devices that have the support from here. Only for someone who bought a plan: tips connect nothing, family sharing
-/// neither.
-struct ProfileDevicesEntry: View {
-    var body: some View {
-        if SupportModel.shared.connectsDevices {
-            SettingGroup {
-                ProfileLink(value: ConnectedDevicesRoute()) {
-                    SwiftlyRow(.navigation, symbol: "laptopcomputer", title: Text(verbatim: ShareWords.devices))
-                }
-                .buttonStyle(Theme.PressRow())
-            }
-        }
-    }
-}
-#endif
-
 /// The compact look card: "Dein Look" with the look's name, or "Swiftly unterstützen" without support.
 // On the iPad the list is a phone-wide column (`PadProfile`, 340): the card keeps the phone's inner margin there
 // (`Theme.margin(wide: false)`), so "unterstützen" is not broken inside the word.
@@ -269,6 +249,9 @@ struct ProfileLookEntry: View {
             SettingGroup {
                 SwiftlyRow(.action, title: Text("Dein Look"), value: LookStore.shared.palette.look.name, action: { open(true) })
                     .inWindow(.button(Text("Ändern")))
+                #if SWIFTLY_SHARE
+                devicesRow
+                #endif
             }
         } else {
             card
@@ -311,9 +294,26 @@ struct ProfileLookEntry: View {
                 }
             }
             .buttonStyle(Theme.PressRow())
+            #if SWIFTLY_SHARE
+            devicesRow
+            #endif
         }
         .padding(.top, Theme.cardGap)
     }
+
+    #if SWIFTLY_SHARE
+    /// The devices that have the support from here, under "Dein Look": both are what the support gives. Only for someone who
+    /// bought a plan: tips connect nothing, family sharing neither.
+    @ViewBuilder private var devicesRow: some View {
+        if SupportModel.shared.connectsDevices {
+            ProfileLink(value: ConnectedDevicesRoute()) {
+                SwiftlyRow(.navigation, symbol: "laptopcomputer", title: Text(verbatim: ShareWords.devices))
+            }
+            .buttonStyle(Theme.PressRow())
+            .swiftlyRowsBelow()
+        }
+    }
+    #endif
 
     private func lookWords(_ name: String, lines: Int) -> some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -833,7 +833,7 @@ private struct AccountPane: View {
             }
             .padding(SwiftlyTokens.Spacing.lg)
         }
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
     }
 }
 
@@ -863,7 +863,7 @@ private struct ProfileSubpage<Content: View>: View {
                         .padding(.bottom, Theme.cardGap * 2)
                         .modifier(FirstGroupTrim())
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
             }
         }
     }

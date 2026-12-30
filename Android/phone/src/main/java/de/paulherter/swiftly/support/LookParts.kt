@@ -3,44 +3,31 @@ package de.paulherter.swiftly.support
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.EaseInOut
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -54,14 +41,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import androidx.compose.ui.layout.ContentScale
-import de.paulherter.swiftly.Region
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.motionReduced
 import de.paulherter.swiftly.shared.translated
@@ -79,7 +64,6 @@ import de.paulherter.swiftly.design.parts.SwiftlyButtonStyle
 import de.paulherter.swiftly.design.parts.SwiftlyGlyphSlot
 import de.paulherter.swiftly.design.parts.SwiftlyLookCard
 import de.paulherter.swiftly.design.parts.SwiftlyLookColors
-import de.paulherter.swiftly.design.parts.SwiftlyLookMiniature
 import de.paulherter.swiftly.design.parts.SwiftlyRow
 import de.paulherter.swiftly.design.parts.SwiftlyRowMode
 import de.paulherter.swiftly.design.parts.SwiftlySegmented
@@ -235,63 +219,6 @@ private fun accentName(id: String): String = when (id) {
     "gold" -> translated("Gold")
     "emerald" -> translated("Smaragd")
     else -> translated("Türkis")
-}
-
-// MARK: - Motion helpers
-
-/** Bobbing up and down forever after `delay` (`easeInOut`, autoreversing); still when motion is reduced. */
-@Composable
-private fun bob(distance: Float, seconds: Float, delay: Float): () -> Float {
-    if (motionReduced()) return { 0f }
-    val value = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay((delay * 1000).toLong())
-        value.animateTo(1f, infiniteRepeatable(tween((seconds * 1000).toInt(), easing = EaseInOut), RepeatMode.Reverse))
-    }
-    return { value.value * distance }
-}
-
-// MARK: - The small phones of the support sheet
-
-/** A home page in miniature in a look's colors (`LookMiniPhone`), 104 × 208, bobbing. */
-@Composable
-private fun LookMiniPhone(palette: Looks.Palette, delay: Float, modifier: Modifier = Modifier) {
-    val up = bob(-6f, 2f, delay)
-    SwiftlyLookMiniature(AppLook.colors.copy(accent = palette.accent.main), translated(Region.Start.title), translated("Weiterschauen"),
-                         AppLook.glyph(Glyph.HeartFilled), Theme.cornerCard.value,
-                         modifier.graphicsLayer { translationY = up() * density })
-}
-
-/**
- * **The support sheet's hero** (`LooksHero`): three small phones in three looks, the middle one in
- * front, in a 250 high field fading out, and "Look ausprobieren" under them.
- */
-@Composable
-fun LooksHero(app: SwiftlyApplication, modifier: Modifier = Modifier, tryLooks: () -> Unit) {
-    val looks = app.looks
-    val phones = remember {
-        listOf(
-            Triple(looks.paletteFor("""{"look":"original","glow":"soft"}"""), floatArrayOf(-104f, 34f, -8f, 0f), 1f),
-            Triple(looks.paletteFor("""{"look":"neonNight","accent":"coral"}"""), floatArrayOf(104f, 34f, 8f, 0.8f), 1f),
-            Triple(looks.paletteFor("""{"look":"neonNight"}"""), floatArrayOf(0f, 16f, 0f, 0.4f), 2f),
-        )
-    }
-    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-           verticalArrangement = Arrangement.spacedBy((SwiftlyTokens.Spacing.xs / 2).dp)) {
-        // The phones end softly above the pill: opaque to 58 %, gone at 88 % of the field.
-        Box(Modifier.fillMaxWidth().height(250.dp).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(Brush.verticalGradient(0f to Color.Black, 0.58f to Color.Black, 0.88f to Color.Transparent), blendMode = BlendMode.DstIn)
-                }) {
-            phones.forEach { (palette, at, z) ->
-                LookMiniPhone(palette, at[3], Modifier.align(Alignment.TopCenter).zIndex(z)
-                    .offset(at[0].dp, at[1].dp).graphicsLayer { rotationZ = at[2] })
-            }
-        }
-        SwiftlyLookCard.Pill(translated("Look ausprobieren"), AppLook.colors, tryLooks,
-                             mark = { Symbol(Glyph.Play, 9.dp, color = Theme.accent) })
-    }
 }
 
 // MARK: - Profile

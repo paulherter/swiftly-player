@@ -955,3 +955,102 @@ fn a_moved_node_is_met_where_it_is_drawn() {
     assert_eq!(tapped(20.0, 20.0, 2010.0), [Action::from("still")]);
     assert!(tapped(120.0, 20.0, 3010.0).is_empty());
 }
+
+/// The screen-reader tree of `view`, each node as "role label" with its children in brackets.
+fn spoken(view: impl Fn(&Cx) -> Node + 'static) -> String {
+    fn line(nodes: &[swiftly_ui::a11y::A11yNode]) -> String {
+        let one = |n: &swiftly_ui::a11y::A11yNode| {
+            let inner = match line(&n.children) {
+                s if s.is_empty() => s,
+                s => format!(" [{s}]"),
+            };
+            format!("{:?} {:?}{inner}", n.role, n.label)
+        };
+        nodes.iter().map(one).collect::<Vec<_>>().join(", ")
+    }
+    let env = Env::new(swiftly_layout::Size::new(400.0, 300.0), 1.0, Idiom::Desktop);
+    let scene = Scene {
+        menu: MenuController::new(),
+    };
+    let mut ui = Ui::new(
+        move |_: &Scene, _: &Env, cx: &Cx| view(cx),
+        scene,
+        env,
+        Cx::deterministic(),
+    );
+    let _ = ui.frame(0.0);
+    line(&ui.a11y_nodes())
+}
+
+/// A card that only keeps clicks from what lies under it was read as one button with every word on it, and its own buttons
+/// were out of reach for a screen reader.
+#[test]
+fn a_surface_that_catches_clicks_leaves_its_buttons_to_the_screen_reader() {
+    let card = |cx: &Cx| {
+        let row = vec![
+            word(cx, "Abbrechen").on_tap("no"),
+            word(cx, "Laden").on_tap_silent("yes"),
+        ];
+        let rows = vec![
+            word(cx, "Film laden?"),
+            Node::hstack(Align::Center, Some(8.0), row),
+        ];
+        Node::vstack(Align::Start, Some(8.0), rows)
+            .background(block(200.0, 100.0, Some(CLEAR)), Alignment::CENTER)
+            .on_tap_silent("nothing")
+    };
+    let want = r#"Text "Film laden?", Button "Abbrechen", Button "Laden""#;
+    assert_eq!(spoken(card), want);
+    // The same with a shade behind that closes it, and the card on the shade.
+    let over = move |cx: &Cx| {
+        let shade = block(400.0, 300.0, Some(CLEAR)).on_tap_silent("close");
+        Node::zstack(Alignment::CENTER, vec![shade, card(cx)])
+    };
+    assert_eq!(spoken(over), want);
+    let on = move |cx: &Cx| {
+        block(400.0, 300.0, Some(CLEAR))
+            .on_tap_silent("close")
+            .overlay(card(cx), Alignment::CENTER)
+    };
+    assert_eq!(spoken(on), want);
+}
+
+/// What is a button without press feedback stays one: a word, a picture, a row that takes focus, a described node, and a
+/// button with feedback that has another one inside.
+#[test]
+fn buttons_without_feedback_stay_buttons() {
+    use swiftly_ui::a11y::{A11yNode, Role};
+    let close = |cx: &Cx| word(cx, "Schließen").on_tap_silent("close");
+    assert_eq!(spoken(close), r#"Button "Schließen""#);
+    let picture = |cx: &Cx| {
+        let id = cx.add_image(1, 1, &[255; 4]).expect("room");
+        Node::image(id, 40.0, 40.0, 0.0).on_tap_silent("icon.3")
+    };
+    assert_eq!(spoken(picture), r#"Button """#);
+    let focus = |cx: &Cx| {
+        word(cx, "Film")
+            .on_tap_silent("row")
+            .focusable(swiftly_ui::components::focus_id("row"), None)
+    };
+    assert_eq!(spoken(focus), r#"Button "Film""#);
+    let described = |cx: &Cx| {
+        word(cx, "x")
+            .on_tap("in")
+            .padding(EdgeInsets::all(8.0))
+            .on_tap_silent("out")
+            .a11y(A11yNode::new("", Role::Button, "Maximieren"))
+    };
+    assert_eq!(spoken(described), r#"Button "Maximieren""#);
+    let tile = |cx: &Cx| {
+        let picture = block(40.0, 40.0, Some(CLEAR))
+            .on_tap_silent("tile")
+            .focusable(swiftly_ui::components::focus_id("tile"), None);
+        Node::vstack(
+            Align::Start,
+            Some(4.0),
+            vec![picture, word(cx, "Nordlicht")],
+        )
+        .on_tap("tile")
+    };
+    assert_eq!(spoken(tile), r#"Button "Nordlicht""#);
+}

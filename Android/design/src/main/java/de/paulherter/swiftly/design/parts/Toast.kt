@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -64,6 +65,13 @@ object SwiftlyToastRules {
         if (device == SwiftlyDevice.Tv) return SwiftlyPartsTheme.toastMax.toDouble()
         return minOf(SwiftlyPartsTheme.toastMax.toDouble(), maxOf(SwiftlyPartsTheme.toastMin.toDouble(), text.length / SwiftlyPartsTheme.toastCharsPerSecond.toDouble()))
     }
+
+    /** With a button ("Undo") at least five seconds; [spoken]: TalkBack is on, and the button has to be found by ear. */
+    fun seconds(text: String, device: SwiftlyDevice, hasAction: Boolean, spoken: Boolean = false): Double {
+        val time = seconds(text, device)
+        if (!hasAction) return time
+        return maxOf(time, (if (spoken) SwiftlyPartsTheme.toastMinActionSpoken else SwiftlyPartsTheme.toastMinAction).toDouble())
+    }
 }
 
 /** Where a touch toast floats. */
@@ -97,7 +105,9 @@ fun SwiftlyToast(
             // The toast appears without focus, so TalkBack is told.
             view.announceForAccessibility(text)
             if (currentClose == null) return@LaunchedEffect
-            delay((SwiftlyToastRules.seconds(text, device) * 1000).toLong())
+            val spoken = (view.context.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as? android.view.accessibility.AccessibilityManager)
+                ?.isTouchExplorationEnabled == true
+            delay((SwiftlyToastRules.seconds(text, device, hasAction = action != null, spoken = spoken) * 1000).toLong())
             currentClose?.invoke()
         }
         when (device) {
@@ -112,11 +122,13 @@ fun SwiftlyToast(
 private fun ToastActionButton(action: SwiftlyToastAction?, close: (() -> Unit)?) {
     if (action == null) return
     val source = remember { MutableInteractionSource() }
-    BasicText(
-        action.label,
-        Modifier.swiftlyPressable(source, SwiftlyTokens.State.pressedScale) { action.run(); close?.invoke() },
-        partText(SwiftlyPartsTheme.toastText).copy(color = SwiftlyTokens.Colors.accentSelection.color),
-    )
+    // The button brings a finger's own height, so the capsule does not grow by its padding too.
+    val hit = if (SwiftlyDevice.current == SwiftlyDevice.Desktop) 0f else SwiftlyTokens.Size.controlHeight
+    Box(
+        Modifier.swiftlyPressable(source, SwiftlyTokens.State.pressedScale) { action.run(); close?.invoke() }
+            .defaultMinSize(minWidth = hit.dp, minHeight = hit.dp),
+        contentAlignment = Alignment.Center,
+    ) { BasicText(action.label, Modifier, partText(SwiftlyPartsTheme.toastText).copy(color = SwiftlyTokens.Colors.accentSelection.color)) }
 }
 
 /** Touch: a capsule above the bottom edge that lets every touch through (with a button only the capsule takes touches). */
@@ -132,7 +144,7 @@ private fun ToastFloating(text: String, modifier: Modifier, placement: SwiftlyTo
                     start = SwiftlyPartsTheme.toastSide.dp, end = SwiftlyPartsTheme.toastSide.dp,
                 )
                 .clip(CircleShape).background(SwiftlyTokens.Colors.surfaceControl.color)
-                .padding(horizontal = SwiftlyPartsTheme.toastPadH.dp, vertical = SwiftlyPartsTheme.toastPadV.dp),
+                .padding(horizontal = SwiftlyPartsTheme.toastPadH.dp, vertical = (if (action == null) SwiftlyPartsTheme.toastPadV else 0f).dp),
             horizontalArrangement = Arrangement.spacedBy((SwiftlyPartsTheme.toastGapTV / 2).dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             val style = partText(SwiftlyPartsTheme.toastText).copy(color = SwiftlyTokens.Colors.textPrimary.color, textAlign = TextAlign.Center)

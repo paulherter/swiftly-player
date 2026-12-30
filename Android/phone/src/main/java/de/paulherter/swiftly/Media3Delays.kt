@@ -80,13 +80,42 @@ internal fun ffmpegAudioDecodes(mime: String?): Boolean =
     mime != null && runCatching { androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat(mime) }.getOrDefault(false)
 
 /**
- * The device's decoders, except for a sound FFmpeg decodes while [ffmpegFirst] says so: with none offered Media3 gives that track to
+ * **Sound formats the device's own decoder gave up on.** Kept over a restart until the app or the system is updated ([keep]): then the
+ * device's decoder gets a new chance. Some phones offer a Dolby decoder that breaks on the
+ * first E-AC-3 frames with Atmos; the next title then starts with FFmpeg at once instead of failing first. Atmos (`eac3-joc`) and plain
+ * E-AC-3 count as one: a Matroska file does not say which it is, and Media3 falls back from the one decoder to the other.
+ */
+internal class SoundFailures {
+    private val mimes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private var store: android.content.SharedPreferences? = null
+    private var stamp = ""
+
+    /** Reads what an earlier run learned; [now] names this app and system version, another one forgets it all. */
+    fun keep(prefs: android.content.SharedPreferences, now: String) {
+        store = prefs; stamp = now
+        if (prefs.getString("stamp", null) == now) mimes += prefs.getStringSet("mimes", null).orEmpty()
+        else prefs.edit().clear().apply()
+    }
+
+    private fun key(mime: String) = if (mime == MimeTypes.AUDIO_E_AC3_JOC) MimeTypes.AUDIO_E_AC3 else mime
+    fun note(mime: String?) {
+        if (mime != null && mimes.add(key(mime))) store?.edit()?.putString("stamp", stamp)?.putStringSet("mimes", mimes.toSet())?.apply()
+    }
+    fun knows(mime: String?): Boolean = mime != null && key(mime) in mimes
+}
+
+/** One for films and Live TV alike. */
+internal val deviceSoundFailures = SoundFailures()
+
+/**
+ * The device's decoders, except for a sound FFmpeg decodes while [ffmpegFirst] says so or after the device [failed] on it: with none offered Media3 gives that track to
  * the extension. The capability check runs again on every prepare, so the player is not rebuilt.
  */
 @UnstableApi
 internal fun soundSelector(ffmpegFirst: () -> Boolean, decodes: (String) -> Boolean = ::ffmpegAudioDecodes,
-                           device: MediaCodecSelector = MediaCodecSelector.DEFAULT) = MediaCodecSelector { mime, secure, tunneling ->
-    if (ffmpegFirst() && MimeTypes.isAudio(mime) && decodes(mime)) emptyList() else device.getDecoderInfos(mime, secure, tunneling)
+                           device: MediaCodecSelector = MediaCodecSelector.DEFAULT,
+                           failed: SoundFailures = deviceSoundFailures) = MediaCodecSelector { mime, secure, tunneling ->
+    if (MimeTypes.isAudio(mime) && (ffmpegFirst() || failed.knows(mime)) && decodes(mime)) emptyList() else device.getDecoderInfos(mime, secure, tunneling)
 }
 
 /**

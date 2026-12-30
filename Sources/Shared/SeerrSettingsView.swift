@@ -55,7 +55,7 @@ struct SeerrSettingsView: View {
             PageGround()
             VStack(spacing: 0) {
                 // Title next to the arrow, not below it; see `SettingsView`.
-                ScrollView { content }.scrollIndicators(.hidden)
+                ScrollView { content }.swiftlyNoScrollBars()
             }
             .fadingUnderSubpageHeader(title: String(localized: "Seerr")) { back() }
         }

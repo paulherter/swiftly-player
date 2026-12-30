@@ -46,13 +46,13 @@ class ReadColumnTest {
 
     @Test fun thePhoneKeepsTheWholeWidth() { show(false, Alignment.Start); stands(1200, 0) }
 
-    /** 700 less the two page margins of 28, which the search grid keeps around the card. */
+    /** 700 less the two page margins of 16 (iPad: `SwiftlyTopRow.edge`, Style.swift), which the search grid keeps around the card. */
     @Test fun theSeerrOfflineCardStopsThereToo() {
         var title = ""
         rule.setContent {
             title = translated("Seerr antwortet gerade nicht. Deine Bibliothek läuft normal.")
             CompositionLocalProvider(LocalWide provides true) { Box(Modifier.requiredWidth(1144.dp)) { SeerrOfflineBox {} } }
         }
-        rule.onNodeWithText(title, substring = true).assertWidthIsEqualTo(644.dp)
+        rule.onNodeWithText(title, substring = true).assertWidthIsEqualTo(668.dp)
     }
 }

@@ -65,6 +65,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.design.LocalReduceMotion
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import kotlin.math.PI
 import kotlin.math.cos
@@ -202,7 +203,7 @@ internal fun Modifier.swiftlySkeletonLight(tint: Color): Modifier {
 
 @Composable
 fun SwiftlySkeletonBar(width: Float, height: Float, fill: Color = SwiftlyTokens.Colors.trackQuiet.color, modifier: Modifier = Modifier) {
-    SwiftlySkeleton(modifier.width(width.dp).height(height.dp), SwiftlyTokens.Radius.coverMini, fill)
+    SwiftlySkeleton(modifier.width(width.dp).height(height.dp), SwiftlyCorner.coverMini, fill)
 }
 
 // MARK: Rows and grid
@@ -259,7 +260,7 @@ fun SwiftlySkeletonGrid(
     rowHeight: Float = SwiftlyTokens.Size.guideRow,
     ruler: Float = SwiftlyTokens.Size.guideRuler,
     column: Float = SwiftlyTokens.Size.guideChannelColumn,
-    tileCorner: Float = SwiftlyTokens.Radius.control,
+    tileCorner: Float = SwiftlyCorner.control,
     fill: Color = SwiftlyTokens.Colors.surfaceControl.color,
 ) {
     // Wider and taller than the screen, clipped: it never pushes the page's frame apart.
@@ -346,7 +347,7 @@ private fun SkeletonCardBars(bars: SwiftlySkeletonCardBars, barFill: Color, ligh
         Modifier.swiftlySkeletonLight(light).padding(bars.padding),
         horizontalArrangement = Arrangement.spacedBy(bars.spacing.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(bars.poster.width.dp, bars.poster.height.dp).clip(smoothRoundedShape(SwiftlyTokens.Radius.coverMini.dp)).background(barFill))
+        Box(Modifier.size(bars.poster.width.dp, bars.poster.height.dp).clip(smoothRoundedShape(SwiftlyCorner.coverMini.dp)).background(barFill))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
             bars.lines.forEach { Box(Modifier.size(it.width.dp, it.height.dp).clip(CircleShape).background(barFill)) }
         }

@@ -127,6 +127,39 @@ pub struct MediaSync<M: SystemMedia> {
     position_s: f64,
     /// How long the film is, when known (a relative seek stops at the end).
     duration_s: Option<f64>,
+    /// Presses of the play key that came one way and may still come the other way.
+    once: OncePerPress,
+}
+
+/// The play key of a keyboard can reach the app twice: as a key of the window and through the system's media controls (Windows
+/// does both while the window is in front). The two would take each other back and the press would seem lost.
+#[derive(Debug, Default)]
+struct OncePerPress {
+    /// The way of the presses nobody has seen the double of (all from one way) and when they came (ms).
+    waiting: Vec<(Way, f64)>,
+}
+
+/// How a press of the play key came.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Window,
+    System,
+}
+
+/// So long (ms) the double of a press may take.
+const DOUBLE_MS: f64 = 400.0;
+
+impl OncePerPress {
+    /// Whether this press is a new one, not the double of one that came the other way.
+    fn is_new(&mut self, way: Way, now: f64) -> bool {
+        self.waiting.retain(|(_, at)| now - at < DOUBLE_MS);
+        if let Some(i) = self.waiting.iter().position(|(w, _)| *w != way) {
+            self.waiting.remove(i);
+            return false;
+        }
+        self.waiting.push((way, now));
+        true
+    }
 }
 
 /// What the system shows for the player's phase: `Some(true)` playing, `Some(false)` paused, `None` no card. The end of a
@@ -162,7 +195,13 @@ impl<M: SystemMedia> MediaSync<M> {
             told_next: None,
             position_s: 0.0,
             duration_s: None,
+            once: OncePerPress::default(),
         }
+    }
+
+    /// The play key was pressed in the window; `false` when the system has already told this press.
+    pub fn window_key(&mut self, now: f64) -> bool {
+        self.once.is_new(Way::Window, now)
     }
 
     /// The back end (tests).
@@ -232,17 +271,22 @@ impl<M: SystemMedia> MediaSync<M> {
     }
 
     /// The pressed buttons as player intents (the player only knows a play/pause toggle, so a Play while playing and a
-    /// Pause while paused are dropped).
-    pub fn intents(&mut self) -> Vec<PlayerIntent> {
-        let playing = self
+    /// Pause while paused are dropped). `now` is the clock in ms.
+    pub fn intents(&mut self, now: f64) -> Vec<PlayerIntent> {
+        let mut playing = self
             .shown
             .as_ref()
             .is_some_and(|(_, s)| *s == PlaybackState::Playing);
         let has_next = self.has_next;
         let (from, end) = (self.position_s, self.duration_s);
+        let once = &mut self.once;
         self.media
             .poll_events()
             .into_iter()
+            .filter(|e| {
+                !matches!(e, MediaEvent::Play | MediaEvent::Pause | MediaEvent::Toggle)
+                    || once.is_new(Way::System, now)
+            })
             .filter_map(|e| match e {
                 // The offset the system asked for, not the player's own jump distance.
                 MediaEvent::SeekBy(forward, secs) if secs.is_finite() && secs > 0.0 => {
@@ -250,7 +294,12 @@ impl<M: SystemMedia> MediaSync<M> {
                     let to = end.map_or(to, |d| to.min(d));
                     Some(PlayerIntent::SeekTo(to.max(0.0)))
                 }
-                e => intent_for(e, playing, has_next),
+                e => {
+                    let intent = intent_for(e, playing, has_next);
+                    // Two presses in one go: the second one meets what the first one asked for.
+                    playing ^= matches!(intent, Some(PlayerIntent::TogglePlay));
+                    intent
+                }
             })
             .collect()
     }
@@ -636,13 +685,34 @@ mod tests {
         }
         // Forward 10 s from 100 s; back past the start stops at 0; forward past the end stops at the length.
         assert_eq!(
-            s.intents(),
+            s.intents(0.0),
             vec![
                 PlayerIntent::SeekTo(110.0),
                 PlayerIntent::SeekTo(0.0),
                 PlayerIntent::SeekTo(2600.0)
             ]
         );
+    }
+
+    /// Windows tells one press of the keyboard's play key twice, in either order, also when it is pressed quickly.
+    #[test]
+    fn one_press_of_the_play_key_counts_once() {
+        let mut s = MediaSync::new(MemoryMedia::default());
+        s.update(Some(&now(true, 0.0)), 0.0);
+        assert!(s.window_key(1000.0));
+        s.media.press(MediaEvent::Pause);
+        assert!(s.intents(1010.0).is_empty(), "the double");
+        s.media.press(MediaEvent::Pause);
+        assert_eq!(s.intents(1100.0), vec![PlayerIntent::TogglePlay]);
+        assert!(!s.window_key(1105.0), "the double, the other way round");
+        // One way alone counts every time.
+        assert!(s.window_key(1200.0) && s.window_key(1250.0));
+        assert!(s.window_key(2000.0));
+        s.media.press(MediaEvent::Pause);
+        assert_eq!(s.intents(3000.0), vec![PlayerIntent::TogglePlay]);
+        s.media.press(MediaEvent::Pause);
+        s.media.press(MediaEvent::Play);
+        assert_eq!(s.intents(4000.0).len(), 2, "off and on again");
     }
 
     #[test]
@@ -664,7 +734,7 @@ mod tests {
         }
         // Playing: Play is dropped, Pause toggles; no next episode: Next is dropped; Previous never exists.
         assert_eq!(
-            s.intents(),
+            s.intents(0.0),
             vec![
                 PlayerIntent::TogglePlay,
                 PlayerIntent::TogglePlay,
@@ -673,13 +743,13 @@ mod tests {
                 PlayerIntent::SeekTo(5.0)
             ]
         );
-        assert!(s.intents().is_empty());
+        assert!(s.intents(0.0).is_empty());
         // With a next episode queued the system's Next works.
         let mut with_next = now(true, 0.0);
         with_next.has_next = true;
         s.update(Some(&with_next), 100.0);
         s.media.press(MediaEvent::Next);
-        assert_eq!(s.intents(), vec![PlayerIntent::NextEpisode]);
+        assert_eq!(s.intents(0.0), vec![PlayerIntent::NextEpisode]);
     }
 
     #[test]
@@ -746,7 +816,7 @@ mod tests {
         s.update(Some(&now(true, 1.0)), 0.0);
         s.update(None, 100.0);
         s.media.press(MediaEvent::Stop);
-        assert_eq!(s.intents(), vec![PlayerIntent::Close]);
+        assert_eq!(s.intents(0.0), vec![PlayerIntent::Close]);
     }
 
     #[test]

@@ -457,12 +457,15 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
     val stands = rails != null && error == null && failure == null && !switches
     LaunchedEffect(stands) { app.homeStands.value = stands }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { app.homeStands.value = false } }
+    // The rare support hint stands under "Weiterschauen"; without that row it is the first thing (iOS `HomeView.hintRail`).
+    val hint = app.support.noticeShows && shown.isNotEmpty()
+    val hintRow = if (hint) layout.indexOfFirst { it is HomeRowItem.RailRow && it.rail.id == "weiterschauen" } else -1
     val headKey: Any? = when {
         disrupted -> "gestoert"
         error != null -> "fehler"
         noticeShown -> "server-notice"
         rails == null && !switches -> "platzhalter0"
-        app.support.noticeShows && shown.isNotEmpty() -> "unterstuetzen"
+        hint && hintRow < 0 -> "unterstuetzen"
         e.genreChips && e.startGenres.isNotEmpty() && !switches -> "gattungschips"
         else -> layout.firstOrNull()?.let(::homeRowKey)
     }
@@ -503,8 +506,8 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             if (rails == null && !disrupted && !switches) items(2, key = { "platzhalter$it" }) { i ->
                 RailsPlaceholder(landscape = i == 0, swiftlyItemMotion(fadesIn = false).launchRow(i + 1))
             }
-            // The rare support notice at the very top, only when the package says so (`SupportPrompt`); one tap closes it.
-            if (app.support.noticeShows && shown.isNotEmpty()) item(key = "unterstuetzen") {
+            // Only when the package says so (`SupportPrompt`); one tap closes it.
+            if (hint && hintRow < 0) item(key = "unterstuetzen") {
                 Box(swiftlyItemMotion()) { de.paulherter.swiftly.support.SupportHomeCard(app) }
             }
             // Genres either as chips or as rows, never both; the facade then omits the rows.
@@ -515,8 +518,9 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             // block holds its room (skeleton cards) until Seerr answers, so the rows below never move.
             // "Läuft gerade" is a row of the same list (`live:now`, only while the core's tabs list Live TV): behind Continue watching and
             // Next episode until it is moved on the Startseite page (iOS `HomeView.orderedRows`).
-            items(layout, key = ::homeRowKey) { row ->
+            items(if (hintRow < 0) layout else layout.take(hintRow + 1) + HomeRowItem.Hint + layout.drop(hintRow + 1), key = ::homeRowKey) { row ->
                 when (row) {
+                    HomeRowItem.Hint -> Box(swiftlyItemMotion()) { de.paulherter.swiftly.support.SupportHomeCard(app) }
                     is HomeRowItem.LiveRow -> Box(swiftlyItemMotion().launchRow(layout.indexOf(row) + 1)) {
                         LiveNowRail(liveHome, toLive) { id -> liveHome?.select(id); openPlayerInLiveMode(context) }
                     }
@@ -567,6 +571,7 @@ private fun homeRowKey(row: HomeRowItem): Any = when (row) {
     is HomeRowItem.RailRow -> (row.rail.library?.let { "bib$it" } ?: row.rail.title)
     is HomeRowItem.SeerrRow -> "seerr-${row.part}"
     is HomeRowItem.LiveRow -> "live-jetzt"
+    HomeRowItem.Hint -> "unterstuetzen"
 }
 
 /**

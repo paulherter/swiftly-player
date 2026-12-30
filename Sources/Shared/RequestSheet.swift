@@ -39,7 +39,7 @@ struct RequestSheet: View {
                 }
             }
             .frame(height: min(CGFloat(sheet.rows.count) * SwiftlyTokens.Size.rowPick, SwiftlyPartsTheme.sheetListMax))
-            .scrollIndicators(.hidden)
+            .swiftlyNoScrollBars()
             .swiftlySheetListFade()
         }
 

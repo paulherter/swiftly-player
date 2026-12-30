@@ -810,8 +810,13 @@ fn ask_dialog(
                 Node::rect(color(color::SURFACE_CONTROL), 22.0),
                 Alignment::CENTER,
             )
+            .overlay(
+                crate::forms::focus_line(22.0, v.message.focused),
+                Alignment::CENTER,
+            )
             .key(MESSAGE_KEY)
             .on_tap(Action::from(MESSAGE_KEY))
+            .text_box()
             .a11y(a11y)
             .padding(ins(0.0, CLICK_EDGE, 12.0, CLICK_EDGE));
         sheet.push(field);

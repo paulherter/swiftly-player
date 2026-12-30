@@ -2737,6 +2737,7 @@ fn arrival_stack(
         column
             .key("arrival-skeleton")
             .exit_to(1.0, 0.0)
+            .exit_beneath()
             .opacity(1.0, swiftly_ui::feel::reveal())
     } else {
         column.reveal_as("arrival-cards")
@@ -4209,8 +4210,13 @@ fn reply_row(k: &Kit, b: &AdminBody) -> Node {
             Node::rect(color(color::SURFACE_CONTROL), 22.0),
             Alignment::CENTER,
         )
+        .overlay(
+            crate::forms::focus_line(22.0, b.reply.focused),
+            Alignment::CENTER,
+        )
         .key("reply-field")
         .on_tap(Action::from("reply-field"))
+        .text_box()
         .a11y(swiftly_ui::a11y::A11yNode::new(
             "reply-field",
             swiftly_ui::a11y::Role::TextField,

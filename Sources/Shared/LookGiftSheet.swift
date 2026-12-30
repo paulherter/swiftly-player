@@ -392,16 +392,7 @@ private struct GiftPresentation: ViewModifier {
             .environment(\.looksPreviewing, flow.looksOpen)
             .modifier(GiftSheetPresenter(flow: flow))
             #if os(iOS)
-            .overlay(alignment: .bottom) {
-                if flow.showsPreviewBar {
-                    LookPreviewBar()
-                        // sheet-anim-ok: the bar is no part of the card. It shows only while the card is
-                        // down (the sheet binding below is `presented && !showsPreviewBar`), so nothing
-                        // of the card's content is cut off from its slide-up.
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .animation(Theme.motionReduced ? nil : Theme.reveal, value: flow.showsPreviewBar)
+            .overlay(alignment: .bottom) { LookPreviewBarPlace() }
             #endif
             // A moment after the home page came up, and again when nothing showed then
             // because the player or another sheet was open.
@@ -773,7 +764,7 @@ struct LooksPanel: View {
                     .padding(.top, SwiftlyLookMetric.stripTop)
                     .padding(.bottom, SwiftlyLookMetric.stripBottom)
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
                 .contentMargins(.horizontal, Theme.sheetInset, for: .scrollContent)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, -Theme.sheetInset)

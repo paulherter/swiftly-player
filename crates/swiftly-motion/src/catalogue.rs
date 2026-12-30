@@ -223,9 +223,6 @@ table! {
     SupportDeal, "support deal", Spec::DesignOut(0.42), 0.0, Repeat::Once,
         "SwiftlyMotion.easeOut(0.42)", "SwiftlyDesign/SwiftlyMotion.swift:183",
         "the hint's five icons rising out of the card's edge, and opening further under the pointer";
-    SupportThanks, "support thanks", Spec::DesignOut(0.7), 0.0, Repeat::Once,
-        "SwiftlyMotion.easeOut(0.7)", "SwiftlyDesign/SwiftlyMotion.swift:185",
-        "all icons opening behind the chosen one on the thank-you page";
     SupportTurn, "support turn", Spec::DesignOut(0.24), 0.0, Repeat::Once,
         "SwiftlyMotion.easeOut(0.24)", "SwiftlyDesign/SwiftlyMotion.swift:187",
         "the offer making room for the thank-you page";
@@ -344,15 +341,12 @@ table! {
         "(none: iPhone List move feel; the rows that make room and the released row)", "n/a",
         "a dragged list row settles into its slot, the others make room";
     // Catalyst 1.2.0 (61). Keep the existing IDs stable, including the native Mac's PagesPush.
-    TitleGround, "SwiftlyMacZoom.out", Spec::EaseOut(role::PAGE.response), 0.0, Repeat::Once,
-        ".easeOut(duration: 0.18)", "SwiftlyDesign/Parts/ZoomTransition.swift:961,1094",
-        "the old page fades to the window ground";
-    TitleContent, "SwiftlyMacZoom.fadeIn", Spec::DesignOut(role::PUSH.response), role::PAGE.response, Repeat::Once,
-        "SwiftlyMotion.easeOut(0.3).delay(0.18)", "SwiftlyDesign/Parts/ZoomTransition.swift:962,1174",
-        "the title content appears after the ground, with back and share already in place";
-    TitleClose, "SwiftlyMacZoom.fade", Spec::EaseInOut(role::PUSH.response), 0.0, Repeat::Once,
-        ".easeInOut(duration: 0.3)", "SwiftlyDesign/Parts/ZoomTransition.swift:957,1139",
-        "the title page fades back onto the previous page";
+    TitleContent, "SwiftlyMacZoom.fadeIn", Spec::DesignOut(0.12), 0.0, Repeat::Once,
+        "SwiftlyMotion.easeOut(0.12)", "SwiftlyDesign/Parts/ZoomTransition.swift:960,961",
+        "a title page's content fades in over the ground, with back and share already in place; the page before is gone at once";
+    TitleClose, "SwiftlyMacZoom close", Spec::EaseOut(0.12), 0.0, Repeat::Once,
+        "UIView.animate(withDuration: 0.12, options: .curveEaseOut)", "SwiftlyDesign/Parts/ZoomTransition.swift:960,1064",
+        "the page behind one that closed fades in; the closed one is gone at once";
     // ---- Roles of the design package the old Mac app did not have (`SwiftlyDesign/SwiftlyMotion.swift`) ----
     Menu, "SwiftlyMotion.menu (Mac)", desktop(role::MENU), 0.0, Repeat::Once,
         ".spring(response: 0.16, dampingFraction: 1.0)", "SwiftlyDesign/TokensLook.generated.swift (motion.menu, desktop)",
@@ -641,6 +635,11 @@ mod tests {
             .or_else(|| tween(".easeIn(", (0.42, 0.0, 1.0, 1.0)))
             .or_else(|| tween(".easeOut(", (0.0, 0.0, 0.58, 1.0)))
             .or_else(|| tween(".linear(", (0.0, 0.0, 1.0, 1.0)))
+            // `UIView.animate`: UIKit's names for the same curves.
+            .or_else(|| {
+                text.contains("options: .curveEaseOut")
+                    .then(|| Meaning::Bezier((0.0, 0.0, 0.58, 1.0), num("withDuration: ", text)))
+            })
             .or_else(|| preset(".smooth(", 0.0))
             .or_else(|| preset(".snappy(", 0.15))
             .or_else(|| preset(".bouncy(", 0.3))
@@ -884,15 +883,11 @@ mod tests {
         for (id, spec) in [
             (Id::Reduced, Spec::DesignOut(length("reduced"))),
             (Id::Picture, Spec::DesignOut(length("select"))),
-            (Id::TitleGround, Spec::EaseOut(length("page"))),
-            (Id::TitleContent, Spec::DesignOut(length("push"))),
-            (Id::TitleClose, Spec::EaseInOut(length("push"))),
             (Id::Skeleton, Spec::EaseInOut(duration("skeleton") / 2.0)),
             (Id::Spinner, Spec::Linear(duration("spin"))),
         ] {
             assert_eq!(id.entry().spec, spec, "{id:?}");
         }
-        assert_eq!(Id::TitleContent.entry().delay, length("page"));
         assert_eq!(swift_role(&source, "menu").desktop, Some(0.16));
         assert_eq!(swift_role(&source, "sheet").exit, Some(0.21));
     }

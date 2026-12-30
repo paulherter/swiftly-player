@@ -110,7 +110,7 @@ private struct HostBox<Entries: View>: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
         .frame(width: width - 2 * pad, height: height(pad: pad))
         .padding(pad)
         .swiftlyGlass(.menue, in: shape)

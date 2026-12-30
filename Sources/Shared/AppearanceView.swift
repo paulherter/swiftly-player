@@ -99,7 +99,7 @@ struct PresentationView: View {
                 .modifier(FirstGroupTrim())
                 .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
-        .scrollIndicators(.hidden)
+        .swiftlyNoScrollBars()
     }
 
     // MARK: General
@@ -659,7 +659,7 @@ struct GenreSelectionView: View {
                     .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
                     .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
             }
             .fadingUnderSubpageHeader(title: String(localized: "Genre hinzufügen")) { back() }
         }
@@ -721,7 +721,7 @@ struct LibrarySelectionView: View {
                     .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
                     .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
             }
             .fadingUnderSubpageHeader(title: String(localized: "Reihe hinzufügen")) { back() }
         }

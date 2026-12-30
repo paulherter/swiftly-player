@@ -6,7 +6,7 @@ use accesskit::{
     Action, ActionRequest, Live, Node, NodeId, Rect, Role, TextPosition, TextSelection, Toggled,
     TreeId, TreeInfo, TreeUpdate,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use swiftly_ui::a11y::{A11yNode, Live as UiLive, Role as UiRole};
 
 /// The window node.
@@ -19,6 +19,10 @@ pub struct Built {
     pub update: TreeUpdate,
     /// Centre of every node in window points, by AccessKit id.
     pub centres: HashMap<u64, (f32, f32)>,
+    /// The names of the nodes whose identity another node of the picture already had: a mistake of the page (two views with
+    /// one key), which the tests refuse. Each of them got a number of its own, as a tree with the same child twice ends the
+    /// app of everybody who uses a screen reader.
+    pub doubled: Vec<String>,
 }
 
 fn role(r: UiRole, merged_text: bool) -> Role {
@@ -51,11 +55,16 @@ fn role(r: UiRole, merged_text: bool) -> Role {
     }
 }
 
+/// The number of a node without an identity of its own.
+fn by_place(index: u64) -> NodeId {
+    NodeId(0x8000_0000_0000_0000 | index)
+}
+
 fn node_id(n: &A11yNode, index: u64) -> NodeId {
     // Nodes made by hand (no identity) get a number from their position; real ones keep the layout identity (62 bits)
     // so the id survives rebuilds and the reader keeps its place.
     if n.id == 0 {
-        NodeId(0x8000_0000_0000_0000 | index)
+        by_place(index)
     } else {
         NodeId((n.id & 0x3FFF_FFFF_FFFF_FFFF).max(2))
     }
@@ -67,12 +76,18 @@ struct Builder {
     centres: HashMap<u64, (f32, f32)>,
     focus: Option<NodeId>,
     counter: u64,
+    seen: HashSet<NodeId>,
+    doubled: Vec<String>,
 }
 
 impl Builder {
     fn add(&mut self, n: &A11yNode) -> NodeId {
         self.counter += 1;
-        let id = node_id(n, self.counter);
+        let mut id = node_id(n, self.counter);
+        if !self.seen.insert(id) {
+            self.doubled.push(n.label.clone());
+            id = by_place(self.counter);
+        }
         let is_text_field = matches!(
             n.role,
             UiRole::TextField
@@ -211,6 +226,8 @@ pub fn build(title: &str, nodes: &[A11yNode], scale: f32) -> Built {
         centres: HashMap::new(),
         focus: None,
         counter: 0,
+        seen: HashSet::from([ROOT]),
+        doubled: Vec::new(),
     };
     let kids: Vec<NodeId> = nodes.iter().map(|n| b.add(n)).collect();
     let mut root = Node::new(Role::Window);
@@ -228,6 +245,7 @@ pub fn build(title: &str, nodes: &[A11yNode], scale: f32) -> Built {
             focus,
         },
         centres: b.centres,
+        doubled: b.doubled,
     }
 }
 
@@ -245,5 +263,36 @@ pub fn wanted(req: &ActionRequest) -> Wanted {
     match req.action {
         Action::Click => Wanted::Click(req.target_node.0),
         _ => Wanted::Ignore,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_nodes_with_one_identity_never_reach_the_reader_as_one() {
+        let tile = |x: f32| {
+            let mut n = A11yNode::new("", UiRole::Button, "Film");
+            n.id = 77;
+            n.bounds = Some([x, 0.0, 10.0, 10.0]);
+            n
+        };
+        let mut group = A11yNode::new("", UiRole::Group, "");
+        group.id = 5;
+        group.children = vec![tile(0.0), tile(100.0), tile(200.0)];
+        let built = build("t", &[group], 1.0);
+        assert_eq!(built.doubled, ["Film", "Film"]);
+        let nodes = &built.update.nodes;
+        let ids: HashSet<NodeId> = nodes.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids.len(), nodes.len(), "every node once");
+        for (_, n) in nodes {
+            let kids: HashSet<&NodeId> = n.children().iter().collect();
+            assert_eq!(kids.len(), n.children().len(), "no child twice");
+        }
+        // Each of them still answers where it is.
+        let mut xs: Vec<f32> = built.centres.values().map(|c| c.0).collect();
+        xs.sort_by(f32::total_cmp);
+        assert_eq!(xs, [5.0, 105.0, 205.0]);
     }
 }

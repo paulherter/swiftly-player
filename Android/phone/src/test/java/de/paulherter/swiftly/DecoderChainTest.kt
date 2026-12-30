@@ -62,6 +62,21 @@ class DecoderChainTest {
         assertFalse(pictureRefused(null))
     }
 
+    /** "Erneut versuchen" never repeats the way that just failed, unless the stream itself did not come. */
+    @Test fun aRetryTakesAnotherWay() {
+        fun path(e: PlayerEngine.ErrorKind?, reached: Boolean = true, sound: Boolean = false, possible: Boolean = true, picture: Boolean = false) =
+            retryPath(e, reached, sound, possible, picture)
+        assertEquals(RetryPath.FfmpegSound, path(sound))
+        assertEquals(RetryPath.Device, path(sound, sound = true))
+        assertEquals(RetryPath.FfmpegSound, path(null))
+        assertEquals(RetryPath.SoftwarePicture, path(null, sound = true))
+        assertEquals(RetryPath.SoftwarePicture, path(null, possible = false))
+        assertEquals(RetryPath.Device, path(null, sound = true, picture = true))
+        assertEquals(RetryPath.SoftwarePicture, path(picture))
+        assertEquals(RetryPath.Same, path(null, reached = false))
+        assertEquals(RetryPath.Same, path(PlayerEngine.ErrorKind("ERROR_CODE_IO_NETWORK_CONNECTION_FAILED", soundOutput = false, decoder = false)))
+    }
+
     /** "Erneut versuchen" that is refused at once still shows the loader first. */
     @Test fun aRetryRefusedAtOnceShowsTheLoaderFirst() {
         assertEquals(RETRY_LOADER_MS - 60, retryLoaderLeft(1_000, 1_060))

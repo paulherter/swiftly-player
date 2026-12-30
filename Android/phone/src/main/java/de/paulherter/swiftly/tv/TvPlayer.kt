@@ -140,6 +140,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.offset
 import de.paulherter.swiftly.shared.motionReduced
+import androidx.compose.runtime.rememberUpdatedState
+import de.paulherter.swiftly.design.parts.swiftlyCuttable
+import de.paulherter.swiftly.design.parts.swiftlyGap
 
 /**
  * Player screen for TV; mirrors tvOS `PlayerScreen` and `PlayerEbenen`.
@@ -273,16 +276,6 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
 
     fun showItem() { visible = true; touched++ }
 
-    // **Play/pause toggles against the intended state**, not VLC's report (mirrors tvOS `Switchgear`).
-    // The report arrives only after the command; pressing twice quickly would toggle against the old
-    // state and lose the second press. VLC's report becomes the intended state one second after the
-    // last command; then it is something VLC did on its own (end, sleep timer).
-    val wanted = remember { booleanArrayOf(false) }
-    val lastCommanded = remember { longArrayOf(0L) }
-    LaunchedEffect(mediaWork.running) {
-        if (SystemClock.elapsedRealtime() - lastCommanded[0] > 1000) wanted[0] = mediaWork.running
-    }
-
     // Seeking: collect, then jump **once** (mirrors tvOS `PlayerScreen.jump`).
     var seekTarget by remember { mutableStateOf<Double?>(null) }
     val lastStep = remember { longArrayOf(0L) }
@@ -311,8 +304,6 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         // On the page "Verbindung unterbrochen" (F-654) Play is its lit button, in a group too, as `PlayItem.toggle` on the phone.
         // Pause only keeps the film still: no controls and no focus on the bar, or no button answers the remote any more.
         if (mediaWork.midFailed) {
-            wanted[0] = should
-            lastCommanded[0] = SystemClock.elapsedRealtime()
             AppLog.writeOut("[Taste] $source: ${if (should) "erneut versuchen" else "bleibt angehalten"}")
             if (should) { runCatching { remoteHandset.requestFocus() }; mediaWork.midAgain() } else mediaWork.halt()
             return
@@ -327,8 +318,6 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             barTake()
             return
         }
-        wanted[0] = should
-        lastCommanded[0] = SystemClock.elapsedRealtime()
         // Pause/resume means "here", not "there": a pending target is discarded.
         markDiscard()
         // Resuming after a long pause steps back a little (`PauseJumpBack`, via `resume`).
@@ -340,13 +329,14 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     // Back from Home: paused, the controls up, the focus on the bar unless something open holds it.
     LaunchedEffect(returns.intValue) {
         if (returns.intValue == 0 || mediaWork.midFailed) return@LaunchedEffect
-        wanted[0] = mediaWork.running
         showItem()
         barTake()
     }
     // Another episode runs now (button, key, list): the controls name it, the focus stands on the bar. From the card they stay away.
     LaunchedEffect(mediaWork.switchedCount) { if (mediaWork.switchedCount > 0) { showItem(); barTake() } }
-    fun toggle(source: String) { lifecycle.userChose(); runSet(if (mediaWork.midFailed) true else if (mediaWork.inGroup) !mediaWork.running else !wanted[0], source) }
+    // **Play/pause toggles against what the engine is asked to do**, not against its report ([PlayItem.playsOn]): a report comes after the
+    // command and stays out while the stream buffers, and a remembered wish goes stale when something else pauses. Both cost a press.
+    fun toggle(source: String) { lifecycle.userChose(); runSet(if (mediaWork.midFailed) true else if (mediaWork.inGroup) !mediaWork.running else !mediaWork.playsOn, source) }
 
     // **Holding left/right** (mirrors tvOS `holdBegins`): the key repeat starts after about half a second;
     // from then on the film pauses and the marker runs, 10, then 30, then 90 s per second (a step faster
@@ -367,7 +357,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             holding[0] = true
             holdTimes[0] = now; holdTimes[1] = now
             collector?.cancel()
-            holdRan[0] = !mediaWork.inGroup && wanted[0]
+            holdRan[0] = !mediaWork.inGroup && mediaWork.playsOn
             if (holdRan[0]) runSet(false, "Halten")
             seekTarget = base
             AppLog.writeOut("[Spulen] Halten ${if (direction < 0) "links" else "rechts"}")
@@ -385,7 +375,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         val target = seekTarget
         markDiscard()
         if (jump && target != null) mediaWork.vault(target)
-        if (holdRan[0]) { holdRan[0] = false; wanted[0] = true; lastCommanded[0] = SystemClock.elapsedRealtime(); if (jump) mediaWork.playOn() else mediaWork.resume() }
+        if (holdRan[0]) { holdRan[0] = false; if (jump) mediaWork.playOn() else mediaWork.resume() }
         showItem()
     }
 
@@ -631,21 +621,32 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         return true
     }
 
-    // **Play/pause applies everywhere in the player** (`onPlayPauseCommand`), also on a button or in a
-    // layer. Held keys do not repeat.
+    // **Play/pause applies everywhere in the player** (`onPlayPauseCommand`), also on a button, in a layer, and while nothing holds the
+    // focus: the activity hands the key over before the focus is asked ([TvPlayKeys]). Held keys do not repeat.
+    fun playKey(n: android.view.KeyEvent): Boolean {
+        mediaWork.present()
+        if (n.action != android.view.KeyEvent.ACTION_DOWN || n.repeatCount > 0) return true
+        when (n.keyCode) {
+            android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> runSet(true, "Abspieltaste")
+            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> runSet(false, "Pausetaste")
+            else -> toggle("Wiedergabetaste")
+        }
+        return true
+    }
+    val playKeyNow by rememberUpdatedState<(android.view.KeyEvent) -> Boolean> { playKey(it) }
+    DisposableEffect(Unit) {
+        val taker: (android.view.KeyEvent) -> Boolean = { playKeyNow(it) }
+        TvPlayKeys.taker = taker
+        onDispose { if (TvPlayKeys.taker === taker) TvPlayKeys.taker = null }
+    }
+
+    // The other keys that count whatever has the focus.
     fun playbackKey(e: KeyEvent): Boolean {
         mediaWork.present() // any key: someone is there, the core's chain of automatic episodes starts again
         val k = e.key
         if (e.type == KeyEventType.KeyUp && (k == Key.DirectionCenter || k == Key.Enter || k == Key.NumPadEnter || k == Key.Spacebar) && okUp()) return true
         if (holding[0] && e.type == KeyEventType.KeyUp && (k == Key.DirectionLeft || k == Key.DirectionRight)) { holdEnd(jump = true); return true }
-        if (k != Key.MediaPlayPause && k != Key.MediaPlay && k != Key.MediaPause) return false
-        if (e.type != KeyEventType.KeyDown || e.nativeKeyEvent.repeatCount > 0) return true
-        when (k) {
-            Key.MediaPlay -> runSet(true, "Abspieltaste")
-            Key.MediaPause -> runSet(false, "Pausetaste")
-            else -> toggle("Wiedergabetaste")
-        }
-        return true
+        return false
     }
 
     CompositionLocalProvider(LocalWithinPanel provides true) {
@@ -716,7 +717,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = de.paulherter.swiftly.design.parts.SwiftlyVeilCurve.veil(coverage) }.background(PlayerScrim))
         }
         // **The captions above the gradient, below the controls** (r12-r8): inside the video frame they lay under it and came out grey.
-        de.paulherter.swiftly.CaptionHost(mediaWork.player, captionArea)
+        de.paulherter.swiftly.CaptionHost(mediaWork.player, captionArea, shown = mediaWork.imageFree || mediaWork.cardsSwitch != null)
         // Title and episode line together, in px (0 until they stood once); the tech badge starts below them.
         var titleHeight by remember { mutableIntStateOf(0) }
         if (itemWitnessPresent) {
@@ -917,6 +918,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                 lastKind[0] = k
                 if (k == de.paulherter.swiftly.MenuKind.Folgen) { layersOutput[0] = false; seasonChosen = null }
                 menuSession.tracksArrived = { mediaWork.player.tracksArrived }
+                menuSession.pictureShown = { mediaWork.player.picturesShown }
                 menuSession.audioSelected = mediaWork.audioSelectedId(); menuSession.subtitleSelected = mediaWork.player.spuTrack
             } else if (!menuSession.isOpen) {
                 // **Closing a menu returns focus to the capsule button that opened it**, never to the timeline.
@@ -1164,6 +1166,7 @@ private fun TvTimeBar(app: SwiftlyApplication, position: () -> Double, duration:
             val elevated = TvPlayerRules.pieceRaised(seeks, focused) { app.rk.chapterPiece(target.toDouble(), duration, width.value.toDouble(), ChapterMass.minWidth).toInt() }
             val lighter = if (focused || seeks) SwiftlyTokens.Colors.trackQuiet.color else Color.Transparent
             val fromState = width * minOf(state, target)
+            Box(Modifier.fillMaxSize().swiftlyCuttable(), contentAlignment = Alignment.CenterStart) {
             bar.pieces.forEachIndexed { i, piece ->
                 key(i) {
                     val stripe by animateDpAsState(if (i == elevated) 7.dp else 5.dp, tvTween(TV_SELECT_MS), label = "balken")
@@ -1177,12 +1180,12 @@ private fun TvTimeBar(app: SwiftlyApplication, position: () -> Double, duration:
                     }
                 }
             }
-            // **Section boundaries as notches** (tvOS `sectionLimits`): where the intro ends and the outro begins. Dark, so
-            // they show on the light track and the white bar alike; none right at an edge, it would read as fraying.
+            // **Section boundaries as gaps** (tvOS `sectionLimits`): where the intro ends and the outro begins. Cut through track, bar and
+            // stretch, as wide as between two chapters, so the film shows in them; none right at an edge, it would read as fraying.
             if (duration > 0) marks.map { it / duration }.filter { it > 0.01 && it < 0.99 }.forEach { spot ->
-                val notch = (de.paulherter.swiftly.design.parts.SwiftlyProgressTheme.notchWidth * de.paulherter.swiftly.design.SwiftlyTokens.TV.factor).dp
-                Box(Modifier.offset(x = width * spot.toFloat() - notch / 2).width(notch).height(9.dp)
-                    .background(de.paulherter.swiftly.design.SwiftlyTokens.Colors.surfaceBase.color))
+                val gap = ChapterMass.gap.dp
+                Box(Modifier.offset(x = width * spot.toFloat() - gap / 2).width(gap).height(9.dp).swiftlyGap())
+            }
             }
             Box(Modifier.offset(x = width * target - 9.dp).size(18.dp)
                     .graphicsLayer { scaleX = handleScale; scaleY = handleScale; alpha = handleCoverage }

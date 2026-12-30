@@ -351,7 +351,7 @@ struct SearchView: View {
                         }
                     }
                 }
-                .scrollIndicators(.hidden)
+                .swiftlyNoScrollBars()
                 // When scrolling through results the keyboard closes, as in the forms (`RootView`).
                 .scrollDismissesKeyboard(.interactively)
                 // Tapping into the void closes the keyboard - otherwise you could not

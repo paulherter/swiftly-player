@@ -182,7 +182,7 @@ fun MainScreen(app: SwiftlyApplication) {
     // "Support Swiftly": the thanks sheet leads to the icon picker through this; the ask and the
     // thanks appear when due (`SupportPromptWatcher`).
     androidx.compose.runtime.SideEffect { app.support.openPage = open }
-    de.paulherter.swiftly.share.Share.LinkWatcher(open)
+    de.paulherter.swiftly.share.Share.LinkWatcher(app, open)
     if (!app.isTv) {
         androidx.compose.runtime.SideEffect {
             app.looks.goHomeAction = { home() }
@@ -227,6 +227,8 @@ fun MainScreen(app: SwiftlyApplication) {
             "selection-sheet" -> { kotlinx.coroutines.delay(1500)
                 app.sheet.value = SheetRequest(translated("Sortieren"), Choices.sortings, "name") {} }
             "player" -> { kotlinx.coroutines.delay(1500); app.play.value = PlayRequest(want.itemId, null) }
+            "support" -> { kotlinx.coroutines.delay(1500); de.paulherter.swiftly.support.supportSheetShow(app) }
+            "support-hint" -> app.support.noticeOpen.value = true
         }
     }
 
@@ -273,9 +275,12 @@ fun MainScreen(app: SwiftlyApplication) {
         if (wide) PadSidebar(app, section, away = placeOpen, marked = sidebarMark?.takeIf { it.section == section }?.id, liveOn = liveOn, select = select, open = openBookmark,
             modifier = Modifier.onSizeChanged { sidebarPx = it.width })
         Box(Modifier.weight(1f).fillMaxHeight().background(Theme.reason)) {
-            PageStack(stack, takesBack = !placeOpen) { page ->
-                if (page.target == null) InitialPage(app, section, open, select, libraryJump, liveOn)
-                else StackSubpage(app, stack, page, open)
+            // Every page beside the sidebar carries the window's top row, the pushed ones too.
+            CompositionLocalProvider(LocalPushedTop provides if (wide) PushedTop(app, { select(Region.Search) }, open) else null) {
+                PageStack(stack, takesBack = !placeOpen) { page ->
+                    if (page.target == null) InitialPage(app, section, open, select, libraryJump, liveOn)
+                    else StackSubpage(app, stack, page, open)
+                }
             }
             // Sheets from below cover the whole window, the sidebar included: their box reaches left over it.
             val overSidebar = if (!wide) Modifier.fillMaxSize() else Modifier.fillMaxSize().layout { measurable, constraints ->
@@ -308,7 +313,8 @@ fun MainScreen(app: SwiftlyApplication) {
             // While the player runs, the sheet belongs to it. The one host of every card from below (filter, more, download, request,
             // season): on a tablet it is the area beside the sidebar, so the card is capped, centred there and only that area dims
             // (iOS `SheetModifier`: a host next to a sidebar keeps its card in its own area, `SheetWindowGap.side` is zero).
-            if (play == null) SheetStatus(app)
+            // Over the profile, which covers the sidebar, the card belongs to the whole window and dims all of it.
+            if (play == null) Box(if (placeOpen || cover.shows) overSidebar else Modifier.fillMaxSize()) { SheetStatus(app) }
             // Try-on bar while a look is only previewed and no sheet is open.
             if (play == null && app.looks.previewing.value && app.sheet.value == null) de.paulherter.swiftly.support.LookPreviewBar(app,
                 Modifier.align(Alignment.BottomCenter).padding(bottom = (if (top.isEmpty()) barRoom else 0.dp) + 12.dp))

@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import de.paulherter.swiftly.design.LocalReduceMotion
+import de.paulherter.swiftly.design.SwiftlyCorner
 import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.design.TypeToken
 import de.paulherter.swiftly.design.TypeWeight
@@ -328,7 +329,7 @@ object SwiftlyLookCard {
         colors: SwiftlyLookColors, onClick: () -> Unit, modifier: Modifier = Modifier, decoration: (@Composable () -> Unit)? = null,
     ) {
         SwiftlyTextScales(true) {
-            val shape = smoothRoundedShape(SwiftlyTokens.Radius.area.dp)
+            val shape = smoothRoundedShape(SwiftlyCorner.area.dp)
             Box(
                 modifier.fillMaxWidth().clip(shape).background(colors.surface)
                     .semantics(mergeDescendants = true) { contentDescription = accessibility }

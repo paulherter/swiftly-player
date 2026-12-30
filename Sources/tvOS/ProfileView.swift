@@ -337,15 +337,16 @@ struct ProfileView: View {
                         VStack(alignment: .leading, spacing: TVSpec.groupGap) {
                             SettingGroup { accountCard }
                             // The iPad's card under the account: "Swiftly unterstützen".
-                            SettingGroup { supportCard }
-                            #if SWIFTLY_SHARE
-                            // Only for someone who bought a plan: tips connect nothing, family sharing neither.
-                            if SupportModel.shared.connectsDevices {
-                                SettingGroup {
+                            SettingGroup {
+                                supportCard
+                                #if SWIFTLY_SHARE
+                                // Under "Dein Look" in the same card: both are what the support gives. Only for someone who
+                                // bought a plan: tips connect nothing, family sharing neither.
+                                if SupportModel.shared.connectsDevices {
                                     SwiftlyRow(.navigation, symbol: "laptopcomputer", title: Text(verbatim: ShareWords.devices)) { devicesOpen = true }
                                 }
+                                #endif
                             }
-                            #endif
                             // The iPad's "Funktionen": the switches that turn an area on (`ProfileGroups.features`).
                             if model.liveTvOffered || model.remoteServer != nil || requestsOffered {
                                 SettingGroup(title: "Funktionen") {

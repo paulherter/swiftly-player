@@ -65,8 +65,17 @@ class Support(private val app: SwiftlyApplication) {
     /** Whether "Support Swiftly" may show at all. False on a Play build without Play (no link then). */
     val available: Boolean get() = channel.available.value
 
-    /** The title of the entry in a build that sells nothing; null where the store sells. Such a build never asks for support. */
-    val keyEntry: String? get() = channel.keyEntry?.let { translated(it) }
+    /** Whether the store of this build sells. */
+    val sells: Boolean get() = available && channel.keyEntry == null
+
+    /** Nothing is sold here, and a code for the phone with the purchase is the way: such a build shows the rows of the others. */
+    val byCode: Boolean get() = channel.keyEntry != null && de.paulherter.swiftly.share.Share.BUILT
+
+    /** The one entry of a build that sells nothing and knows no codes; null everywhere else. Such a build never asks for support. */
+    val keyEntry: String? get() = if (byCode) null else keyWord
+
+    /** The plain name of the field in a build that sells nothing; null where the store sells. */
+    val keyWord: String? get() = channel.keyEntry?.let { translated(it) }
 
     /** The word on every button that leads from a locked look to the way of unlocking it. */
     val joinTitle: String get() = keyEntry ?: translated("Unterstützer werden")
@@ -93,11 +102,8 @@ class Support(private val app: SwiftlyApplication) {
         }.onFailure { log("start: $it") }
         de.paulherter.swiftly.share.Share.start(app)
         channel.connect()
+        PassedOn.write(app)
     }
-
-    /** Whether the profile's welcome sheet may show now (the core's rule: from the 10th start, once). */
-    fun profileIntroDue(shown: Boolean): Boolean =
-        channel.keyEntry == null && runCatching { KernRules.supportProfileIntroDue(record(LAUNCHES), usedBeforeThisLaunch, isSupporter, shown) }.getOrDefault(false)
 
     /** Store counted watch time; `force` at the end of playback. Cheap when nothing is due. */
     fun watchSave(force: Boolean) {
@@ -114,7 +120,7 @@ class Support(private val app: SwiftlyApplication) {
         SupportDecision(o.getBoolean("showsHeart") && asks, o.getBoolean("showsCard") && asks)
     }.getOrDefault(SupportDecision(false, false))
 
-    /** The rare notice at the top of Home is showing (set once the package says it is due; closed with its cross). */
+    /** The rare hint on Home is showing (set once the package says it is due; closed with its cross). */
     val noticeOpen = androidx.compose.runtime.mutableStateOf(false)
 
     /** Home shows the notice: it is open, and nobody became a supporter meanwhile. */
@@ -128,14 +134,15 @@ class Support(private val app: SwiftlyApplication) {
 
     /**
      * A purchase or key was confirmed. `fresh`: it just happened here, so say thanks; a restore at
-     * start does not.
+     * start does not. `end`: when the plan runs out (Unix seconds), if the store or the key names it.
      */
-    fun becameSupporter(status: String, fresh: Boolean, plan: String = "") {
+    fun becameSupporter(status: String, fresh: Boolean, plan: String = "", end: Long? = null) {
         if (plan.isNotEmpty() && app.store.rememberValue(PLAN) != plan) app.store.remember(PLAN, plan)
         // A restore at every start must not rewrite the record (and its date) each time.
-        if (!fresh && isSupporter) return
+        if (!fresh && isSupporter) { PassedOn.write(app, confirmed = true, end = end); return }
         store(STATUS, status)
         source.value = KernRules.supportSource(record(STATUS))
+        PassedOn.write(app, confirmed = true, end = end)
         if (fresh) thanksDue.value = true
     }
 
@@ -146,6 +153,7 @@ class Support(private val app: SwiftlyApplication) {
         app.store.remember(PLAN, "")
         source.value = ""
         changed.intValue += 1
+        PassedOn.write(app)
     }
 
     /** A key-based status ended (expired or refunded; direct build). Only that status is withdrawn, never a store's. */
@@ -155,6 +163,7 @@ class Support(private val app: SwiftlyApplication) {
         app.store.remember(PLAN, "")
         source.value = ""
         changed.intValue += 1
+        PassedOn.write(app)
     }
 
     /** Title of a tip in the current language (the package gives the German key, the catalog the rest). */
@@ -181,7 +190,7 @@ data class SupportTipInfo(val productId: String, val titleKey: String, val emoji
 /** A tip as the store sells it. `owned`: bought before; Play keeps it (acknowledged, never consumed). */
 data class TipOffer(val productId: String, val price: String, val owned: Boolean)
 
-/** A plan as the store sells it: `plan` is "monthly" or "lifetime". */
+/** A plan as the store sells it: `plan` is "monthly", "yearly" or "lifetime". */
 data class PlanOffer(val productId: String, val plan: String, val price: String)
 
 /** A plan bought in the store as the store signs it: the proof of a purchase. */
@@ -204,7 +213,7 @@ interface SupportChannel {
     val keyEntry: String? get() = null
     /** Priced tips, smallest first; empty in the direct build. */
     val offers: State<List<TipOffer>>
-    /** The monthly and lifetime plans with prices; empty in the direct build. */
+    /** The plans with prices, the month first; empty in the direct build. */
     val plans: State<List<PlanOffer>>
     /** The plans this store account owns right now, the best one first; tips do not count. Empty in the direct build. */
     val planPurchases: List<StorePurchase> get() = emptyList()

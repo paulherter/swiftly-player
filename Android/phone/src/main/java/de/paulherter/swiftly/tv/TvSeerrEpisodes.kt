@@ -41,9 +41,9 @@ fun TvSeerrEpisodesHeading(episodes: SeerrEpisodeSeasons, pick: (Long) -> Unit, 
 @Composable
 fun TvSeerrEpisodeRow(e: SeerrEpisodeInfo, modifier: Modifier = Modifier) {
     FocusArea(modifier.padding(horizontal = TvTheme.edgePage - 8.dp).fillMaxWidth(), magnifier = 1f, perform = {}) { focus ->
-        Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(tvRowSurface(focus)).padding(8.dp),
+        Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.cornerBox)).background(tvRowSurface(focus)).padding(8.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Box(Modifier.size(160.dp, 90.dp).clip(smoothRoundedShape(TvTheme.cornerTile)).background(Theme.area)) {
+            Box(Modifier.size(160.dp, 90.dp).clip(smoothRoundedShape(TvTheme.cornerCover)).background(Theme.area)) {
                 e.still?.let { ServerPicture(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
             }
             Column(Modifier.widthIn(max = 550.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

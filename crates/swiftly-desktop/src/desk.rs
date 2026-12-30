@@ -522,6 +522,11 @@ impl TopRow {
         self.ui.frame_of(swiftly_ui::field::CONTENT_KEY)
     }
 
+    /// What of a text field lies at `(x, y)`.
+    pub(crate) fn text_hit(&self, x: f32, y: f32) -> swiftly_ui::field::TextHit {
+        self.ui.text_hit(x, y)
+    }
+
     pub(crate) fn focus_field(&mut self, x: f32, y: f32, now: f64) {
         if let Some([left, top, w, h]) = self.ui.frame_of("field.clear")
             && (left..left + w).contains(&x)
@@ -574,6 +579,7 @@ impl TopRow {
                         ..swiftly_layout::FlexFrame::default()
                     })
                     .on_tap(Action::from("field.focus"))
+                    .text_box()
                     .a11y(p.accessibility.clone())
                     .key("top.search");
                 let letter = || {
@@ -614,6 +620,9 @@ impl TopRow {
                         swiftly_ui::a11y::Role::Button,
                         swiftly_l10n::tr("Profil"),
                     ))
+                    // The row's owner answers the click by its place (`hit`); the action here is what tells a screen reader
+                    // that the picture can be pressed. No press look of its own.
+                    .on_tap_silent(Action::from("top.profile"))
                     .hover_grow()
                     .frame(Some(TOP_FIELD_H), Some(TOP_FIELD_H), Alignment::CENTER)
                     .key("top.profile");
@@ -1294,6 +1303,10 @@ pub const SEARCH_TOP: f32 = 100.0;
 pub fn render_factor() -> f32 {
     BASE_FACTOR * ui_factor()
 }
+
+/// Text is fitted to whole pixels in height below this scale: a monitor under 125 %, where the pages draw at 0.88 pixels per
+/// point. A little less than 125 % itself, so that one is drawn as every larger scale is.
+pub const CRISP_TEXT_BELOW: f32 = 1.25 * BASE_FACTOR - 0.01;
 
 /// Sets [`ui_factor`] (the settings choice, and the stored value when the settings open).
 pub fn set_ui_percent(percent: i64) {

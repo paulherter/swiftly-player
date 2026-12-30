@@ -39,7 +39,7 @@ struct SettingsView: View {
                 // both in one line, the same one that the watchlist and downloaded series
                 // already use.
                 ScrollView { content.modifier(FirstGroupTrim()) }
-                    .scrollIndicators(.hidden)
+                    .swiftlyNoScrollBars()
             }
             .fadingUnderSubpageHeader(title: page == .downloads ? String(localized: "Downloads")
                                                                                             : String(localized: "Server und Abgleich")) { back() }

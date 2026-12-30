@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// **The Winter snow field** (Rust-Pool/abn9-schnee-belege/REZEPT.md): where every flake stands at a moment, from the
+/// **The Winter snow field**: where every flake stands at a moment, from the
 /// recipe and a seeded hash. Nothing is stepped or stored, so the same moment always draws the same picture. The same
 /// steps as `Werkzeuge/gen-snow-recipe.py` (its probe values are the test), `swiftly_design::snow_field` (Rust) and
 /// `WinterSnowField` (Kotlin). The Apple app draws the moving snow with Core Animation emitters made from the same

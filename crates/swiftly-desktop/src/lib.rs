@@ -170,6 +170,7 @@ pub mod testdir;
 pub mod tile_menu;
 pub mod title_data;
 mod title_fade;
+mod title_logo;
 pub mod title_target;
 pub mod together;
 pub mod together_socket;

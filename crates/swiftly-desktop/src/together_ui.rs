@@ -946,6 +946,12 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
                         ),
                         Alignment::CENTER,
                     )
+                    .overlay(
+                        crate::forms::focus_line(touch::SIZE_CONTROL_HEIGHT / 2.0, p.field.focused),
+                        Alignment::CENTER,
+                    )
+                    .on_tap(Action::from("tg:field"))
+                    .text_box()
                     .a11y(swiftly_ui::a11y::A11yNode::new(
                         "tg:field",
                         swiftly_ui::a11y::Role::TextField,
@@ -1491,6 +1497,11 @@ impl TogetherUi {
     /// The keyboard rectangle of the name field for the input method: the field's origin.
     pub fn field_origin(&self) -> Option<[f32; 4]> {
         self.ui.frame_of(swiftly_ui::field::CONTENT_KEY)
+    }
+
+    /// What of a text field lies at `(x, y)`.
+    pub(crate) fn text_hit(&self, x: f32, y: f32) -> swiftly_ui::field::TextHit {
+        self.ui.text_hit(x, y)
     }
 
     /// The frame `[x, y, w, h]` of a keyed node (tests, the input method).
