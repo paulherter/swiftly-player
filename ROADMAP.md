@@ -99,20 +99,21 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-164 | bug | released | 1.2.0 | Mac | The title bar covers the picture in full screen | Esc now closes sheets and pages too. | the team |
 | SP-026 | bug | released | 1.2.0 | iPhone, iPad, Mac, Apple TV, Windows, Linux | Times, durations and ratings ignore the app language |  | kadn., rocoooking |
 | SP-200 | bug | released | 1.2.0 | iPhone, iPad, Mac, Apple TV | Numbers and words don’t fit together in some languages | Like “1 episodes”. The Mac menu bar is translated too. | the team |
-| SP-009 | bug | released | 1.2.0 | Apple TV | Sound from another app starts again after an episode ends | Tell us whether it’s gone for you. | mwansing |
 | SP-173 | bug | released | 1.2.0 | iPhone, iPad, Mac, Apple TV | Watch Together stops after a few seconds on Jellyfin 12.4 | Tell us whether it’s gone for you. | privateloris |
 | SP-174 | bug | released | 1.2.0 | Apple TV | Left and right don’t seek on the first Siri Remote | If you have this remote, tell us whether it works again. | andrey-lysikov |
 | SP-176 | bug | released | 1.2.0 | iPhone, iPad, Mac, Apple TV | The Live TV guide stays empty further down the list |  | 2i60p |
 | SP-177 | bug | released | 1.2.0 | Apple TV | Title logos are missing on Home | Tell us whether they show for you now. | 2i60p |
 | SP-179 | bug | released | 1.2.0 | Apple TV | The time bar moves when you pause and play | Tell us whether it’s gone for you. | 2i60p |
+| SP-180 | bug | released | 1.2.0 | Apple TV | The preview picture jumps while you seek |  | 2i60p |
 | SP-185 | bug | released | 1.2.0 | Apple TV | The fast-scroll sign covers the letters at the side | Tell us whether it’s gone for you. | andrey-lysikov |
 | SP-105 | bug | released | 1.2.0 | iPhone, iPad | Downloaded titles show no length and can’t be seeked |  | @malte9799 |
 | SP-100 | bug | released | 1.2.0 | Windows | The Header value field can’t be clicked when adding a server |  | @taagada |
 | SP-208 | bug | released | 1.2.0 | Windows, Linux | Titles don’t open when the app is in Russian |  | the team |
 | SP-211 | bug | released | 1.2.0 | Windows, Linux | Signing in with Plex doesn’t work |  | the team |
 | SP-222 | bug | released | 1.2.0 | Windows, Linux | A double-click doesn’t select the word in a text field |  | ponchofreedo |
+| SP-217 | bug | released | 1.2.0 | Mac | The mouse pointer stays over the picture |  | 2i60p |
 | SP-218 | bug | released | 1.2.0 | iPhone, iPad, Apple TV | Genre rows are missing on Home when many rows are on |  | 2i60p |
-| SP-220 | bug | released | 1.2.0 | Mac | The display goes to sleep while a video plays | Not confirmed on battery yet. | __veyro__ |
+| SP-220 | bug | released | 1.2.0 | Mac | The display goes to sleep while a video plays | Tell us whether it’s gone for you. | __veyro__ |
 | SP-205 | bug | released | 1.2.0 | Apple TV | Fast presses left and right get lost | Now every press seeks, and they add up. | the team |
 | SP-236 | bug | released | 1.2.0 | iPhone, iPad, Mac, Apple TV | Custom headers from the sign-in are gone after a restart | If yours are missing, add them once more under Server and sync, Advanced. | the team |
 | SP-237 | bug | released | 1.2.0 | iPhone, iPad, Mac, Apple TV | Signing in to one account again takes away its Seerr access |  | the team |
@@ -120,12 +121,11 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-198 | bug | released | 1.2.0 | iPad | The description runs into the remaining time in the episode list |  | the team |
 | SP-006 | bug | released | 1.2.0 | iPhone, iPad, Mac, Apple TV | Subtitles flicker when one follows another |  | the team |
 | SP-106 | bug | released | 1.2.0 | iPad, Mac | Subtitles ignore the style you picked |  | 2i60p |
-| SP-027 | bug | released | 1.2.0 | iPhone, iPad, Mac, Apple TV | “End time in the player” isn’t the same on all your devices |  | kadn. |
 | SP-012 | bug | released | 1.2.0 | iPhone, iPad, Mac | AirPlay and other devices take up to a minute to show |  | the team |
 | SP-104 | bug | released | 1.2.0 | iPhone, iPad, Mac, Apple TV | Picking an audio or subtitle track plays the wrong one | Happened with subtitle files next to the video. | @udondan |
 | SP-101 | bug | released | 1.2.0 | Apple TV | Posters are missing under Similar and in collections |  | @andrey-lysikov |
 | SP-098 | bug | released | 1.2.0 | Windows | The screen turns off while a video plays |  | @MukaanDE |
-| SP-031 | bug | released | 1.2.0 | Windows | The taskbar and a thin border show in full screen |  | @sml345 |
+| SP-031 | bug | released | 1.2.0 | Windows | The taskbar and a thin border show in full screen | A thin line can still show at the top. That comes in 1.2.1. | @sml345 |
 | SP-065 | bug | released | 1.2.0 | iPhone, iPad, Mac, Apple TV, Windows, Linux | A movie collection opens empty |  | @sml345, speedy7437 |
 | SP-067 | bug | released | 1.2.0 | Mac | Wrong titles show when your server lists one twice |  | the team |
 | SP-069 | bug | released | 1.2.0 | iPhone, iPad, Mac, Apple TV | Some titles have no poster |  | the team |
@@ -152,6 +152,8 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-081 | bug | released | 1.2.0 | iPhone, iPad, Mac | A Plex PIN gets offered as a password to save |  | the team |
 | SP-246 | bug | released | 1.2.0 | iPhone, iPad, Apple TV | AVI films with H.264 stutter |  | from Discord |
 | SP-250 | bug | released | 1.2.0 | Mac | With a mouse, scroll bars lie over the titles | Shift and the wheel, or the arrows, move a row. Tell us whether it’s gone for you. | from Discord |
+| SP-009 | bug | released | 1.1.1 | Apple TV | Sound from another app starts again after an episode ends | Tell us whether it’s gone for you. | mwansing |
+| SP-027 | bug | released | 1.1.1 | iPhone, iPad, Mac, Apple TV | “End time in the player” isn’t the same on all your devices | Tell us whether it’s gone for you. | kadn. |
 | SP-004 | feature | released | 1.1.1 | all devices | Press and hold for double speed |  | the team, _ishowprime_ |
 | SP-054 | feature | released | 1.1.1 | iPhone, iPad, Android, Windows, Linux | Search for subtitles in the player | Not for Plex. | rocoooking |
 | SP-001 | change | released | 1.1.1 | all devices | Subtitles move up while the controls are showing |  | the team |
@@ -191,8 +193,6 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-214 | feature | planned | 1.2.1 | all devices | Choose which buttons a title page shows | Shuffle is one of them. | @andrey-lysikov |
 | SP-248 | change | planned | 1.2.1 | Android, Windows, Linux | AVI films play smoothly | On Windows and Linux only some files stutter. | the team |
 | SP-249 | feature | planned | 1.2.1 | Mac | Use Live TV with the keyboard |  | the team |
-| SP-180 | bug | planned |  | Apple TV | The preview picture jumps while you seek | It still jumps for some. We’re still on it. | 2i60p |
-| SP-217 | bug | planned |  | Mac | The mouse pointer stays over the picture | It doesn’t work for everyone yet. We’re still on it. | 2i60p |
 | SP-096 | bug | planned |  | Apple TV | The sound starts before the picture | When the TV changes its frame rate. We’re still on it. | @whereareiam |
 | SP-063 | bug | planned |  | Android, Android TV | Some audio tracks are missing from the menu | Built, but not confirmed yet. | @andrey-lysikov, @Oxulyss |
 | SP-011 | bug | planned |  | Android TV | The app crashes when you open a very long series | Happens on TVs with little memory. | @yaead777-jpg, __veyro__ |
