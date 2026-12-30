@@ -5,7 +5,7 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-29 22:09 UTC
+Last reviewed: 2026-12-30 02:00 UTC
 
 ## In progress: 1.2.0 on every device
 
@@ -83,7 +83,7 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 | SP-141 | 1 | Apple TV | Live TV on Apple TV shows a program guide with the current time marked, and holding Up or Down moves through the channels faster. (1.2.0 Beta 9) (requested by the team) | done |
 | SP-147 | 1 | Home | On iPhone, iPad and Mac, title pages open with a zoom from their cover and close back into it. (1.2.0 Beta 9) (requested by the team) | done |
 | SP-093 | 2 | Languages | Every text of the app comes from one place in every language, so all platforms show the same words in the language you chose. (requested by the team, `@augustinpasq`, `kadn.`, `rocoooking`) | in progress |
-| SP-052 | 2 | Languages | More app languages: French comes next, then the most used languages. English, German and Russian are in. (requested by `@augustinpasq`) | planned |
+| SP-052 | 2 | Languages | More app languages: French comes next, then the most used languages. English, German and Russian are in. (requested by `@augustinpasq`) | in progress |
 | SP-094 | 2 | Android TV | On Android TV the focused item is clearer, moving down on a series page goes to the episodes, and Right enters the settings. It comes with the next Android TV 1.2.0 beta. (requested by `@code-by-gunnar`, `@whereareiam`) | in progress |
 | SP-026 | 2 | Languages | Times, durations and ratings follow the chosen app language on every platform. (requested by `kadn.`, `rocoooking`) | done |
 | SP-036 | 2 | Apple TV | The selected item on Apple TV grows, so it is easier to see. (requested by `zqqqx`, `@whereareiam`) | done |
@@ -129,7 +129,6 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 | SP-105 | 3 | Playback | Downloaded titles show their length and can be seeked. In the 1.2.0 beta on iPhone and iPad; Android follows with its next beta. (requested by `@malte9799`) | in progress |
 | SP-108 | 3 | Android TV | Opening the Seerr search no longer crashes when a title appears twice in the results. It comes with the next Android TV 1.2.0 beta. (requested by `@dzsayow`, `justtdan`) | in progress |
 | SP-100 | 3 | Windows | When adding a server on Windows, the Header value field can be clicked and typed into. It is in 1.2.0 Beta 11. (requested by `@taagada`) | in progress |
-| SP-064 | 3 | Subtitles | SRT subtitles stay in sync after seeking on Android TV with Direct Play. Lines no longer go missing after a seek; whether the drift is gone still needs a check on a device. (requested by `@Stavros75`, `rocoooking`) | in progress |
 | SP-207 | 3 | Apple | The bar for another device should show on iPhone whenever an Apple TV is playing. It works for us; we need the log of the Apple TV from the reported setup. (reported by `2i60p`) | planned |
 | SP-208 | 3 | Desktop | Opening a title works again when the app is set to Russian on Windows and Linux. The fix comes with the first 1.2.0 beta. (requested by the team) | in progress |
 | SP-209 | 3 | Android | After a long pause, playback continues without a "connection interrupted" message, and pictures that failed to load are asked for again. Both come with the next Android 1.2.0 beta. (requested by the team) | in progress |
@@ -150,6 +149,7 @@ Status is one of `planned`, `in progress` or `done`. `in progress` is part of 1.
 | SP-237 | 3 | Seerr | With several accounts, signing in to one of them again keeps its Seerr sign-in, on iPhone, iPad, Mac and Apple TV. It comes with 1.2.0 Beta 11. (requested by the team) | in progress |
 | SP-187 | 3 | Mac | Winter snowfall stays behind the profile, and a seasonal look you claimed can glow in its own colour. It is in 1.2.0 Beta 9 and still being checked. (reported by the team during Mac testing) | in progress |
 | SP-198 | 3 | Apple | On the iPad episode list the description no longer runs into the remaining-time label. The fix is in 1.2.0 Beta 9 and still being checked. (reported by the team during beta testing) | in progress |
+| SP-064 | 3 | Subtitles | SRT subtitles stay in sync after seeking on Android TV with Direct Play. Lines no longer go missing after a seek; whether the drift is gone still needs a check on a device. (requested by `@Stavros75`, `rocoooking`) | done |
 | SP-006 | 3 | Subtitles | Subtitles that follow each other directly show without a gap or flicker in between. (requested by the team) | done |
 | SP-106 | 3 | Subtitles | Subtitles on Mac and iPad show in the subtitle look you chose in the settings. (requested by `2i60p`) | done |
 | SP-027 | 3 | Settings | The End time in the player setting stays in sync between devices when settings sync is on. (requested by `kadn.`) | done |
