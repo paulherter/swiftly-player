@@ -23,6 +23,7 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SP-052 | feature | building | 1.2.1 | all devices | The app in more languages | There is a pull request for Dutch. French comes next. | @augustinpasq |
 | SP-175 | bug | building |  | Android, Android TV | Voices are hard to hear with 5.1 sound on headphones | There’s a new mix in 1.2.0. Tell us how it sounds. | @malte9799, sosjaosh223823, blissinterface, ponchofreedo |
 | SP-103 | bug | building |  | Android | The picture flickers when you change pages | There’s a change in 1.2.0. Tell us if it still flickers. | @GamarraDiazOscar |
 | SP-254 | bug | building | 1.2.1 | all devices | The Collections library shows no row on Home | There is a pull request for it. | @JamesTweak |
@@ -47,6 +48,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-121 | feature | building |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
 | SP-207 | bug | building |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
 | SP-008 | bug | building |  | Apple TV | The next episode starts by itself and wakes the TV | There is a fix in 1.1.1. Tell us if it still happens. | @JamesTweak |
+| SP-273 | feature | planned | 1.2.1 | iPhone, iPad | Swipe to delete a recent search |  | 2i60p |
 | SP-268 | bug | planned |  | Mac | Jellyfin shows your Mac as an iPad |  | 2i60p |
 | SP-267 | bug | planned |  | Linux | “Not connected” shows for a moment when the app starts | We couldn’t make it happen here yet. | ponchofreedo |
 | SP-266 | bug | planned |  | Linux | The last title in a row is cut off in a narrow window |  | ponchofreedo |
@@ -78,7 +80,6 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-170 | change | planned |  | all devices | Home loads faster after you open the app |  | the team |
 | SP-071 | change | planned |  | Mac | The director line looks like on the iPhone |  | the team |
 | SP-123 | feature | idea |  | all devices | Find your server at home and on the go | One server, two addresses. Swiftly picks the one that works. | __veyro__, melvin, .c0rerv |
-| SP-052 | feature | idea |  | all devices | The app in more languages | French would come first. | @augustinpasq |
 | SP-119 | feature | idea |  | all devices | Get a notification when a request is ready |  | rocoooking |
 | SP-082 | feature | idea |  | all devices | Lock a profile with a PIN |  | the team |
 | SP-216 | feature | idea |  | all devices | Pick between 1080p and 4K when a film is there twice |  | ponchofreedo |
@@ -114,6 +115,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-270 | feature | idea |  | iPad | A better layout in portrait |  | ponchofreedo |
 | SP-271 | feature | idea |  | all devices | See the frame rate of a file, like PAL or NTSC |  | ponchofreedo |
 | SP-272 | feature | idea |  | all devices | See who is in the scene while you watch |  | 2i60p |
+| SP-274 | feature | idea |  | Linux, Windows | Make all text larger |  | ponchofreedo |
 | SP-073 | feature | released | 1.2.0 | all devices | Watch live TV from your server | With a program guide. Your server needs Live TV for it. | @ionuttbara, blissinterface |
 | SP-242 | feature | released | 1.2.0 | all devices | See what plays on your other devices and go on with it here | Called Swiftly Connect. It works with Jellyfin and Swiftly Engine, and you can turn it off. | the team |
 | SP-238 | change | released | 1.2.0 | all devices | One look on every device |  | the team |
