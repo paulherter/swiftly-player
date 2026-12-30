@@ -2,24 +2,107 @@
 
 One table, one line per entry. The website and GitHub read this file.
 
+**Want to build or fix something?** Take an entry with the status `planned`. Say on [Discord](https://discord.gg/MeGwfv3UwN) or in an issue that you’re on it, so nobody does it twice, then follow [CONTRIBUTING.md](CONTRIBUTING.md).
+
 - Type: `feature`, `bug` or `change`. A bug is named by what goes wrong, everything else by what you can do.
-- Status: `idea` (not planned yet, people can vote), `planned`, `building`, `beta` (in a beta people can install), `released`.
+- Status: `idea` (not planned yet, people can vote; ask us before you build it), `planned` (**nobody has started on it, you can take it**), `building` (someone is on it, or it’s built and we’re still checking it), `beta` (in a beta people can install), `released`.
 - Version: the release that brings it, or the first beta we know has it. Empty for ideas, and for planned entries without a release.
 - Devices: where it is or will be. Text: one short sentence, or empty. By: who asked for it or reported it.
-- The order in the table is the order on the page. Ideas are sorted by votes.
+- Open entries stand first. Within one status, the order is the order on the page. Ideas are sorted by votes.
 
 ## Sections
 
 | Section | Label | Title | Text |
 | --- | --- | --- | --- |
 | released | Now | 1.2.0 is out | Live TV, a new design and Swiftly Connect, on every device. The stores can take a few days longer. |
-| planned | Next | 1.2.1 and after | Smaller things first. Here’s also what isn’t fixed yet. |
+| building | Next | In the works | We’re on these, or they’re built and we’re still checking them. |
+| planned | Open | Not started yet | Nobody is working on these. Pick one and build it if you like. |
 | idea | Later | Your ideas | Tap what you’d like to have. It helps us choose. |
 
 ## Entries
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SP-096 | bug | building |  | Apple TV | The sound starts before the picture | When the TV changes its frame rate. We’re still on it. | @whereareiam |
+| SP-063 | bug | building |  | Android, Android TV | Some audio tracks are missing from the menu | Built, but not confirmed yet. | @andrey-lysikov, @Oxulyss |
+| SP-153 | feature | building |  | Mac | Double-click the title bar to zoom or minimize the window | A first version didn’t work well. We’re still on it. | @vincelegithub |
+| SP-097 | bug | building |  | all devices | No picture or sound after a pause with the screen off | Built, but not confirmed yet. | bybrooklyn |
+| SP-005 | bug | building |  | Android, Android TV | Subtitles look too thin | A new outline is in 1.2.0. We’re waiting for feedback. | @kalzEOS |
+| SP-099 | bug | building |  | Windows | Seerr sign-in and Requests don’t work | Built, but not confirmed yet. | rocoooking |
+| SP-204 | bug | building |  | iPad, Mac | Downloads don’t open from the profile | Built, but not confirmed yet. | the team |
+| SP-181 | bug | building |  | Windows, Linux | Seasonal looks show the wrong picture or color | Built, but not confirmed yet. | the team |
+| SP-182 | change | building |  | Windows, Linux | Headers, blur and page changes match the Mac | Built, but not confirmed yet. | the team |
+| SP-183 | change | building |  | Windows, Linux | The player matches the Mac | Built, but not confirmed yet. | the team |
+| SP-192 | bug | building |  | Windows, Linux | Changing pages hangs for about two seconds | Built, but not confirmed yet. | the team |
+| SP-193 | change | building |  | Windows, Linux | The window looks like on the Mac | Built, but not confirmed yet. | the team |
+| SP-108 | bug | building |  | Android TV | The Seerr search crashes when a title comes up twice | Built, but not confirmed yet. | @dzsayow, justtdan |
+| SP-064 | bug | building |  | Android TV | Subtitles run out of sync after you seek | Missing lines are fixed. The rest isn’t confirmed yet. | @Stavros75, rocoooking |
+| SP-210 | change | building |  | Android, Android TV | The same Plex and Emby sign-in as on Apple devices | Built, but not confirmed yet. | the team |
+| SP-221 | bug | building |  | Apple TV | The scroll bar covers the list in Edit channels | Built, but not confirmed yet. | 2i60p |
+| SP-022 | change | building |  | all devices | Home appears with its pictures already there | Built, but not confirmed yet. | the team |
+| SP-025 | feature | building |  | all devices | A series remembers your audio and subtitles everywhere | Built, but not confirmed yet. | the team |
+| SP-121 | feature | building |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
+| SP-207 | bug | building |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
+| SP-008 | bug | building |  | Apple TV | The next episode starts by itself and wakes the TV | There is a fix in 1.1.1. Tell us if it still happens. | @JamesTweak |
+| SP-257 | bug | planned |  | Android | The log can’t be saved as a file |  | the team |
+| SP-256 | bug | planned |  | iPhone | The menu closes when you pick a color |  | rocoooking |
+| SP-255 | bug | planned |  | iPhone | Live TV channels show up as movies |  | 2i60p |
+| SP-254 | bug | planned | 1.2.1 | all devices | The Collections library shows no row on Home |  | @JamesTweak |
+| SP-253 | bug | planned | 1.2.1 | Linux | The bar with Back and search is missing on a request |  | ponchofreedo |
+| SP-252 | bug | planned | 1.2.1 | Android | Downloads show no length and freeze when you skip | We don’t know the cause yet. | @malte9799 |
+| SP-214 | feature | planned | 1.2.1 | all devices | Choose which buttons a title page shows | Shuffle is one of them. | @andrey-lysikov |
+| SP-248 | change | planned | 1.2.1 | Android, Windows, Linux | AVI films play smoothly | On Windows and Linux only some files stutter. | the team |
+| SP-249 | feature | planned | 1.2.1 | Mac | Use Live TV with the keyboard |  | the team |
+| SP-011 | bug | planned |  | Android TV | The app crashes when you open a very long series | Happens on TVs with little memory. | @yaead777-jpg, __veyro__ |
+| SP-093 | change | planned |  | all devices | The same words on every device, in your language |  | the team, @augustinpasq, kadn., rocoooking |
+| SP-109 | bug | planned |  | Android TV | A downloaded movie doesn’t play smoothly | The quality label was wrong too. | rocoooking |
+| SP-103 | bug | planned |  | Android | The picture flickers when you change pages |  | @GamarraDiazOscar |
+| SP-030 | change | planned |  | iPhone | Tidier corners when you pick a season |  | the team |
+| SP-150 | bug | planned |  | Mac | Scrolling and typing in the search don’t feel smooth | The Live TV guide is already better. | the team |
+| SP-175 | bug | planned |  | Android, Android TV | Voices are hard to hear with 5.1 sound on headphones |  | @malte9799, sosjaosh223823, blissinterface, ponchofreedo |
+| SP-184 | change | planned |  | Windows, Linux | Seerr sign-in stays inside the profile |  | the team |
+| SP-188 | bug | planned |  | all devices | Some words ignore the app language |  | the team |
+| SP-213 | bug | planned |  | Linux | apt, dnf and pacman still install 1.0.9 |  | the team |
+| SP-003 | change | planned |  | Mac | Picture in Picture in the Mac’s own window |  | _jasminemilktea |
+| SP-076 | feature | planned |  | all devices | Seerr signs in with your Plex account |  | blissinterface |
+| SP-074 | feature | planned |  | all devices | A setting you change is the same on all your devices | With Plex it doesn’t work on Android yet. | rocoooking |
+| SP-178 | bug | planned |  | iPhone | Channels disappear from the results while you search |  | 2i60p |
+| SP-212 | bug | planned |  | Apple TV | The watched mark comes late after a film ends |  | the team |
+| SP-170 | change | planned |  | all devices | Home loads faster after you open the app |  | the team |
+| SP-071 | change | planned |  | Mac | The director line looks like on the iPhone |  | the team |
+| SP-123 | feature | idea |  | all devices | Find your server at home and on the go | One server, two addresses. Swiftly picks the one that works. | __veyro__, melvin, .c0rerv |
+| SP-052 | feature | idea |  | all devices | The app in more languages | French would come first. | @augustinpasq |
+| SP-119 | feature | idea |  | all devices | Get a notification when a request is ready |  | rocoooking |
+| SP-082 | feature | idea |  | all devices | Lock a profile with a PIN |  | the team |
+| SP-216 | feature | idea |  | all devices | Pick between 1080p and 4K when a film is there twice |  | ponchofreedo |
+| SP-235 | feature | idea |  | all devices | A place of their own for collections | In the menu, in search and on Home. | ponchofreedo, 2i60p, @JamesTweak |
+| SP-127 | feature | idea |  | all devices | Sync what you’ve watched to AniList |  | @whereareiam |
+| SP-053 | feature | idea |  | Linux | Install it from the AUR on Arch and CachyOS |  | the team, bybrooklyn |
+| SP-046 | feature | idea |  | Apple TV, Android TV | Quiet theme music on series pages |  | the team |
+| SP-227 | feature | idea |  | Android | Swipe across the picture to seek | Like on the iPhone. | tihu1407 |
+| SP-228 | feature | idea |  | all devices | Stop a tap on the time bar from jumping | Then only dragging seeks. | tihu1407 |
+| SP-230 | feature | idea |  | all devices | Choose the language of a download |  | gaetan20 |
+| SP-231 | feature | idea |  | all devices | Remove subtitles you added | And search for subtitles on Apple TV. | rocoooking |
+| SP-117 | feature | idea |  | iPhone, Android, Apple TV | A page to discover new titles with Seerr |  | __veyro__, zqqqx, 111izanagi |
+| SP-118 | feature | idea |  | all devices | See how far a request has downloaded |  | rocoooking |
+| SP-126 | feature | idea |  | all devices | Collections from the Home Sections plugin |  | gaetan20 |
+| SP-037 | feature | idea |  | iPad, Mac, Apple TV, Android | More server settings for admins | The first pages are in. | the team |
+| SP-215 | feature | idea |  | Apple TV | Similar titles also show what you can request | Like on the iPhone. | the team |
+| SP-226 | feature | idea |  | Apple TV | Withdraw your own request |  | sosjaosh223823 |
+| SP-229 | feature | idea |  | Apple TV | Sort libraries up or down |  | zachorybinks |
+| SP-233 | feature | idea |  | all devices | Set up Seerr once for everyone on your server |  | _ishowprime_ |
+| SP-040 | feature | idea |  | Mac, Windows, Linux | Sort the libraries in the sidebar by dragging |  | the team |
+| SP-048 | feature | idea |  | all devices | A different quality for each network |  | the team |
+| SP-051 | feature | idea |  | all devices | Featured titles at the top of Home |  | kadn. |
+| SP-128 | feature | idea |  | iPad | Use the iPad as a remote for an external display |  | stormbreaker976 |
+| SP-186 | feature | idea |  | all devices | Go on only on devices in the same network |  | @andrey-lysikov |
+| SP-232 | feature | idea |  | Apple TV, Windows, Linux | Wide pictures for collections |  | mcasillas916 |
+| SP-234 | feature | idea |  | all devices | Ask for the version every time you press Play |  | moncop_01, @eio-2 |
+| SP-002 | feature | idea |  | all devices | Set how much of a video loads ahead |  | sbly_ssuwance |
+| SP-258 | feature | idea |  | all devices | Show only forced subtitles |  | @Ky-0 |
+| SP-259 | feature | idea |  | all devices | Several libraries together in one entry | Like anime, cartoons and shows. | @ionuttbara |
+| SP-260 | feature | idea |  | iPad | Control the player with a keyboard | Skip with the arrow keys. | professor416 |
+| SP-261 | feature | idea |  | all devices | Play your server’s intros before a film |  | @NoelBank |
 | SP-073 | feature | released | 1.2.0 | all devices | Watch live TV from your server | With a program guide. Your server needs Live TV for it. | @ionuttbara, blissinterface |
 | SP-242 | feature | released | 1.2.0 | all devices | See what plays on your other devices and go on with it here | Called Swiftly Connect. It works with Jellyfin and Swiftly Engine, and you can turn it off. | the team |
 | SP-238 | change | released | 1.2.0 | all devices | One look on every device |  | the team |
@@ -190,86 +273,6 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-055 | feature | released | 1.0.5 | all devices | Adjust the timing of subtitles |  | the team |
 | SP-129 | feature | released | 1.0.5 | all devices | Watch together with friends | Start it from the More menu of a title. | nicestdan |
 | SP-047 | feature | released | 1.0.4 | all devices | Custom headers for your server | For Cloudflare Access or Authelia, for example. | @dxmoc |
-| SP-257 | bug | planned |  | Android | The log can’t be saved as a file |  | the team |
-| SP-256 | bug | planned |  | iPhone | The menu closes when you pick a color |  | rocoooking |
-| SP-255 | bug | planned |  | iPhone | Live TV channels show up as movies |  | 2i60p |
-| SP-254 | bug | planned | 1.2.1 | all devices | The Collections library shows no row on Home |  | @JamesTweak |
-| SP-253 | bug | planned | 1.2.1 | Linux | The bar with Back and search is missing on a request |  | ponchofreedo |
-| SP-252 | bug | planned | 1.2.1 | Android | Downloads show no length and freeze when you skip | We’re still looking for the cause. | @malte9799 |
-| SP-214 | feature | planned | 1.2.1 | all devices | Choose which buttons a title page shows | Shuffle is one of them. | @andrey-lysikov |
-| SP-248 | change | planned | 1.2.1 | Android, Windows, Linux | AVI films play smoothly | On Windows and Linux only some files stutter. | the team |
-| SP-249 | feature | planned | 1.2.1 | Mac | Use Live TV with the keyboard |  | the team |
-| SP-096 | bug | planned |  | Apple TV | The sound starts before the picture | When the TV changes its frame rate. We’re still on it. | @whereareiam |
-| SP-063 | bug | planned |  | Android, Android TV | Some audio tracks are missing from the menu | Built, but not confirmed yet. | @andrey-lysikov, @Oxulyss |
-| SP-011 | bug | planned |  | Android TV | The app crashes when you open a very long series | Happens on TVs with little memory. | @yaead777-jpg, __veyro__ |
-| SP-153 | feature | planned |  | Mac | Double-click the title bar to zoom or minimize the window | A first version didn’t work well. We’re still on it. | @vincelegithub |
-| SP-093 | change | planned |  | all devices | The same words on every device, in your language |  | the team, @augustinpasq, kadn., rocoooking |
-| SP-097 | bug | planned |  | all devices | No picture or sound after a pause with the screen off | Built, but not confirmed yet. | bybrooklyn |
-| SP-005 | bug | planned |  | Android, Android TV | Subtitles look too thin | A new outline is in 1.2.0. We’re waiting for feedback. | @kalzEOS |
-| SP-109 | bug | planned |  | Android TV | A downloaded movie doesn’t play smoothly | The quality label was wrong too. | rocoooking |
-| SP-103 | bug | planned |  | Android | The picture flickers when you change pages |  | @GamarraDiazOscar |
-| SP-099 | bug | planned |  | Windows | Seerr sign-in and Requests don’t work | Built, but not confirmed yet. | rocoooking |
-| SP-030 | change | planned |  | iPhone | Tidier corners when you pick a season |  | the team |
-| SP-150 | bug | planned |  | Mac | Scrolling and typing in the search don’t feel smooth | The Live TV guide is already better. | the team |
-| SP-175 | bug | planned |  | Android, Android TV | Voices are hard to hear with 5.1 sound on headphones |  | @malte9799, sosjaosh223823, blissinterface, ponchofreedo |
-| SP-204 | bug | planned |  | iPad, Mac | Downloads don’t open from the profile | Built, but not confirmed yet. | the team |
-| SP-181 | bug | planned |  | Windows, Linux | Seasonal looks show the wrong picture or color | Built, but not confirmed yet. | the team |
-| SP-182 | change | planned |  | Windows, Linux | Headers, blur and page changes match the Mac | Built, but not confirmed yet. | the team |
-| SP-183 | change | planned |  | Windows, Linux | The player matches the Mac | Built, but not confirmed yet. | the team |
-| SP-184 | change | planned |  | Windows, Linux | Seerr sign-in stays inside the profile |  | the team |
-| SP-188 | bug | planned |  | all devices | Some words ignore the app language |  | the team |
-| SP-192 | bug | planned |  | Windows, Linux | Changing pages hangs for about two seconds | Built, but not confirmed yet. | the team |
-| SP-193 | change | planned |  | Windows, Linux | The window looks like on the Mac | Built, but not confirmed yet. | the team |
-| SP-108 | bug | planned |  | Android TV | The Seerr search crashes when a title comes up twice | Built, but not confirmed yet. | @dzsayow, justtdan |
-| SP-064 | bug | planned |  | Android TV | Subtitles run out of sync after you seek | Missing lines are fixed. The rest isn’t confirmed yet. | @Stavros75, rocoooking |
-| SP-210 | change | planned |  | Android, Android TV | The same Plex and Emby sign-in as on Apple devices | Built, but not confirmed yet. | the team |
-| SP-213 | bug | planned |  | Linux | apt, dnf and pacman still install 1.0.9 |  | the team |
-| SP-221 | bug | planned |  | Apple TV | The scroll bar covers the list in Edit channels | Built, but not confirmed yet. | 2i60p |
-| SP-003 | change | planned |  | Mac | Picture in Picture in the Mac’s own window |  | _jasminemilktea |
-| SP-076 | feature | planned |  | all devices | Seerr signs in with your Plex account |  | blissinterface |
-| SP-074 | feature | planned |  | all devices | A setting you change is the same on all your devices | With Plex it doesn’t work on Android yet. | rocoooking |
-| SP-022 | change | planned |  | all devices | Home appears with its pictures already there | Built, but not confirmed yet. | the team |
-| SP-025 | feature | planned |  | all devices | A series remembers your audio and subtitles everywhere | Built, but not confirmed yet. | the team |
-| SP-121 | feature | planned |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
-| SP-178 | bug | planned |  | iPhone | Channels disappear from the results while you search |  | 2i60p |
-| SP-207 | bug | planned |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
-| SP-212 | bug | planned |  | Apple TV | The watched mark comes late after a film ends |  | the team |
-| SP-170 | change | planned |  | all devices | Home loads faster after you open the app |  | the team |
-| SP-071 | change | planned |  | Mac | The director line looks like on the iPhone |  | the team |
-| SP-008 | bug | planned |  | Apple TV | The next episode starts by itself and wakes the TV | There is a fix in 1.1.1. Tell us if it still happens. | @JamesTweak |
-| SP-123 | feature | idea |  | all devices | Find your server at home and on the go | One server, two addresses. Swiftly picks the one that works. | __veyro__, melvin, .c0rerv |
-| SP-052 | feature | idea |  | all devices | The app in more languages | French would come first. | @augustinpasq |
-| SP-119 | feature | idea |  | all devices | Get a notification when a request is ready |  | rocoooking |
-| SP-082 | feature | idea |  | all devices | Lock a profile with a PIN |  | the team |
-| SP-216 | feature | idea |  | all devices | Pick between 1080p and 4K when a film is there twice |  | ponchofreedo |
-| SP-235 | feature | idea |  | all devices | A place of their own for collections | In the menu, in search and on Home. | ponchofreedo, 2i60p, @JamesTweak |
-| SP-127 | feature | idea |  | all devices | Sync what you’ve watched to AniList |  | @whereareiam |
-| SP-053 | feature | idea |  | Linux | Install it from the AUR on Arch and CachyOS |  | the team, bybrooklyn |
-| SP-046 | feature | idea |  | Apple TV, Android TV | Quiet theme music on series pages |  | the team |
-| SP-227 | feature | idea |  | Android | Swipe across the picture to seek | Like on the iPhone. | tihu1407 |
-| SP-228 | feature | idea |  | all devices | Stop a tap on the time bar from jumping | Then only dragging seeks. | tihu1407 |
-| SP-230 | feature | idea |  | all devices | Choose the language of a download |  | gaetan20 |
-| SP-231 | feature | idea |  | all devices | Remove subtitles you added | And search for subtitles on Apple TV. | rocoooking |
-| SP-117 | feature | idea |  | iPhone, Android, Apple TV | A page to discover new titles with Seerr |  | __veyro__, zqqqx, 111izanagi |
-| SP-118 | feature | idea |  | all devices | See how far a request has downloaded |  | rocoooking |
-| SP-126 | feature | idea |  | all devices | Collections from the Home Sections plugin |  | gaetan20 |
-| SP-037 | feature | idea |  | iPad, Mac, Apple TV, Android | More server settings for admins | The first pages are in. | the team |
-| SP-215 | feature | idea |  | Apple TV | Similar titles also show what you can request | Like on the iPhone. | the team |
-| SP-226 | feature | idea |  | Apple TV | Withdraw your own request |  | sosjaosh223823 |
-| SP-229 | feature | idea |  | Apple TV | Sort libraries up or down |  | zachorybinks |
-| SP-233 | feature | idea |  | all devices | Set up Seerr once for everyone on your server |  | _ishowprime_ |
-| SP-040 | feature | idea |  | Mac, Windows, Linux | Sort the libraries in the sidebar by dragging |  | the team |
-| SP-048 | feature | idea |  | all devices | A different quality for each network |  | the team |
-| SP-051 | feature | idea |  | all devices | Featured titles at the top of Home |  | kadn. |
-| SP-128 | feature | idea |  | iPad | Use the iPad as a remote for an external display |  | stormbreaker976 |
-| SP-186 | feature | idea |  | all devices | Go on only on devices in the same network |  | @andrey-lysikov |
-| SP-232 | feature | idea |  | Apple TV, Windows, Linux | Wide pictures for collections |  | mcasillas916 |
-| SP-234 | feature | idea |  | all devices | Ask for the version every time you press Play |  | moncop_01, @eio-2 |
-| SP-002 | feature | idea |  | all devices | Set how much of a video loads ahead |  | sbly_ssuwance |
-| SP-258 | feature | idea |  | all devices | Show only forced subtitles |  | @Ky-0 |
-| SP-259 | feature | idea |  | all devices | Several libraries together in one entry | Like anime, cartoons and shows. | @ionuttbara |
-| SP-260 | feature | idea |  | iPad | Control the player with a keyboard | Skip with the arrow keys. | professor416 |
-| SP-261 | feature | idea |  | all devices | Play your server’s intros before a film |  | @NoelBank |
 
 ## Not planned
 
