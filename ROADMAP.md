@@ -23,6 +23,7 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SP-254 | bug | building | 1.2.1 | all devices | The Collections library shows no row on Home | There is a pull request for it. | @JamesTweak |
 | SP-096 | bug | building |  | Apple TV | The sound starts before the picture | When the TV changes its frame rate. We’re still on it. | @whereareiam |
 | SP-063 | bug | building |  | Android, Android TV | Some audio tracks are missing from the menu | Built, but not confirmed yet. | @andrey-lysikov, @Oxulyss |
 | SP-153 | feature | building |  | Mac | Double-click the title bar to zoom or minimize the window | A first version didn’t work well. We’re still on it. | @vincelegithub |
@@ -44,10 +45,16 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-121 | feature | building |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
 | SP-207 | bug | building |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
 | SP-008 | bug | building |  | Apple TV | The next episode starts by itself and wakes the TV | There is a fix in 1.1.1. Tell us if it still happens. | @JamesTweak |
+| SP-268 | bug | planned |  | Mac | Jellyfin shows your Mac as an iPad |  | 2i60p |
+| SP-267 | bug | planned |  | Linux | “Not connected” shows for a moment when the app starts | We couldn’t make it happen here yet. | ponchofreedo |
+| SP-266 | bug | planned |  | Linux | The last title in a row is cut off in a narrow window |  | ponchofreedo |
+| SP-265 | bug | planned | 1.2.1 | Windows, Linux | The search field shrinks when you click it | A double-click beside the text should select it, too. | ponchofreedo |
+| SP-264 | bug | planned | 1.2.1 | all devices | Title logos sit wrong or have the wrong color | Until then you can switch to plain titles. | 2i60p |
+| SP-263 | bug | planned | 1.2.1 | all devices | Home counts episodes as seasons | When the episodes aren’t in season folders. | 2i60p |
+| SP-262 | feature | planned | 1.2.1 | iPhone, iPad | Clearer display for volume and brightness | When you swipe up or down in the player. | DKz |
 | SP-257 | bug | planned |  | Android | The log can’t be saved as a file |  | the team |
 | SP-256 | bug | planned |  | iPhone | The menu closes when you pick a color |  | rocoooking |
 | SP-255 | bug | planned |  | iPhone | Live TV channels show up as movies |  | 2i60p |
-| SP-254 | bug | planned | 1.2.1 | all devices | The Collections library shows no row on Home |  | @JamesTweak |
 | SP-253 | bug | planned | 1.2.1 | Linux | The bar with Back and search is missing on a request |  | ponchofreedo |
 | SP-252 | bug | planned | 1.2.1 | Android | Downloads show no length and freeze when you skip | We don’t know the cause yet. | @malte9799 |
 | SP-214 | feature | planned | 1.2.1 | all devices | Choose which buttons a title page shows | Shuffle is one of them. | @andrey-lysikov |
@@ -103,6 +110,10 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-259 | feature | idea |  | all devices | Several libraries together in one entry | Like anime, cartoons and shows. | @ionuttbara |
 | SP-260 | feature | idea |  | iPad | Control the player with a keyboard | Skip with the arrow keys. | professor416 |
 | SP-261 | feature | idea |  | all devices | Play your server’s intros before a film |  | @NoelBank |
+| SP-269 | feature | idea |  | all devices | Extras like deleted scenes and behind the scenes |  | SilentKiller |
+| SP-270 | feature | idea |  | iPad | A better layout in portrait |  | ponchofreedo |
+| SP-271 | feature | idea |  | all devices | See the frame rate of a file, like PAL or NTSC |  | ponchofreedo |
+| SP-272 | feature | idea |  | all devices | See who is in the scene while you watch |  | 2i60p |
 | SP-073 | feature | released | 1.2.0 | all devices | Watch live TV from your server | With a program guide. Your server needs Live TV for it. | @ionuttbara, blissinterface |
 | SP-242 | feature | released | 1.2.0 | all devices | See what plays on your other devices and go on with it here | Called Swiftly Connect. It works with Jellyfin and Swiftly Engine, and you can turn it off. | the team |
 | SP-238 | change | released | 1.2.0 | all devices | One look on every device |  | the team |
