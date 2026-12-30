@@ -190,6 +190,12 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-055 | feature | released | 1.0.5 | all devices | Adjust the timing of subtitles |  | the team |
 | SP-129 | feature | released | 1.0.5 | all devices | Watch together with friends | Start it from the More menu of a title. | nicestdan |
 | SP-047 | feature | released | 1.0.4 | all devices | Custom headers for your server | For Cloudflare Access or Authelia, for example. | @dxmoc |
+| SP-257 | bug | planned |  | Android | The log can’t be saved as a file |  | the team |
+| SP-256 | bug | planned |  | iPhone | The menu closes when you pick a color |  | rocoooking |
+| SP-255 | bug | planned |  | iPhone | Live TV channels show up as movies |  | 2i60p |
+| SP-254 | bug | planned | 1.2.1 | all devices | The Collections library shows no row on Home |  | @JamesTweak |
+| SP-253 | bug | planned | 1.2.1 | Linux | The bar with Back and search is missing on a request |  | ponchofreedo |
+| SP-252 | bug | planned | 1.2.1 | Android | Downloads show no length and freeze when you skip | We’re still looking for the cause. | @malte9799 |
 | SP-214 | feature | planned | 1.2.1 | all devices | Choose which buttons a title page shows | Shuffle is one of them. | @andrey-lysikov |
 | SP-248 | change | planned | 1.2.1 | Android, Windows, Linux | AVI films play smoothly | On Windows and Linux only some files stutter. | the team |
 | SP-249 | feature | planned | 1.2.1 | Mac | Use Live TV with the keyboard |  | the team |
@@ -199,7 +205,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-153 | feature | planned |  | Mac | Double-click the title bar to zoom or minimize the window | A first version didn’t work well. We’re still on it. | @vincelegithub |
 | SP-093 | change | planned |  | all devices | The same words on every device, in your language |  | the team, @augustinpasq, kadn., rocoooking |
 | SP-097 | bug | planned |  | all devices | No picture or sound after a pause with the screen off | Built, but not confirmed yet. | bybrooklyn |
-| SP-005 | bug | planned |  | Android, Android TV | Subtitles look too thin |  | the team |
+| SP-005 | bug | planned |  | Android, Android TV | Subtitles look too thin | A new outline is in 1.2.0. We’re waiting for feedback. | @kalzEOS |
 | SP-109 | bug | planned |  | Android TV | A downloaded movie doesn’t play smoothly | The quality label was wrong too. | rocoooking |
 | SP-103 | bug | planned |  | Android | The picture flickers when you change pages |  | @GamarraDiazOscar |
 | SP-099 | bug | planned |  | Windows | Seerr sign-in and Requests don’t work | Built, but not confirmed yet. | rocoooking |
@@ -236,7 +242,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-119 | feature | idea |  | all devices | Get a notification when a request is ready |  | rocoooking |
 | SP-082 | feature | idea |  | all devices | Lock a profile with a PIN |  | the team |
 | SP-216 | feature | idea |  | all devices | Pick between 1080p and 4K when a film is there twice |  | ponchofreedo |
-| SP-235 | feature | idea |  | all devices | A place of their own for collections | In the menu, in search and on Home. | ponchofreedo, 2i60p |
+| SP-235 | feature | idea |  | all devices | A place of their own for collections | In the menu, in search and on Home. | ponchofreedo, 2i60p, @JamesTweak |
 | SP-127 | feature | idea |  | all devices | Sync what you’ve watched to AniList |  | @whereareiam |
 | SP-053 | feature | idea |  | Linux | Install it from the AUR on Arch and CachyOS |  | the team, bybrooklyn |
 | SP-046 | feature | idea |  | Apple TV, Android TV | Quiet theme music on series pages |  | the team |
@@ -256,10 +262,14 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-048 | feature | idea |  | all devices | A different quality for each network |  | the team |
 | SP-051 | feature | idea |  | all devices | Featured titles at the top of Home |  | kadn. |
 | SP-128 | feature | idea |  | iPad | Use the iPad as a remote for an external display |  | stormbreaker976 |
-| SP-186 | feature | idea |  | all devices | Go on only on devices in the same network |  | andrey-lysikov |
+| SP-186 | feature | idea |  | all devices | Go on only on devices in the same network |  | @andrey-lysikov |
 | SP-232 | feature | idea |  | Apple TV, Windows, Linux | Wide pictures for collections |  | mcasillas916 |
 | SP-234 | feature | idea |  | all devices | Ask for the version every time you press Play |  | moncop_01, @eio-2 |
 | SP-002 | feature | idea |  | all devices | Set how much of a video loads ahead |  | sbly_ssuwance |
+| SP-258 | feature | idea |  | all devices | Show only forced subtitles |  | @Ky-0 |
+| SP-259 | feature | idea |  | all devices | Several libraries together in one entry | Like anime, cartoons and shows. | @ionuttbara |
+| SP-260 | feature | idea |  | iPad | Control the player with a keyboard | Skip with the arrow keys. | professor416 |
+| SP-261 | feature | idea |  | all devices | Play your server’s intros before a film |  | @NoelBank |
 
 ## Not planned
 
