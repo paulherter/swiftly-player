@@ -48,7 +48,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-121 | feature | building |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
 | SP-207 | bug | building |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
 | SP-008 | bug | building |  | Apple TV | The next episode starts by itself and wakes the TV | There is a fix in 1.1.1. Tell us if it still happens. | @JamesTweak |
-| SP-275 | feature | planned | 1.2.1 | iPad, Mac, Android, Windows, Linux | Your libraries in the sidebar | A Libraries entry that folds open. You turn it on if you want it. | the team |
+| SP-275 | feature | planned | 1.2.1 | iPad, Mac, Android, Windows, Linux | Your libraries in the sidebar | On tablets and computers: a Libraries entry that folds open. You turn it on if you want it. | the team |
 | SP-273 | feature | planned | 1.2.1 | iPhone, iPad | Swipe to delete a recent search |  | 2i60p |
 | SP-268 | bug | planned |  | Mac | Jellyfin shows your Mac as an iPad |  | 2i60p |
 | SP-267 | bug | planned |  | Linux | “Not connected” shows for a moment when the app starts | We couldn’t make it happen here yet. | ponchofreedo |
