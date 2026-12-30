@@ -47,7 +47,8 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-025 | feature | building |  | all devices | A series remembers your audio and subtitles everywhere | Built, but not confirmed yet. | the team |
 | SP-121 | feature | building |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
 | SP-207 | bug | building |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
-| SP-008 | bug | building |  | Apple TV | The next episode starts by itself and wakes the TV | There is a fix in 1.1.1. Tell us if it still happens. | @JamesTweak |
+| SP-277 | bug | planned | 1.2.1 | Linux | The filters in Requests highlight the wrong one | An empty filter can show up, too. | ponchofreedo |
+| SP-276 | bug | planned | 1.2.1 | Linux | The language filter in Series stays empty | It only shows three dots. | ponchofreedo |
 | SP-275 | feature | planned | 1.2.1 | iPad, Mac, Android, Windows, Linux | Your libraries in the sidebar | On tablets and computers: a Libraries entry that folds open. You turn it on if you want it. | the team |
 | SP-273 | feature | planned | 1.2.1 | iPhone, iPad | Swipe to delete a recent search |  | 2i60p |
 | SP-268 | bug | planned |  | Mac | Jellyfin shows your Mac as an iPad |  | 2i60p |
@@ -117,6 +118,9 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-271 | feature | idea |  | all devices | See the frame rate of a file, like PAL or NTSC |  | ponchofreedo |
 | SP-272 | feature | idea |  | all devices | See who is in the scene while you watch |  | 2i60p |
 | SP-274 | feature | idea |  | Linux, Windows | Make all text larger |  | ponchofreedo |
+| SP-278 | feature | idea |  | Windows, Linux | Jump through long lists from A to Z |  | ponchofreedo |
+| SP-279 | feature | idea |  | all devices | Choose how big the covers in your library are | Bigger covers with fewer in a row, or the other way round. | ponchofreedo |
+| SP-280 | feature | idea |  | Android TV | Get the app from the Amazon Appstore | For Fire TV. | blissinterface |
 | SP-073 | feature | released | 1.2.0 | all devices | Watch live TV from your server | With a program guide. Your server needs Live TV for it. | @ionuttbara, blissinterface |
 | SP-242 | feature | released | 1.2.0 | all devices | See what plays on your other devices and go on with it here | Called Swiftly Connect. It works with Jellyfin and Swiftly Engine, and you can turn it off. | the team |
 | SP-238 | change | released | 1.2.0 | all devices | One look on every device |  | the team |
@@ -287,6 +291,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-055 | feature | released | 1.0.5 | all devices | Adjust the timing of subtitles |  | the team |
 | SP-129 | feature | released | 1.0.5 | all devices | Watch together with friends | Start it from the More menu of a title. | nicestdan |
 | SP-047 | feature | released | 1.0.4 | all devices | Custom headers for your server | For Cloudflare Access or Authelia, for example. | @dxmoc |
+| SP-008 | bug | released | 1.2.0 | Apple TV | The next episode starts by itself and wakes the TV |  | @JamesTweak |
 
 ## Not planned
 
