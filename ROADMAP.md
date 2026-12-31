@@ -47,7 +47,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-025 | feature | building |  | all devices | A series remembers your audio and subtitles everywhere | Built, but not confirmed yet. | the team |
 | SP-121 | feature | building |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
 | SP-207 | bug | building |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
-| SP-290 | bug | planned | 1.2.1 | Mac, Windows, Linux | A new right to transcode only counts after a restart | Until then the quality you pick has no effect. | the team |
+| SP-290 | bug | planned | 1.2.1 | Windows, Linux | A new right to transcode only counts after a restart | Until then the quality you pick has no effect. | the team |
 | SP-289 | bug | planned | 1.2.1 | all devices | The quality menu shows a lower quality although the original keeps playing | Happens when conversion is switched off on the server. | Fix.IT |
 | SP-288 | bug | planned | 1.2.1 | all devices | “Server unreachable” stays on screen after your server was found |  | @Ky-0 |
 | SP-287 | bug | planned | 1.2.1 | all devices | Signing in with a code says Jellyfin when your server is Swiftly Engine |  | 2160p |
