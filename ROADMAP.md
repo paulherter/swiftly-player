@@ -47,6 +47,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-025 | feature | building |  | all devices | A series remembers your audio and subtitles everywhere | Built, but not confirmed yet. | the team |
 | SP-121 | feature | building |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
 | SP-207 | bug | building |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
+| SP-285 | bug | planned | 1.2.1 | all devices | You can't sign in without a password if you type your name | Picking yourself from the list already works. | @Ky-0 |
 | SP-284 | change | planned | 1.2.1 | all devices | Faster with Swiftly Engine | Fewer calls to the server for search, long series and big libraries. | the team |
 | SP-283 | change | planned | 1.2.1 | all devices | One page for every movie and series | It looks the same whether it’s on your server or not. | the team |
 | SP-282 | change | planned | 1.2.1 | all devices | Request cards show who asked and when | The same cards as in Swiftly Engine. A series shows up once. | the team |
