@@ -1626,7 +1626,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
         self.baseIndex = baseIndex
         self.sourceVideoTimeBase = video.timeBase
         self.videoCodecparForTap = video.codecpar
-        self.frameGrid = isLive ? nil : video.frameGrid
+        // Each producer follows the track's drift against the grid from its own first frame
+        // (`CFRFrameGrid.Phase`).
+        self.frameGrid = isLive ? nil : video.frameGrid?.trackingCopy()
         self.targetSegmentDurationSeconds = targetSegmentDurationSeconds
         self.segmentBoundaries = segmentBoundaries
         self.planAnchorVideoPts = planAnchorVideoPts

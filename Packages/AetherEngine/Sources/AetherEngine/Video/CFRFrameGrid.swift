@@ -21,6 +21,49 @@ struct CFRFrameGrid {
     /// One frame in `outputTimeBase` ticks.
     let frameTicks: Int64
 
+    /// Where a track's frames really sit against the grid, followed as they arrive.
+    ///
+    /// The grid is anchored at the stream's start, and a real track's frame is not always exactly
+    /// 1001/24000 s: a Blu-ray remux measured 41.70839 ms a frame against 41.70833, which is 1.3 ms
+    /// of drift 12 minutes in and 6 ms after an hour. Anchored, such a track ends up more than one
+    /// source tick from every slot, most of its frames pass through unsnapped between neighbours
+    /// that did snap, and the fragments the muxer cuts from that mix join a frame apart: the first
+    /// frame of a fragment is pulled a frame early, on top of its neighbour, with a hole behind it.
+    ///
+    /// The phase is that offset, in the units of `snap`'s exact fraction. It is taken from the first
+    /// frame a producer sees and then follows each frame that lands near a slot, so the test stays
+    /// "within one source tick of a slot" while the slots move with the track. Frames keep their
+    /// own slot numbers (the phase is a few milliseconds, a slot is tens), so two producers of one
+    /// session still place a frame on the same output time. Pump thread only.
+    final class Phase: @unchecked Sendable {
+        var offset: Int64 = 0
+        var isSet = false
+    }
+
+    /// One source tick, and one slot, in the units of `snap`'s exact fraction.
+    var scale: Int64 { Int64(sourceTimeBase.num) * Int64(outputTimeBase.den) }
+    var slotSpan: Int64 { Int64(sourceTimeBase.den) * frameTicks }
+
+    /// The furthest a phase may sit from the anchored grid: three eighths of a slot.
+    ///
+    /// It has to stay under half a slot. A producer that restarts takes its phase from the slot
+    /// nearest its first frame, so it can only ever start within half a slot of the anchored grid;
+    /// a producer that had followed the track further than that would number the same frame one
+    /// slot differently, and a restarted segment would no longer match its continuous twin. Past
+    /// the limit the track is left as it is (frames pass through unsnapped, as on an anchored grid).
+    var maximumPhase: Int64 { slotSpan / 8 * 3 }
+
+    /// Nil: the anchored grid, exactly as before. Set by `trackingCopy()`.
+    private(set) var phase: Phase?
+
+    /// This grid, following the track's drift from here on. One per producer: a producer that
+    /// starts after a seek takes its phase from its own first frame.
+    func trackingCopy() -> CFRFrameGrid {
+        var copy = self
+        copy.phase = Phase()
+        return copy
+    }
+
     /// The rates the grid is built for, as exact rationals.
     static let standardRates: [AVRational] = [
         AVRational(num: 24000, den: 1001), AVRational(num: 24, den: 1), AVRational(num: 25, den: 1),
@@ -60,6 +103,18 @@ struct CFRFrameGrid {
         )
     }
 
+    static func make(
+        sourceTimeBaseNum: Int32, sourceTimeBaseDen: Int32,
+        frameRateNum: Int32, frameRateDen: Int32,
+        startPts: Int64
+    ) -> CFRFrameGrid? {
+        make(
+            sourceTimeBase: AVRational(num: sourceTimeBaseNum, den: sourceTimeBaseDen),
+            frameRate: AVRational(num: frameRateNum, den: frameRateDen),
+            startPts: startPts
+        )
+    }
+
     /// `ticks` (source time base) in `outputTimeBase`, rounded to the nearest tick.
     func rescale(_ ticks: Int64) -> Int64 {
         av_rescale_q_rnd(ticks, sourceTimeBase, outputTimeBase, AV_ROUND_NEAR_INF)
@@ -67,7 +122,11 @@ struct CFRFrameGrid {
 
     /// The grid slot for a source-axis timestamp, in `outputTimeBase`, or nil when it lies more
     /// than one source tick from every slot (or is NOPTS).
-    func snap(_ sourcePts: Int64) -> Int64? {
+    ///
+    /// - Parameter tracking: false for a time that must not move the phase. A decode time is one:
+    ///   it is placed with the phase the presentation times found, but a DTS that sits a constant
+    ///   step off the PTS axis (a sanitized Matroska DTS) must not pull the phase towards itself.
+    func snap(_ sourcePts: Int64, tracking: Bool = true) -> Int64? {
         guard sourcePts != Int64.min else { return nil }
         // Offset from the origin in output ticks, kept as the exact fraction N / D.
         let scale = Int64(sourceTimeBase.num) * Int64(outputTimeBase.den)
@@ -76,6 +135,30 @@ struct CFRFrameGrid {
         let (n, o2) = delta.multipliedReportingOverflow(by: scale)
         let (slotSpan, o3) = d.multipliedReportingOverflow(by: frameTicks)
         guard !o1, !o2, !o3, slotSpan > 0 else { return nil }
+        if let phase {
+            if tracking, !phase.isSet {
+                // The producer's first frame says where the track sits now.
+                let nearest = Self.roundedQuotient(n, slotSpan)
+                let (base, overflow) = nearest.multipliedReportingOverflow(by: slotSpan)
+                if !overflow, abs(n - base) <= maximumPhase {
+                    phase.offset = n - base
+                    phase.isSet = true
+                }
+            }
+            let adjusted = n - phase.offset
+            let slot = Self.roundedQuotient(adjusted, slotSpan)
+            let (onGrid, o4) = slot.multipliedReportingOverflow(by: slotSpan)
+            guard !o4 else { return nil }
+            let error = adjusted - onGrid
+            // Follow frames that are near a slot (rounding and drift), not ones that are somewhere else.
+            if tracking, abs(error) <= 2 * scale {
+                let step = error / 16
+                let moved = phase.offset + (step != 0 ? step : (abs(error) * 4 > scale ? error.signum() : 0))
+                if abs(moved) <= maximumPhase { phase.offset = moved }
+            }
+            guard abs(error) <= scale else { return nil }
+            return rescale(originPts) &+ slot &* frameTicks
+        }
         let slot = Self.roundedQuotient(n, slotSpan)
         let (onGrid, o4) = slot.multipliedReportingOverflow(by: slotSpan)
         guard !o4 else { return nil }
@@ -95,7 +178,7 @@ struct CFRFrameGrid {
         let outPts = gridPts &- shiftOut
         var outDts = dts
         if dts != Int64.min {
-            outDts = (snap(dts &+ unshift).map { $0 &- shiftOut } ?? rescale(dts))
+            outDts = (snap(dts &+ unshift, tracking: false).map { $0 &- shiftOut } ?? rescale(dts))
             outDts = min(outDts, outPts)
         }
         let durationOut = rescale(duration)

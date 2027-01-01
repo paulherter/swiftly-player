@@ -10,6 +10,9 @@ version 3 with the App Store / DRM exception in [LICENSE](LICENSE).
   presentation times, so pictures appeared in the order they were decoded. The slots are now assigned by the picture order
   count of the bitstream.
 - `Sources/AetherEngine/Demuxer/Demuxer.swift`, `armCompositionRepairIfNeeded()`: arms that repair.
+- `Sources/AetherEngine/Video/CFRFrameGrid.swift` and `HLSSegmentProducer.swift`: backported phase-tracking frame grid
+  from upstream AetherEngine 7.77.0 (PR #1139 / issue #1195) so constant-rate Matroska tracks whose frame rate sits
+  slightly off 24000/1001 do not drift off the anchored grid and flicker at fragment boundaries.
 - `Package.swift`: reduced to the library Swiftly Player uses.
 
 Not included: the SMB library, `aetherctl`, the examples, the documentation and the upstream tests.
