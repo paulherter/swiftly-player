@@ -47,8 +47,9 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-025 | feature | building |  | all devices | A series remembers your audio and subtitles everywhere | Built, but not confirmed yet. | the team |
 | SP-121 | feature | building |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
 | SP-207 | bug | building |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
-| SP-298 | bug | planned |  | Linux, iPhone | Chapter marks on the progress bar are the same on every device | Some films show dozens of marks on the phone and none on Linux. | the team |
-| SP-297 | bug | planned |  | all devices | The server page shows the wrong version for Swiftly Engine | It shows a Jellyfin version number instead of the one of your Engine. | the team |
+| SP-299 | bug | planned | 1.2.1 | Windows, Linux | Pointing at the progress bar shows nothing | The preview picture and the chapter only appear after a click. | the team |
+| SP-298 | bug | planned | 1.2.1 | Linux, iPhone | Chapter marks on the progress bar are the same on every device | Some films show dozens of marks on the phone and none on Linux. | the team |
+| SP-297 | bug | planned | 1.2.1 | all devices | Swiftly Engine is treated as Jellyfin after signing in through Jellyfin | The app finds out later and changes only the name. It should switch over completely, with the right version number. | the team |
 | SP-296 | bug | planned |  | iPhone | Low Power Mode breaks the see-through effects | Menus and layers turn fully transparent, and the snow stands still. | the team |
 | SP-295 | bug | planned |  | Windows, Linux | The selected entry in the side bar has the wrong corners |  | the team |
 | SP-294 | feature | planned |  | all devices | Delete movies and series from Swiftly Engine as an administrator |  | the team |
