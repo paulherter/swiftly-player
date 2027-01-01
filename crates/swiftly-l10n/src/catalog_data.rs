@@ -2082,7 +2082,7 @@ static ENTRIES: &[Entry] = &[
     Entry { key: "Zur Merkliste", origin: Origin::App, langs: &[("de", Text::Simple("Zur Merkliste")), ("en", Text::Simple("To the watchlist")), ("ru", Text::Simple("В список"))] },
     Entry { key: "Zur Serie", origin: Origin::App, langs: &[("de", Text::Simple("Zur Serie")), ("en", Text::Simple("Go to series")), ("ru", Text::Simple("К сериалу"))] },
     Entry { key: "Zur Warteschlange", origin: Origin::App, langs: &[("de", Text::Simple("Zur Warteschlange")), ("en", Text::Simple("Add to queue")), ("ru", Text::Simple("В очередь"))] },
-    Entry { key: "Zur Übersicht", origin: Origin::App, langs: &[("de", Text::Simple("Zur Übersicht")), ("en", Text::Simple("Back to overview")), ("ru", Text::Simple("К обзору"))] },
+    Entry { key: "Zur Übersicht", origin: Origin::App, langs: &[("de", Text::Simple("Zur Übersicht")), ("en", Text::Simple("Go to overview")), ("ru", Text::Simple("К обзору"))] },
     Entry { key: "Zurück", origin: Origin::App, langs: &[("de", Text::Simple("Zurück")), ("en", Text::Simple("Back")), ("ru", Text::Simple("Назад"))] },
     Entry { key: "Zurück zu %@", origin: Origin::App, langs: &[("de", Text::Simple("Zurück zu %@")), ("en", Text::Simple("Back to %@")), ("ru", Text::Simple("Назад к «%@»"))] },
     Entry { key: "Zurück zur Startseite", origin: Origin::App, langs: &[("de", Text::Simple("Zurück zur Startseite")), ("en", Text::Simple("Back to Home")), ("ru", Text::Simple("Назад на главную"))] },
