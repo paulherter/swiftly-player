@@ -34,12 +34,16 @@ public extension HomePageSource {
 
 extension JellyfinClient: HomePageSource {
     /// The most recently added movies and series of the library (recursive,
-    /// without episodes and folders); for a collection, its members.
+    /// without episodes and folders); for a collection, its members. The server's
+    /// collections library holds only box sets, so its row lists those, all of them.
     public func latestTitle(in library: String, collection: Bool, showItem: Int) async -> [Item]? {
-        try? await items(parentID: library, limit: showItem,
-                         sortBy: "DateCreated", sortOrder: "Descending",
-                         recursive: !collection,
-                         includeItemTypes: ["Movie", "Series", "Video"]).items
+        let newest = try? await items(parentID: library, limit: showItem,
+                                      sortBy: "DateCreated", sortOrder: "Descending",
+                                      recursive: !collection,
+                                      includeItemTypes: ["Movie", "Series", "Video"]).items
+        guard let newest, newest.isEmpty, !collection else { return newest }
+        return (try? await items(parentID: library, limit: 200,
+                                 includeItemTypes: ["BoxSet"]).items) ?? newest
     }
     public func libraries() async -> [Item]? { try? await userViews() }
     public func itemsByIDs(_ ids: [String]) async -> [Item]? {
