@@ -47,6 +47,9 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-025 | feature | building |  | all devices | A series remembers your audio and subtitles everywhere | Built, but not confirmed yet. | the team |
 | SP-121 | feature | building |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
 | SP-207 | bug | building |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
+| SP-295 | bug | planned |  | Windows, Linux | The selected entry in the side bar has the wrong corners |  | the team |
+| SP-294 | feature | planned |  | all devices | Delete movies and series from Swiftly Engine as an administrator |  | the team |
+| SP-293 | feature | planned |  | all devices | Ask for a movie or series to be deleted | With Swiftly Engine. The administrator says yes or no. | the team |
 | SP-292 | bug | planned | 1.2.1 | Windows, Linux | Changing the quality takes longer than needed | The player loads the start of the film first, then your place. | the team |
 | SP-291 | bug | planned | 1.2.1 | Windows, Linux | A paused film starts playing when you change the quality | It should stay paused. | the team |
 | SP-290 | bug | planned | 1.2.1 | Windows, Linux | A new right to transcode only counts after a restart | Until then the quality you pick has no effect. | the team |
