@@ -10,3 +10,74 @@ BETA	status label of a product, shown as the same short word everywhere
 A	sample letter of the subtitle size preview, the same in every language
 swiftlyplayer.com/supporter	web address, not a text
 %@ · Jellyfin %@	server name and Jellyfin version, nothing to translate
+# Dutch (nl): normal Dutch words that are also German, or identical to the German key.
+Alle	correct Dutch, flagged as German-looking
+Alle %@	correct Dutch, flagged as German-looking
+Alle Bibliotheken und Sammlungen stehen schon auf der Startseite.	correct Dutch, flagged as German-looking
+Alle Filme	correct Dutch, flagged as German-looking
+Alle Genres stehen schon auf der Startseite.	correct Dutch, flagged as German-looking
+Alle Jahre	correct Dutch, flagged as German-looking
+Alle Meldungen anzeigen	correct Dutch, flagged as German-looking
+Alle Sender	correct Dutch, flagged as German-looking
+Alle Sender ausgeblendet	correct Dutch, flagged as German-looking
+Alle Sender sind ausgeblendet.	correct Dutch, flagged as German-looking
+Alle Sender zeigen	correct Dutch, flagged as German-looking
+Alle Serien	correct Dutch, flagged as German-looking
+Alle Sprachen	correct Dutch, flagged as German-looking
+Alle Staffeln anfragen	correct Dutch, flagged as German-looking
+Alle Staffeln sind schon angefragt oder da.	correct Dutch, flagged as German-looking
+Alle Tonspuren	correct Dutch, flagged as German-looking
+Alle Tuner sind belegt.	correct Dutch, flagged as German-looking
+Alle anzeigen: %@	correct Dutch, flagged as German-looking
+Alle aus	correct Dutch, flagged as German-looking
+Alle bisherigen Folgen da	correct Dutch, flagged as German-looking
+Alle bisherigen Folgen da · nächste am %@	correct Dutch, flagged as German-looking
+Alle ein	correct Dutch, flagged as German-looking
+Alle erzwingen (auch DTS, TrueHD)	correct Dutch, flagged as German-looking
+Alle geladenen Alben und Playlists verschwinden von diesem Mac. Auf dem Server bleibt alles.	correct Dutch, flagged as German-looking
+Alle geladenen Alben und Playlists verschwinden von diesem iPhone. Auf dem Server bleibt alles.	correct Dutch, flagged as German-looking
+Alle holen	correct Dutch, flagged as German-looking
+Alle ›	correct Dutch, flagged as German-looking
+Alles Geladene entfernen	correct Dutch, flagged as German-looking
+Alles Geladene entfernen?	correct Dutch, flagged as German-looking
+Alles auf dem Gerät	correct Dutch, flagged as German-looking
+Alles bleibt für alle kostenlos.	correct Dutch, flagged as German-looking
+Alles entfernen	correct Dutch, flagged as German-looking
+Als %@	correct Dutch, flagged as German-looking
+Anbinden	correct Dutch, flagged as German-looking
+Auf allen Geräten gleich	correct Dutch, flagged as German-looking
+Automatisch	correct Dutch, flagged as German-looking
+Bibliotheken	correct Dutch, flagged as German-looking
+Die Verbindung zum Server hat nicht geklappt.	correct Dutch, flagged as German-looking
+Dieser Server ist nicht verschlüsselt. Trotzdem verbinden?	correct Dutch, flagged as German-looking
+Dynamisch	correct Dutch, flagged as German-looking
+Einstellungen auf allen Geräten gleich halten	correct Dutch, flagged as German-looking
+Elektronisch	correct Dutch, flagged as German-looking
+Film	correct Dutch, flagged as German-looking
+Geboren %@	correct Dutch, flagged as German-looking
+Hallo, %@	correct Dutch, flagged as German-looking
+Halten löscht alles	correct Dutch, flagged as German-looking
+Klein	correct Dutch, flagged as German-looking
+Löscht alle Downloads von diesem iPhone	correct Dutch, flagged as German-looking
+Melden	correct Dutch, flagged as German-looking
+Mit einem Kaffee Danke sagen. Alles bleibt für alle kostenlos.	correct Dutch, flagged as German-looking
+Modus	correct Dutch, flagged as German-looking
+Morgen	correct Dutch, flagged as German-looking
+Nacht	correct Dutch, flagged as German-looking
+Personen	correct Dutch, flagged as German-looking
+Regie	correct Dutch, flagged as German-looking
+Serie	correct Dutch, flagged as German-looking
+Smaragd	correct Dutch, flagged as German-looking
+Sport	correct Dutch, flagged as German-looking
+Start	correct Dutch, flagged as German-looking
+Stoppen	correct Dutch, flagged as German-looking
+Trotzdem verbinden	correct Dutch, flagged as German-looking
+Verbinde neu (%lld/3)	correct Dutch, flagged as German-looking
+Verbinde …	correct Dutch, flagged as German-looking
+Verbinden	correct Dutch, flagged as German-looking
+Verbinden…	correct Dutch, flagged as German-looking
+Verbinde…	correct Dutch, flagged as German-looking
+Was fertig ist, steht danach ganz normal in deiner Bibliothek. Fertige Zeilen verschwinden hier nach einem Tag.	correct Dutch, flagged as German-looking
+alles da	correct Dutch, flagged as German-looking
+alles gesehen	correct Dutch, flagged as German-looking
+morgen	correct Dutch, flagged as German-looking

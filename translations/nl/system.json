@@ -1,0 +1,5 @@
+{
+  "CFBundleDisplayName": "Swiftly",
+  "CFBundleName": "Swiftly",
+  "NSLocalNetworkUsageDescription": "Swiftly zoekt je Jellyfin-server op je thuisnetwerk. Zonder dit kan de app een server op een adres zoals 192.168.1.5 niet bereiken."
+}
