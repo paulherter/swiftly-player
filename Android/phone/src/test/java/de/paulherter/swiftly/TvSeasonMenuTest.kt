@@ -15,6 +15,8 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -114,5 +116,42 @@ class TvSeasonMenuTest {
         assertEquals("s3", chosen)
         // Back on the season title, the menu is gone.
         rule.onNode(hasText("Auswahl") and isFocused()).assertIsFocused()
+    }
+
+    /** More seasons than fit below the title, on the page itself: it switches the scrolling to the focus off for its own column. */
+    private fun longMenu(current: Int) {
+        rule.setContent {
+            TvSectionPage { a ->
+                Box(Modifier.tvSection(a, "folgen", TvSectionKind.Header).padding(top = 260.dp).height(600.dp).fillMaxWidth()) {
+                    TvCapsuleWithPanel("Auswahl", null, (1..14).map { Choice("s$it", "Staffel $it") }, "s$current", seasonTitle = true, capsule = header) {}
+                }
+            }
+        }
+        go(header)
+        rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
+        rule.waitUntil(3_000) { rule.onAllNodes(hasText("Staffel $current") and isFocused()).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+    }
+
+    private fun press(onSeason: Int, key: Key) {
+        rule.onNode(hasText("Staffel $onSeason") and isFocused()).performKeyInput { pressKey(key) }
+        rule.waitForIdle()
+    }
+
+    private fun standsWhole(season: Int) {
+        val row = rule.onNode(hasText("Staffel $season") and isFocused())
+        val whole = row.getUnclippedBoundsInRoot(); val seen = row.getBoundsInRoot()
+        assertEquals("Staffel $season is cut", (whole.bottom - whole.top).value, (seen.bottom - seen.top).value, 0.5f)
+    }
+
+    @Test fun aLongMenuFollowsTheFocusDownAndUp() {
+        longMenu(current = 1)
+        for (n in 2..14) { press(n - 1, Key.DirectionDown); standsWhole(n) }
+        for (n in 13 downTo 1) { press(n + 1, Key.DirectionUp); standsWhole(n) }
+    }
+
+    @Test fun aLongMenuOpensWithALateSeasonInView() {
+        longMenu(current = 12)
+        standsWhole(12)
     }
 }
