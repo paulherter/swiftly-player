@@ -29,6 +29,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -570,7 +571,7 @@ fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: 
  * **Focus**: on opening to the current choice (first row if none), after selection or back to the capsule again. While open
  * it stays inside, the same mechanism as `TvMoreButton`.
  */
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choice>, selected: String,
                              categories: Map<String, String> = emptyMap(),
@@ -637,7 +638,10 @@ internal fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choi
             // `onDismissRequest`. Fading out it takes no key any more: they belong to the page again.
             Popup(popupPositionProvider = status, onDismissRequest = { close() },
                   properties = PopupProperties(focusable = opened)) {
-                CompositionLocalProvider(LocalWithinPanel provides true, de.paulherter.swiftly.design.LocalFocusHold provides !opened) {
+                // A page of sections switches the scrolling to the focus off (`TvSectionPage`), and the panel would inherit that: a list
+                // longer than the panel has to follow the focus.
+                CompositionLocalProvider(LocalWithinPanel provides true, de.paulherter.swiftly.design.LocalFocusHold provides !opened,
+                                         LocalBringIntoViewSpec provides TvRailsBringIntoView) {
                     val most = with(LocalDensity.current) { room.toDp() } - TvTheme.panelGap - TvTheme.edgeTop
                     Column(Modifier.graphicsLayer { alpha = menu.alpha.value }.width(if (circles) TvTheme.panelWidth else TvTheme.panelMenuWidth).tvMenuGlass(smoothRoundedShape(TvTheme.cornerCard))
                             .heightIn(max = most.coerceAtLeast(TvTheme.menuRowHeight * 3)).verticalScroll(rememberScrollState()).padding(TvTheme.panelInset)
