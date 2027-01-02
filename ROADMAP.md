@@ -23,6 +23,30 @@ One table, one line per entry. The website and GitHub read this file.
 
 | ID | Type | Status | Version | Devices | Title | Text | By |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| SP-295 | bug | building | 1.2.1 | Windows, Linux | The selected entry in the side bar has the wrong corners |  | the team |
+| SP-294 | feature | building | 1.2.1 | all devices | Delete movies and series from Swiftly Engine as an administrator |  | the team |
+| SP-293 | feature | building | 1.2.1 | all devices | Ask for a movie or series to be deleted | With Swiftly Engine. The administrator says yes or no. | the team |
+| SP-296 | bug | building | 1.2.1 | iPhone | Low Power Mode breaks the see-through effects | Menus and layers turn fully transparent, and the snow stands still. | the team |
+| SP-248 | change | building | 1.2.1 | Android, Windows, Linux | AVI films play smoothly | On Windows and Linux only some files stutter. | the team |
+| SP-249 | feature | building | 1.2.1 | Mac | Use Live TV with the keyboard |  | the team |
+| SP-253 | bug | building | 1.2.1 | Linux | The bar with Back and search is missing on a request |  | ponchofreedo |
+| SP-262 | feature | building | 1.2.1 | iPhone, iPad | Clearer display for volume and brightness | When you swipe up or down in the player. | DKz |
+| SP-263 | bug | building | 1.2.1 | all devices | Home counts episodes as seasons | When the episodes aren’t in season folders. | 2i60p |
+| SP-264 | bug | building | 1.2.1 | all devices | Title logos sit wrong or have the wrong color | Until then you can switch to plain titles. | 2i60p |
+| SP-273 | feature | building | 1.2.1 | iPhone, iPad | Swipe to delete a recent search |  | 2i60p |
+| SP-276 | bug | building | 1.2.1 | Linux | The language filter in Series stays empty | It only shows three dots. | ponchofreedo |
+| SP-277 | bug | building | 1.2.1 | Linux | The filters in Requests highlight the wrong one | An empty filter can show up, too. | ponchofreedo |
+| SP-282 | change | building | 1.2.1 | all devices | Request cards show who asked and when | The same cards as in Swiftly Engine. A series shows up once. | the team |
+| SP-284 | change | building | 1.2.1 | all devices | Faster with Swiftly Engine | Fewer calls to the server for search, long series and big libraries. | the team |
+| SP-285 | bug | building | 1.2.1 | all devices | You can't sign in without a password if you type your name | Picking yourself from the list already works. | @Ky-0 |
+| SP-287 | bug | building | 1.2.1 | all devices | Signing in with a code says Jellyfin when your server is Swiftly Engine |  | 2160p |
+| SP-288 | bug | building | 1.2.1 | all devices | “Server unreachable” stays on screen after your server was found |  | @Ky-0 |
+| SP-289 | bug | building | 1.2.1 | all devices | The quality menu shows a lower quality although the original keeps playing | Happens when conversion is switched off on the server. | Fix.IT |
+| SP-290 | bug | building | 1.2.1 | Windows, Linux | A new right to transcode only counts after a restart | Until then the quality you pick has no effect. | the team |
+| SP-291 | bug | building | 1.2.1 | Windows, Linux | A paused film starts playing when you change the quality | It should stay paused. | the team |
+| SP-297 | bug | building | 1.2.1 | all devices | Swiftly Engine is treated as Jellyfin after signing in through Jellyfin | The app finds out later and changes only the name. It should switch over completely, with the right version number. | the team |
+| SP-298 | bug | building | 1.2.1 | Linux, iPhone | Chapter marks on the progress bar are the same on every device | Some films show dozens of marks on the phone and none on Linux. | the team |
+| SP-299 | bug | building | 1.2.1 | Windows, Linux | Pointing at the progress bar shows nothing | The preview picture and the chapter only appear after a click. | the team |
 | SP-052 | feature | building | 1.2.1 | all devices | The app in more languages | There is a pull request for Dutch. French comes next. | @augustinpasq |
 | SP-175 | bug | building |  | Android, Android TV | Voices are hard to hear with 5.1 sound on headphones | There’s a new mix in 1.2.0. Tell us how it sounds. | @malte9799, sosjaosh223823, blissinterface, ponchofreedo |
 | SP-103 | bug | building |  | Android | The picture flickers when you change pages | There’s a change in 1.2.0. Tell us if it still flickers. | @GamarraDiazOscar |
@@ -48,43 +72,19 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-121 | feature | building |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
 | SP-207 | bug | building |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
 | SP-300 | feature | planned | 1.2.1 | all devices | Quality that follows your connection | On Automatic, the picture quality goes down and up with your internet, also between files of the same movie. | the team |
-| SP-299 | bug | planned | 1.2.1 | Windows, Linux | Pointing at the progress bar shows nothing | The preview picture and the chapter only appear after a click. | the team |
-| SP-298 | bug | planned | 1.2.1 | Linux, iPhone | Chapter marks on the progress bar are the same on every device | Some films show dozens of marks on the phone and none on Linux. | the team |
-| SP-297 | bug | planned | 1.2.1 | all devices | Swiftly Engine is treated as Jellyfin after signing in through Jellyfin | The app finds out later and changes only the name. It should switch over completely, with the right version number. | the team |
-| SP-296 | bug | planned |  | iPhone | Low Power Mode breaks the see-through effects | Menus and layers turn fully transparent, and the snow stands still. | the team |
-| SP-295 | bug | planned |  | Windows, Linux | The selected entry in the side bar has the wrong corners |  | the team |
-| SP-294 | feature | planned |  | all devices | Delete movies and series from Swiftly Engine as an administrator |  | the team |
-| SP-293 | feature | planned |  | all devices | Ask for a movie or series to be deleted | With Swiftly Engine. The administrator says yes or no. | the team |
 | SP-292 | bug | planned | 1.2.1 | Windows, Linux | Changing the quality takes longer than needed | The player loads the start of the film first, then your place. | the team |
-| SP-291 | bug | planned | 1.2.1 | Windows, Linux | A paused film starts playing when you change the quality | It should stay paused. | the team |
-| SP-290 | bug | planned | 1.2.1 | Windows, Linux | A new right to transcode only counts after a restart | Until then the quality you pick has no effect. | the team |
-| SP-289 | bug | planned | 1.2.1 | all devices | The quality menu shows a lower quality although the original keeps playing | Happens when conversion is switched off on the server. | Fix.IT |
-| SP-288 | bug | planned | 1.2.1 | all devices | “Server unreachable” stays on screen after your server was found |  | @Ky-0 |
-| SP-287 | bug | planned | 1.2.1 | all devices | Signing in with a code says Jellyfin when your server is Swiftly Engine |  | 2160p |
-| SP-285 | bug | planned | 1.2.1 | all devices | You can't sign in without a password if you type your name | Picking yourself from the list already works. | @Ky-0 |
-| SP-284 | change | planned | 1.2.1 | all devices | Faster with Swiftly Engine | Fewer calls to the server for search, long series and big libraries. | the team |
 | SP-283 | change | planned | 1.2.1 | all devices | One page for every movie and series | It looks the same whether it’s on your server or not. | the team |
-| SP-282 | change | planned | 1.2.1 | all devices | Request cards show who asked and when | The same cards as in Swiftly Engine. A series shows up once. | the team |
 | SP-281 | bug | planned | 1.2.1 | Mac | Back and Share turn white under the pointer | The back arrow also moves to the middle of its circle. | the team |
-| SP-277 | bug | planned | 1.2.1 | Linux | The filters in Requests highlight the wrong one | An empty filter can show up, too. | ponchofreedo |
-| SP-276 | bug | planned | 1.2.1 | Linux | The language filter in Series stays empty | It only shows three dots. | ponchofreedo |
 | SP-275 | feature | planned | 1.2.1 | iPad, Mac, Android, Windows, Linux | Your libraries in the sidebar | On tablets and computers: a Libraries entry that folds open. You turn it on if you want it. | the team |
-| SP-273 | feature | planned | 1.2.1 | iPhone, iPad | Swipe to delete a recent search |  | 2i60p |
 | SP-268 | bug | planned |  | Mac | Jellyfin shows your Mac as an iPad |  | 2i60p |
 | SP-267 | bug | planned |  | Linux | “Not connected” shows for a moment when the app starts | We couldn’t make it happen here yet. | ponchofreedo |
 | SP-266 | bug | planned |  | Linux | The last title in a row is cut off in a narrow window |  | ponchofreedo |
 | SP-265 | bug | planned | 1.2.1 | Windows, Linux | The search field shrinks when you click it | A double-click beside the text should select it, too. | ponchofreedo |
-| SP-264 | bug | planned | 1.2.1 | all devices | Title logos sit wrong or have the wrong color | Until then you can switch to plain titles. | 2i60p |
-| SP-263 | bug | planned | 1.2.1 | all devices | Home counts episodes as seasons | When the episodes aren’t in season folders. | 2i60p |
-| SP-262 | feature | planned | 1.2.1 | iPhone, iPad | Clearer display for volume and brightness | When you swipe up or down in the player. | DKz |
 | SP-257 | bug | planned |  | Android | The log can’t be saved as a file |  | the team |
 | SP-256 | bug | planned |  | iPhone | The menu closes when you pick a color |  | rocoooking |
 | SP-255 | bug | planned |  | iPhone | Live TV channels show up as movies |  | 2i60p |
-| SP-253 | bug | planned | 1.2.1 | Linux | The bar with Back and search is missing on a request |  | ponchofreedo |
 | SP-252 | bug | planned | 1.2.1 | Android | Downloads show no length and freeze when you skip | We don’t know the cause yet. | @malte9799 |
 | SP-214 | feature | planned | 1.2.1 | all devices | Choose which buttons a title page shows | Shuffle is one of them. | @andrey-lysikov |
-| SP-248 | change | planned | 1.2.1 | Android, Windows, Linux | AVI films play smoothly | On Windows and Linux only some files stutter. | the team |
-| SP-249 | feature | planned | 1.2.1 | Mac | Use Live TV with the keyboard |  | the team |
 | SP-011 | bug | planned |  | Android TV | The app crashes when you open a very long series | Happens on TVs with little memory. | @yaead777-jpg, __veyro__ |
 | SP-093 | change | planned |  | all devices | The same words on every device, in your language |  | the team, @augustinpasq, kadn., rocoooking |
 | SP-109 | bug | planned |  | Android TV | A downloaded movie doesn’t play smoothly | The quality label was wrong too. | rocoooking |
