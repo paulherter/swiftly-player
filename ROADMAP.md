@@ -47,6 +47,7 @@ One table, one line per entry. The website and GitHub read this file.
 | SP-025 | feature | building |  | all devices | A series remembers your audio and subtitles everywhere | Built, but not confirmed yet. | the team |
 | SP-121 | feature | building |  | Android TV | Seerr when you sign in with Plex | Built, but not confirmed yet. | @alvarop1 |
 | SP-207 | bug | building |  | iPhone | The bar for another device doesn’t show for an Apple TV | It works for us. A log from your Apple TV would help. | 2i60p |
+| SP-300 | feature | planned | 1.2.1 | all devices | Quality that follows your connection | On Automatic, the picture quality goes down and up with your internet, also between files of the same movie. | the team |
 | SP-299 | bug | planned | 1.2.1 | Windows, Linux | Pointing at the progress bar shows nothing | The preview picture and the chapter only appear after a click. | the team |
 | SP-298 | bug | planned | 1.2.1 | Linux, iPhone | Chapter marks on the progress bar are the same on every device | Some films show dozens of marks on the phone and none on Linux. | the team |
 | SP-297 | bug | planned | 1.2.1 | all devices | Swiftly Engine is treated as Jellyfin after signing in through Jellyfin | The app finds out later and changes only the name. It should switch over completely, with the right version number. | the team |
